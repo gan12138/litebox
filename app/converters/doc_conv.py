@@ -193,6 +193,18 @@ def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str, *, job: Job
     return proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
 
 
+def _open_unlocked_pdf(src: Path) -> fitz.Document:
+    """安全開啟 PDF 並預檢加密與損毀狀態，避免浪費 Ghostscript／OCR 算力或回傳英文原生例外。"""
+    try:
+        doc = fitz.open(str(src))
+    except (fitz.FileDataError, RuntimeError, ValueError, OSError):
+        raise ValueError("無法開啟此 PDF，檔案可能已損毀或格式不完整。")
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("此 PDF 已受密碼保護，請先至「PDF 工具箱 → 解除密碼」移除密碼後再轉換或壓縮。")
+    return doc
+
+
 def _compress_pdf_pymupdf(
     src: Path,
     dst: Path,
@@ -202,7 +214,7 @@ def _compress_pdf_pymupdf(
     job: JobRecord | None = None,
 ) -> None:
     """純 PyMuPDF 低記憶體 PDF 壓縮：重取樣過大內嵌影像並進行流壓縮與垃圾回收（支援即時進度與中止）。"""
-    doc = fitz.open(str(src))
+    doc = _open_unlocked_pdf(src)
     try:
         processed_xrefs: set[int] = set()
         max_px = max(600, int(11.7 * max_dpi))
@@ -261,6 +273,9 @@ def _compress_pdf(
     *,
     job: JobRecord | None = None,
 ) -> tuple[str, str | None]:
+    # 先預檢加密／損毀，避免在無效檔案上白耗 Ghostscript 1C1G CPU
+    probe_doc = _open_unlocked_pdf(src)
+    probe_doc.close()
     cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
     orig_size = src.stat().st_size
 
@@ -398,7 +413,7 @@ def _pdf_to_docx(
 
 def _pdf_to_pptx(src: Path, dst: Path, *, job: JobRecord | None = None) -> tuple[str, str | None]:
     """將 PDF 每頁高清晰轉為對應比例投影片，並把頁面文字寫入簡報備忘稿供搜尋複製（支援進度與即時中止）。"""
-    pdf = fitz.open(str(src))
+    pdf = _open_unlocked_pdf(src)
     try:
         total_pages = len(pdf)
         if total_pages == 0:
@@ -1030,7 +1045,7 @@ def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
 
 def _extract_to_txt(src: Path, src_ext: str, dst: Path, work_dir: Path) -> tuple[str, str]:
     if src_ext == "pdf":
-        doc = fitz.open(str(src))
+        doc = _open_unlocked_pdf(src)
         try:
             parts = []
             for idx, page in enumerate(doc):

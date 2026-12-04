@@ -502,7 +502,13 @@ def convert_pdf_to_docx_via_llm(
     from app.queue_manager import JobCancelledError
 
     cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
-    pdf = pymupdf.open(str(src))
+    try:
+        pdf = pymupdf.open(str(src))
+    except (pymupdf.FileDataError, RuntimeError, ValueError, OSError):
+        raise ValueError("無法開啟此 PDF，檔案可能已損毀或格式不完整。")
+    if pdf.needs_pass:
+        pdf.close()
+        raise ValueError("此 PDF 已受密碼保護，請先至「PDF 工具箱 → 解除密碼」移除密碼後再進行 AI 視覺還原。")
     try:
         total = len(pdf)
         if total == 0:

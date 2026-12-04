@@ -907,6 +907,21 @@
   4. **自動化驗證（`tests/test_stage57_social_kit_and_config_conv.py`）**：於 JSC 實測橫圖／直圖多比例置中裁切座標，以及 `.env → JSON → Docker YAML → .env` 與 `JSON → Query → JSON` 無損往返；同時由 Stage 47 JSC 語法防線即時攔截並修正模板反引號瑕疵。
 - **驗證結果**：19/19 測試通過（1.38s）。
 
+---
+
+## Stage 58：文件轉換管線加密／損毀 PDF 前置攔截與全套 147 項測試檢查點
+
+- **時間**：2026-12-05 05:44 (+08:00)
+- **備份分支**：`backup/stage-58-doc-pipeline-hardening`
+- **目標**：解決加密 PDF 進入壓縮／轉 Word／轉 PPTX／轉純文字／Vision LLM 時拋出原始英文 `document closed or encrypted` 與浪費 Ghostscript/OCR 算力的問題，並完成全系統回歸檢查點。
+- **核心變更**：
+  1. **統一安全 PDF 開啟預檢（`app/converters/doc_conv.py`, `app/converters/pdf_word.py`, `app/converters/llm_vision.py`）**：
+     - 新增 `_open_unlocked_pdf()` 並套用於 `_compress_pdf`（啟動 Ghostscript 之前即攔截省下 100% 無效 CPU）、`_compress_pdf_pymupdf`、`_pdf_to_pptx`、`_extract_to_txt`、`convert_pdf_to_docx` 與 `convert_pdf_to_docx_via_llm`；
+     - 加密 PDF 統一回傳繁中操作引導（「請先至『PDF 工具箱 → 解除密碼』移除密碼後再轉換或壓縮」），損毀 PDF 則安全攔截且零伺服器路徑外洩。
+  2. **自動化驗證（`tests/test_stage58_doc_pipeline_hardening.py`）**：實測加密 PDF 在全部 5 條文件轉換路徑均正確攔截、損毀 PDF 零路徑外洩、臺灣 Excel Big5 編碼 CSV 無亂碼轉 TXT/DOCX/PDF，以及含 `<script>/<style>` 的 HTML 轉 Word 零程式碼殘留。
+- **驗證結果**：全套 **147/147 測試通過**（35.65s）。
+
+
 
 
 

@@ -1124,7 +1124,13 @@ def convert_pdf_to_docx(
     if mode not in ("auto", "layout", "ocr"):
         mode = "auto"
 
-    pdf_doc = pymupdf.open(str(src))
+    try:
+        pdf_doc = pymupdf.open(str(src))
+    except (pymupdf.FileDataError, RuntimeError, ValueError, OSError):
+        raise ValueError("無法開啟此 PDF，檔案可能已損毀或格式不完整。")
+    if pdf_doc.needs_pass:
+        pdf_doc.close()
+        raise ValueError("此 PDF 已受密碼保護，請先至「PDF 工具箱 → 解除密碼」移除密碼後再轉換為 Word。")
     try:
         total_pages = len(pdf_doc)
         if total_pages == 0:
