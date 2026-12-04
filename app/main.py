@@ -7,16 +7,26 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import pymupdf
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from app.auth import auth_manager, require_auth
+from app.auth import (
+    Actor,
+    auth_manager,
+    get_actor,
+    require_admin,
+    require_logged_in,
+    require_portal_access,
+)
 from app.config import BASE_DIR, settings
 from app.converters import classify_extension, detect_capabilities, execute_job, normalize_ext
+from app.db import today_str
 from app.queue_manager import JobRecord, QueueFullError, job_queue
+from app.runtime_config import db, runtime_config
 from app.storage import (
     FileTooLargeError,
     StorageFullError,
@@ -31,6 +41,7 @@ if not STATIC_DIR.is_dir():
 
 async def _background_sweeper() -> None:
     """背景定期清理排程：按設定間隔巡檢並清除逾時暫存檔案。"""
+    ticks = 0
     while True:
         try:
             await asyncio.sleep(settings.cleanup_interval_seconds)
@@ -38,18 +49,38 @@ async def _background_sweeper() -> None:
                 active_job_ids=job_queue.active_job_ids(),
                 on_expired=job_queue.mark_expired,
             )
+            ticks += 1
+            if ticks % 360 == 0:
+                db.prune_old_usage(keep_days=30)
         except asyncio.CancelledError:
             break
         except Exception:
-            # 清理排程不可因單次例外中止
             continue
+
+
+def _refund_cancelled_job(job: JobRecord) -> None:
+    """當仍在排隊中尚未執行的任務被取消時，退還該使用者當日被扣減的配額。"""
+    if not job.quota_key or not job.quota_charge:
+        return
+    db.refund_usage(
+        job.quota_key,
+        server_jobs=int(job.quota_charge.get("server_jobs", 0)),
+        llm_jobs=int(job.quota_charge.get("llm_jobs", 0)),
+        llm_pages=int(job.quota_charge.get("llm_pages", 0)),
+        day=job.quota_day or None,
+    )
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # 啟動即清空殘留暫存，避免異常重啟留下孤兒檔案
     storage_manager.purge_all()
-    job_queue.start(execute_job)
+    db.prune_old_usage(keep_days=30)
+    # 僅在伺服器環境變數明確配置時初始化管理員帳號
+    if settings.admin_enabled and settings.admin_password:
+        db.bootstrap_admin(settings.admin_username, settings.admin_password)
+    runtime_config.reload()
+    job_queue.start(execute_job, on_cancel_queued=_refund_cancelled_job)
     sweeper = asyncio.create_task(_background_sweeper(), name="litebox-sweeper")
     try:
         yield
@@ -64,7 +95,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="輕匣 LiteBox",
-    version="1.0.0",
+    version="2.0.0",
     docs_url=None,
     redoc_url=None,
     lifespan=lifespan,
@@ -74,8 +105,25 @@ if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-class LoginPayload(BaseModel):
+# ------------------------------------------------------------------
+# Pydantic 請求模型
+# ------------------------------------------------------------------
+class RegisterPayload(BaseModel):
+    username: str
     password: str
+    email: str = ""
+    invite_code: str = ""
+
+
+class LoginPayload(BaseModel):
+    username: str = ""
+    password: str
+    admin_only: bool = False
+
+
+class ChangePasswordPayload(BaseModel):
+    current_password: str
+    new_password: str
 
 
 class LLMTestPayload(BaseModel):
@@ -85,6 +133,52 @@ class LLMTestPayload(BaseModel):
     model: str = ""
 
 
+class AdminCreateUserPayload(BaseModel):
+    username: str
+    password: str
+    email: str = ""
+    can_use_preset_llm: bool = True
+    custom_max_file_size_mb: int | None = None
+    custom_daily_jobs_limit: int | None = None
+    custom_daily_llm_limit: int | None = None
+    custom_daily_llm_pages_limit: int | None = None
+    note: str = ""
+
+
+class AdminUpdateUserPayload(BaseModel):
+    is_active: bool | None = None
+    can_use_preset_llm: bool | None = None
+    email: str | None = None
+    clear_email: bool = False
+    custom_max_file_size_mb: int | None = None
+    clear_custom_max_file_size_mb: bool = False
+    custom_daily_jobs_limit: int | None = None
+    clear_custom_daily_jobs_limit: bool = False
+    custom_daily_llm_limit: int | None = None
+    clear_custom_daily_llm_limit: bool = False
+    custom_daily_llm_pages_limit: int | None = None
+    clear_custom_daily_llm_pages_limit: bool = False
+    note: str | None = None
+
+
+class AdminResetPasswordPayload(BaseModel):
+    new_password: str
+
+
+class AdminCreateInvitePayload(BaseModel):
+    code: str = ""
+    max_uses: int = 1
+    expires_days: int | None = None
+    note: str = ""
+
+
+class AdminToggleInvitePayload(BaseModel):
+    is_active: bool
+
+
+# ------------------------------------------------------------------
+# 輔助函式
+# ------------------------------------------------------------------
 def _build_content_disposition(filename: str) -> str:
     ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in filename)
     ascii_fallback = ascii_fallback.strip("_") or "download"
@@ -92,6 +186,48 @@ def _build_content_disposition(filename: str) -> str:
     return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
+def _public_user_view(user: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not user:
+        return None
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "email": user["email"],
+        "email_verified": user["email_verified"],
+        "role": user["role"],
+        "can_use_preset_llm": user["can_use_preset_llm"],
+    }
+
+
+def _build_usage_summary(actor: Actor, policy: dict[str, Any]) -> dict[str, Any]:
+    rt = runtime_config.get()
+    u = db.get_daily_usage(actor.quota_key)
+    g = db.get_global_daily_stats()
+    jobs_lim = policy["daily_jobs_limit"]
+    llm_jobs_lim = policy["daily_llm_jobs_limit"]
+    llm_pages_lim = policy["daily_llm_pages_limit"]
+    global_pages_lim = rt.global_daily_llm_pages
+
+    return {
+        "server_jobs": u["server_jobs"],
+        "llm_jobs": u["llm_jobs"],
+        "llm_pages": u["llm_pages"],
+        "daily_jobs_remaining": None if jobs_lim == 0 else max(0, jobs_lim - u["server_jobs"]),
+        "daily_llm_jobs_remaining": None if llm_jobs_lim == 0 else max(0, llm_jobs_lim - u["llm_jobs"]),
+        "daily_llm_pages_remaining": None if llm_pages_lim == 0 else max(0, llm_pages_lim - u["llm_pages"]),
+        "global_llm_pages_remaining": (
+            None if (global_pages_lim == 0 or actor.is_admin) else max(0, global_pages_lim - g["llm_pages"])
+        ),
+    }
+
+
+def _category_label(cat: str) -> str:
+    return {"document": "文件", "image": "照片", "audio": "語音"}.get(cat, cat)
+
+
+# ------------------------------------------------------------------
+# 靜態頁面與專屬管理端頁面路由
+# ------------------------------------------------------------------
 @app.get("/", include_in_schema=False)
 async def serve_index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
@@ -116,34 +252,113 @@ async def serve_icon() -> FileResponse:
     return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
 
 
+async def _serve_admin_page() -> FileResponse:
+    if not auth_manager.cfg.admin_enabled:
+        raise HTTPException(status_code=404, detail="找不到此頁面。")
+    return FileResponse(STATIC_DIR / "admin.html", headers={"Cache-Control": "no-store"})
+
+
+app.add_api_route(settings.admin_path, _serve_admin_page, methods=["GET"], include_in_schema=False)
+
+
+# ------------------------------------------------------------------
+# 健康檢查與認證端點
+# ------------------------------------------------------------------
 @app.get("/api/health")
 async def health(request: Request) -> dict[str, Any]:
-    if auth_manager.enabled and not auth_manager.is_authenticated(request):
-        return {"status": "ok", "auth_enabled": True}
-    return {
-        "status": "ok",
-        "auth_enabled": auth_manager.enabled,
-        "storage": storage_manager.get_disk_stats(),
-        "queue": job_queue.get_queue_stats(),
-    }
+    actor = auth_manager.resolve_actor(request)
+    if actor.is_admin:
+        return {
+            "status": "ok",
+            "storage": storage_manager.get_disk_stats(),
+            "queue": job_queue.get_queue_stats(include_job_id=True),
+        }
+    return {"status": "ok"}
 
 
 @app.get("/api/auth/status")
-async def auth_status(request: Request) -> dict[str, bool]:
+async def auth_status(actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    rt = runtime_config.get()
+    admin_url = auth_manager.cfg.admin_path if (actor.is_admin and auth_manager.cfg.admin_enabled) else None
     return {
-        "auth_enabled": auth_manager.enabled,
-        "authenticated": auth_manager.is_authenticated(request),
+        "authenticated": actor.is_authenticated,
+        "role": actor.role,
+        "user": _public_user_view(actor.user),
+        "guest_enabled": rt.guest_enabled,
+        "registration_mode": rt.registration_mode,
+        "require_email": rt.require_email,
+        "admin_panel_url": admin_url,
     }
 
 
+@app.post("/api/auth/register", status_code=201)
+async def auth_register(
+    payload: RegisterPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    rt = runtime_config.get()
+    if rt.registration_mode == "closed":
+        raise HTTPException(status_code=403, detail="目前暫停開放註冊，請聯繫管理員。")
+
+    ip = auth_manager.check_register_rate_limit(request)
+    invite = payload.invite_code if rt.registration_mode == "invite" else None
+    reserved = {auth_manager.cfg.admin_username, "admin", "root", "system", "guest"}
+
+    try:
+        user = db.create_user(
+            payload.username,
+            payload.password,
+            email=payload.email or None,
+            require_email=rt.require_email,
+            role="user",
+            is_active=True,
+            can_use_preset_llm=rt.user_default_preset_llm,
+            invite_code=invite,
+            reserved_usernames=reserved,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    auth_manager.record_registration(ip)
+    auth_manager.set_user_session_cookie(response, request, user)
+    return {"ok": True, "user": _public_user_view(user)}
+
+
 @app.post("/api/auth/login")
-async def auth_login(payload: LoginPayload, request: Request, response: Response) -> dict[str, bool]:
-    if not auth_manager.enabled:
-        return {"ok": True, "auth_enabled": False}
-    if not auth_manager.check_password(request, payload.password):
-        raise HTTPException(status_code=401, detail="密碼不正確，請重新輸入。")
-    auth_manager.set_session_cookie(response, request)
-    return {"ok": True, "auth_enabled": True}
+async def auth_login(
+    payload: LoginPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    ip = auth_manager.check_login_rate_limit(request)
+    identifier = payload.username.strip()
+    if not identifier:
+        raise HTTPException(status_code=400, detail="請輸入帳號名稱或電子郵件。")
+
+    try:
+        user = db.authenticate_user(identifier, payload.password)
+    except PermissionError as exc:
+        auth_manager.record_login_failure(ip)
+        raise HTTPException(status_code=403, detail=str(exc))
+
+    if user is None:
+        auth_manager.record_login_failure(ip)
+        raise HTTPException(status_code=401, detail="帳號或密碼不正確，請重新輸入。")
+
+    if payload.admin_only:
+        if not auth_manager.cfg.admin_enabled:
+            raise HTTPException(status_code=404, detail="找不到此頁面。")
+        if user["role"] != "admin":
+            auth_manager.record_login_failure(ip)
+            raise HTTPException(status_code=403, detail="此入口僅限管理員帳號登入。")
+
+    auth_manager.clear_login_failures(ip)
+    auth_manager.set_user_session_cookie(response, request, user)
+    admin_url = (
+        auth_manager.cfg.admin_path if (user["role"] == "admin" and auth_manager.cfg.admin_enabled) else None
+    )
+    return {"ok": True, "user": _public_user_view(user), "admin_panel_url": admin_url}
 
 
 @app.post("/api/auth/logout")
@@ -152,74 +367,196 @@ async def auth_logout(response: Response) -> dict[str, bool]:
     return {"ok": True}
 
 
-@app.get("/api/info", dependencies=[Depends(require_auth)])
-async def system_info() -> dict[str, Any]:
+@app.post("/api/auth/change-password")
+async def auth_change_password(
+    payload: ChangePasswordPayload,
+    request: Request,
+    response: Response,
+    actor: Actor = Depends(require_logged_in),
+) -> dict[str, bool]:
+    assert actor.user is not None
+    verified = db.authenticate_user(actor.user["username"], payload.current_password)
+    if verified is None:
+        raise HTTPException(status_code=400, detail="目前密碼不正確。")
+    try:
+        updated = db.reset_user_password(actor.user["id"], payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    auth_manager.set_user_session_cookie(response, request, updated)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------
+# 系統資訊與外部 LLM 測試
+# ------------------------------------------------------------------
+@app.get("/api/info")
+async def system_info(actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    usage = _build_usage_summary(actor, policy)
     caps = detect_capabilities()
+    admin_url = auth_manager.cfg.admin_path if (actor.is_admin and auth_manager.cfg.admin_enabled) else None
+
     return {
         "app": "輕匣 LiteBox",
-        "version": "1.0.0",
-        "auth_enabled": auth_manager.enabled,
+        "version": "2.0.0",
         "capabilities": caps,
-        "storage": storage_manager.get_disk_stats(),
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
         "queue": job_queue.get_queue_stats(),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role=actor.role,
+            include_private=actor.is_admin,
+            max_owner_pending=policy["max_pending_jobs"],
+        ),
+        "announcement": rt.site_announcement,
+        "account": {
+            "authenticated": actor.is_authenticated,
+            "role": actor.role,
+            "user": _public_user_view(actor.user),
+            "admin_panel_url": admin_url,
+        },
+        "policy": policy,
+        "usage": usage,
+        "registration": {
+            "guest_enabled": rt.guest_enabled,
+            "registration_mode": rt.registration_mode,
+            "require_email": rt.require_email,
+            "member_max_file_size_mb": rt.user_max_file_size_mb,
+            "member_daily_jobs": rt.user_daily_jobs,
+            "preset_llm_available_for_members": rt.preset_llm_ready,
+        },
         "limits": {
-            "max_file_size_mb": settings.max_file_size_mb,
-            "max_temp_dir_mb": settings.max_temp_dir_mb,
-            "min_free_disk_mb": settings.min_free_disk_mb,
-            "ttl_minutes": settings.file_ttl_minutes,
-            "max_queue_size": settings.max_queue_size,
-            "job_timeout_seconds": settings.job_timeout_seconds,
+            "max_file_size_mb": policy["max_file_size_mb"],
+            "max_temp_dir_mb": rt.max_temp_dir_mb,
+            "min_free_disk_mb": rt.min_free_disk_mb,
+            "ttl_minutes": rt.file_ttl_minutes,
+            "max_queue_size": rt.max_queue_size,
+            "job_timeout_seconds": rt.job_timeout_seconds,
         },
         "llm": {
-            "server_configured": settings.server_llm_configured,
-            "provider": settings.llm_provider if settings.server_llm_configured else "",
-            "model": settings.llm_model if settings.server_llm_configured else "",
-            "max_pages": settings.llm_max_pages,
+            "server_configured": bool(policy["can_use_preset_llm"]),
+            "preset_ready_on_server": rt.preset_llm_ready,
+            "provider": rt.llm_provider if policy["can_use_preset_llm"] else "",
+            "model": rt.llm_model if policy["can_use_preset_llm"] else "",
+            "max_pages": rt.llm_max_pages,
+            "allow_byok": policy["allow_byok_llm"],
         },
     }
 
 
-@app.post("/api/llm/test", dependencies=[Depends(require_auth)])
-async def test_llm_endpoint(payload: LLMTestPayload) -> dict[str, Any]:
+@app.post("/api/llm/test")
+async def test_llm_endpoint(
+    payload: LLMTestPayload,
+    actor: Actor = Depends(require_portal_access),
+) -> dict[str, Any]:
     from app.converters.llm_vision import test_llm_connection
 
-    override = {
-        "provider": payload.provider.strip(),
-        "base_url": payload.base_url.strip(),
-        "api_key": payload.api_key.strip(),
-        "model": payload.model.strip(),
-    }
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+
+    ov_key = payload.api_key.strip()
+    ov_url = payload.base_url.strip()
+    ov_model = payload.model.strip()
+    ov_provider = payload.provider.strip()
+    is_local_ov = bool(ov_url) and any(h in ov_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal"))
+    has_byok = bool(ov_key) or is_local_ov
+
+    if has_byok:
+        if not policy["allow_byok_llm"]:
+            raise HTTPException(status_code=403, detail="目前身分未開放自訂外部 AI 引擎，請先登入或註冊帳號。")
+        override = {
+            "provider": ov_provider,
+            "base_url": ov_url,
+            "api_key": ov_key,
+            "model": ov_model,
+        }
+        allow_fallback = False
+    else:
+        if not policy["can_use_preset_llm"]:
+            raise HTTPException(
+                status_code=403,
+                detail="伺服器預設 AI 視覺模型僅限已授權的登入會員使用，請先登入或填入自己的 API Key。",
+            )
+        override = None
+        allow_fallback = True
+
     try:
-        return await asyncio.to_thread(test_llm_connection, override)
+        return await asyncio.to_thread(
+            test_llm_connection, override, allow_server_fallback=allow_fallback
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
 
-@app.get("/api/jobs", dependencies=[Depends(require_auth)])
-async def list_jobs() -> dict[str, Any]:
+# ------------------------------------------------------------------
+# 共用排隊進程即時狀態 API（匿名隱私保護）
+# ------------------------------------------------------------------
+@app.get("/api/queue")
+async def get_shared_queue(actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
     return {
-        "jobs": job_queue.list_jobs(),
-        "storage": storage_manager.get_disk_stats(),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role=actor.role,
+            include_private=actor.is_admin,
+            max_owner_pending=policy["max_pending_jobs"],
+        ),
         "queue": job_queue.get_queue_stats(),
     }
 
 
-@app.get("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
-async def get_job(job_id: str) -> dict[str, Any]:
+# ------------------------------------------------------------------
+# 轉檔與壓縮任務 API（嚴格依 owner_id 隔離）
+# ------------------------------------------------------------------
+@app.get("/api/jobs")
+async def list_jobs(actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    return {
+        "jobs": job_queue.list_jobs(owner_id=actor.owner_id),
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
+        "queue": job_queue.get_queue_stats(),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role=actor.role,
+            include_private=actor.is_admin,
+            max_owner_pending=policy["max_pending_jobs"],
+        ),
+        "usage": _build_usage_summary(actor, policy),
+    }
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str, actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
     job = job_queue.get_job(job_id)
-    if not job:
+    if not job or (job.owner_id != actor.owner_id and not actor.is_admin):
         raise HTTPException(status_code=404, detail="找不到該筆任務紀錄（可能已逾期清除）。")
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
     return {
-        "job": job.to_dict(queue_position=job_queue.get_queue_position(job_id)),
-        "storage": storage_manager.get_disk_stats(),
+        "job": job.to_dict(
+            queue_position=job_queue.get_queue_position(job_id),
+            estimated_wait_seconds=job_queue.estimate_wait_for_job(job_id),
+        ),
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
         "queue": job_queue.get_queue_stats(),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role=actor.role,
+            include_private=actor.is_admin,
+            max_owner_pending=policy["max_pending_jobs"],
+        ),
+        "usage": _build_usage_summary(actor, policy),
     }
 
 
-@app.post("/api/jobs", status_code=202, dependencies=[Depends(require_auth)])
+@app.post("/api/jobs", status_code=202)
 async def create_job(
+    response: Response,
     file: UploadFile = File(...),
     action: str = Form("convert"),
     target_format: str = Form(""),
@@ -235,7 +572,11 @@ async def create_job(
     llm_base_url: str = Form(""),
     llm_api_key: str = Form(""),
     llm_model: str = Form(""),
+    actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+
     safe_name = sanitize_filename(file.filename or "upload")
     raw_ext = Path(safe_name).suffix.lstrip(".").lower()
 
@@ -256,7 +597,109 @@ async def create_job(
     else:
         target_ext = normalize_ext(target_format) if target_format.strip() else source_ext
 
-    # 上傳前檢查磁碟與暫存空間安全水位
+    # 1. 分類功能權限檢查
+    if category not in policy["allowed_categories"]:
+        await file.close()
+        allowed_labels = "、".join(_category_label(c) for c in policy["allowed_categories"]) or "無"
+        if actor.role == "guest":
+            raise HTTPException(
+                status_code=403,
+                detail=f"訪客模式目前僅開放「{allowed_labels}」處理，請登入或註冊帳號以解鎖「{_category_label(category)}」功能。",
+            )
+        raise HTTPException(
+            status_code=403,
+            detail=f"目前會員權限未開放「{_category_label(category)}」分類，請聯繫管理員。",
+        )
+
+    # 2. OCR 與 LLM 進階模式權限檢查
+    clean_pdf_mode = pdf_mode.lower().strip() or "auto"
+    is_doc_to_word = (
+        clean_action == "convert"
+        and category == "document"
+        and source_ext in ("pdf", "ppt", "pptx")
+        and target_ext in ("docx", "doc")
+    )
+    is_img_to_word = clean_action == "convert" and category == "image" and target_ext == "docx"
+    is_llm_job = clean_pdf_mode == "llm" and (is_doc_to_word or is_img_to_word)
+    is_explicit_ocr = (is_doc_to_word and clean_pdf_mode == "ocr") or (
+        is_img_to_word and clean_pdf_mode != "llm"
+    )
+
+    if is_explicit_ocr and not policy["allow_ocr"]:
+        await file.close()
+        raise HTTPException(
+            status_code=403,
+            detail="目前身分未開放離線 OCR 辨識，請登入或註冊帳號以使用。",
+        )
+
+    use_server_llm = False
+    llm_cfg: dict[str, str] | None = None
+    if is_llm_job:
+        ov_key = llm_api_key.strip()
+        ov_url = llm_base_url.strip()
+        is_local_ov = bool(ov_url) and any(
+            h in ov_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal")
+        )
+        has_byok = bool(ov_key) or is_local_ov
+
+        if has_byok:
+            if not policy["allow_byok_llm"]:
+                await file.close()
+                raise HTTPException(
+                    status_code=403,
+                    detail="目前身分未開放自訂外部 AI 引擎，請先登入或註冊帳號。",
+                )
+            llm_cfg = {
+                "provider": llm_provider.strip(),
+                "base_url": ov_url,
+                "api_key": ov_key,
+                "model": llm_model.strip(),
+            }
+            use_server_llm = False
+        else:
+            if not actor.is_authenticated:
+                await file.close()
+                raise HTTPException(
+                    status_code=403,
+                    detail="伺服器預設 AI 視覺模型僅限註冊會員使用，請先登入或註冊帳號。",
+                )
+            if not policy["user_preset_llm_granted"]:
+                await file.close()
+                raise HTTPException(
+                    status_code=403,
+                    detail="你的帳號尚未開通伺服器預設 AI 視覺權限，可聯繫管理員或於右上角「AI 引擎」填入自己的 API Key。",
+                )
+            if not rt.preset_llm_ready:
+                await file.close()
+                raise HTTPException(
+                    status_code=400,
+                    detail="伺服器尚未啟用或未設定預設 AI 視覺模型，請於右上角「AI 引擎」填入自己的 API Key。",
+                )
+            use_server_llm = True
+            llm_cfg = None  # 強制走伺服器預設設定，杜絕前端覆寫 base_url 外洩金鑰
+
+    # 3. 上傳前快速檢查單人同時排隊上限與共用佇列水位（避免白費磁碟串流寫入）
+    max_own_pending = int(policy.get("max_pending_jobs", 0) or 0)
+    if max_own_pending > 0 and actor.role != "admin":
+        if job_queue.count_owner_active_jobs(actor.owner_id) >= max_own_pending:
+            await file.close()
+            if actor.role == "guest":
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"共用排隊模式下，訪客同時僅能排隊處理 {max_own_pending} 筆任務，請等待目前任務完成後再提交（登入會員可排隊更多筆）。",
+                )
+            raise HTTPException(
+                status_code=429,
+                detail=f"你目前在共用佇列中的任務已達個人上限（{max_own_pending} 筆），請等待部分完成後再提交。",
+            )
+    if actor.role != "admin" and job_queue.get_queue_stats()["queued_count"] >= rt.max_queue_size:
+        await file.close()
+        raise HTTPException(
+            status_code=429,
+            detail=f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候片刻再提交。",
+        )
+
+    # 4. 上傳前檢查磁碟與暫存空間安全水位
     try:
         storage_manager.check_capacity(
             incoming_bytes=0,
@@ -270,29 +713,57 @@ async def create_job(
     job_id = job_queue.new_job_id()
     job_dir = storage_manager.create_job_dir(job_id)
     input_path = job_dir / f"in_{safe_name}"
+    quota_consumed = False
+    llm_pages_charged = 0
 
     try:
-        written = await storage_manager.save_upload_streaming(file, input_path)
+        max_bytes = policy["max_file_size_mb"] * 1024 * 1024
+        written = await storage_manager.save_upload_streaming(file, input_path, max_bytes=max_bytes)
         storage_manager.check_capacity(
             incoming_bytes=0,
             active_job_ids=job_queue.active_job_ids(),
             on_expired=job_queue.mark_expired,
         )
 
+        # 4. 若使用伺服器預設 LLM，於入隊前快速讀取實際頁數並精準扣減頁數配額
+        if use_server_llm:
+            if source_ext == "pdf":
+                pdf_probe = pymupdf.open(str(input_path))
+                try:
+                    llm_pages_charged = len(pdf_probe)
+                finally:
+                    pdf_probe.close()
+                if llm_pages_charged <= 0:
+                    raise ValueError("PDF 檔案沒有任何頁面。")
+                if llm_pages_charged > rt.llm_max_pages:
+                    raise ValueError(
+                        f"此 PDF 共 {llm_pages_charged} 頁，超過預設 AI 視覺單檔頁數上限（{rt.llm_max_pages} 頁）。"
+                    )
+            else:
+                llm_pages_charged = 1
+
+        # 5. 原子檢查與扣減每日配額（管理員限額為 0 = 無上限，仍記錄統計）
+        ok_quota, quota_msg = db.try_consume_quota(
+            actor.quota_key,
+            daily_jobs_limit=policy["daily_jobs_limit"],
+            use_preset_llm=use_server_llm,
+            llm_pages=llm_pages_charged,
+            daily_llm_jobs_limit=policy["daily_llm_jobs_limit"],
+            daily_llm_pages_limit=policy["daily_llm_pages_limit"],
+            global_daily_llm_pages_limit=0 if actor.is_admin else rt.global_daily_llm_pages,
+            bytes_uploaded=written,
+            is_guest=(actor.role == "guest"),
+        )
+        if not ok_quota:
+            storage_manager.delete_job_dir(job_id)
+            raise HTTPException(status_code=429, detail=quota_msg)
+        quota_consumed = True
+
         mono_val: bool | None = None
         if mono.lower().strip() == "true":
             mono_val = True
         elif mono.lower().strip() == "false":
             mono_val = False
-
-        llm_cfg = None
-        if any(x.strip() for x in (llm_provider, llm_base_url, llm_api_key, llm_model)):
-            llm_cfg = {
-                "provider": llm_provider.strip(),
-                "base_url": llm_base_url.strip(),
-                "api_key": llm_api_key.strip(),
-                "model": llm_model.strip(),
-            }
 
         options: dict[str, Any] = {
             "preset": preset.lower().strip() or "balanced",
@@ -302,8 +773,10 @@ async def create_job(
             "bitrate": bitrate.strip() or None,
             "mono": mono_val,
             "compress_output": bool(compress_output),
-            "pdf_mode": pdf_mode.lower().strip() or "auto",
+            "pdf_mode": clean_pdf_mode,
             "llm_config": llm_cfg,
+            "allow_ocr": bool(policy["allow_ocr"]),
+            "allow_server_llm": bool(use_server_llm),
         }
 
         record = JobRecord(
@@ -316,41 +789,102 @@ async def create_job(
             original_size=written,
             job_dir=job_dir,
             input_path=input_path,
+            owner_id=actor.owner_id,
+            owner_role=actor.role,
+            owner_label=f"@{actor.user['username']}" if actor.user else "訪客",
+            quota_key=actor.quota_key,
+            quota_charge={
+                "server_jobs": 1,
+                "llm_jobs": 1 if use_server_llm else 0,
+                "llm_pages": llm_pages_charged,
+            },
+            quota_day=today_str(),
             options=options,
         )
-        job_queue.enqueue(record)
-        return JSONResponse(
+        job_queue.enqueue(record, max_owner_pending=max_own_pending)
+
+        # 將可能由 get_actor 寫入的 Set-Cookie（如訪客隔離 Cookie）保留至回應中
+        out_resp = JSONResponse(
             status_code=202,
             content={
-                "job": record.to_dict(queue_position=job_queue.get_queue_position(job_id)),
-                "storage": storage_manager.get_disk_stats(),
+                "job": record.to_dict(
+                    queue_position=job_queue.get_queue_position(job_id),
+                    estimated_wait_seconds=job_queue.estimate_wait_for_job(job_id),
+                ),
+                "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
                 "queue": job_queue.get_queue_stats(),
+                "shared_queue": job_queue.get_shared_queue_snapshot(
+                    viewer_owner_id=actor.owner_id,
+                    viewer_role=actor.role,
+                    include_private=actor.is_admin,
+                    max_owner_pending=max_own_pending,
+                ),
+                "usage": _build_usage_summary(actor, policy),
             },
         )
+        for k, v in response.raw_headers:
+            if k.lower() == b"set-cookie":
+                out_resp.raw_headers.append((k, v))
+        return out_resp
+    except HTTPException:
+        if quota_consumed:
+            db.refund_usage(
+                actor.quota_key,
+                server_jobs=1,
+                llm_jobs=1 if use_server_llm else 0,
+                llm_pages=llm_pages_charged,
+            )
+        storage_manager.delete_job_dir(job_id)
+        raise
     except FileTooLargeError as exc:
         storage_manager.delete_job_dir(job_id)
-        raise HTTPException(status_code=413, detail=str(exc))
+        detail = str(exc)
+        if actor.role == "guest":
+            detail = f"{detail} 登入或註冊帳號可提升單檔上限至 {rt.user_max_file_size_mb} MB。"
+        raise HTTPException(status_code=413, detail=detail)
     except StorageFullError as exc:
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=507, detail=str(exc))
     except QueueFullError as exc:
+        if quota_consumed:
+            db.refund_usage(
+                actor.quota_key,
+                server_jobs=1,
+                llm_jobs=1 if use_server_llm else 0,
+                llm_pages=llm_pages_charged,
+            )
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=429, detail=str(exc))
     except ValueError as exc:
+        if quota_consumed:
+            db.refund_usage(
+                actor.quota_key,
+                server_jobs=1,
+                llm_jobs=1 if use_server_llm else 0,
+                llm_pages=llm_pages_charged,
+            )
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
+        if quota_consumed:
+            db.refund_usage(
+                actor.quota_key,
+                server_jobs=1,
+                llm_jobs=1 if use_server_llm else 0,
+                llm_pages=llm_pages_charged,
+            )
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=500, detail=f"接收檔案失敗：{exc}")
 
 
-@app.get("/api/jobs/{job_id}/download", dependencies=[Depends(require_auth)])
+@app.get("/api/jobs/{job_id}/download")
 async def download_job(
     job_id: str,
     delete_after: bool = Query(False),
+    actor: Actor = Depends(require_portal_access),
 ) -> FileResponse:
     job = job_queue.get_job(job_id)
-    if not job:
+    if not job or (job.owner_id != actor.owner_id and not actor.is_admin):
         raise HTTPException(status_code=404, detail="找不到該筆任務或已逾期清除。")
     if job.status != "done" or not job.output_path or not job.output_path.is_file():
         raise HTTPException(status_code=404, detail="輸出檔案不存在或已被清除。")
@@ -371,19 +905,303 @@ async def download_job(
     )
 
 
-@app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
-async def delete_job(job_id: str) -> dict[str, Any]:
+@app.delete("/api/jobs/{job_id}")
+async def delete_job(
+    job_id: str,
+    actor: Actor = Depends(require_portal_access),
+) -> dict[str, Any]:
+    job = job_queue.get_job(job_id)
+    if not job or (job.owner_id != actor.owner_id and not actor.is_admin):
+        raise HTTPException(status_code=404, detail="找不到該筆任務紀錄。")
     ok = job_queue.delete_job(job_id)
     if not ok:
         raise HTTPException(status_code=409, detail="該任務正在處理中或已不存在，暫時無法刪除。")
-    return {"deleted": True, "storage": storage_manager.get_disk_stats()}
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    return {
+        "deleted": True,
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
+    }
 
 
-@app.post("/api/storage/purge", dependencies=[Depends(require_auth)])
-async def purge_storage() -> dict[str, Any]:
-    removed = job_queue.purge_all_idle()
+@app.post("/api/storage/purge")
+async def purge_storage(actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
+    # 管理員清空全站閒置暫存；一般使用者與訪客僅清除自己名下的閒置任務（不影響他人）
+    if actor.is_admin:
+        removed = job_queue.purge_all_idle()
+    else:
+        removed = job_queue.purge_for_owner(actor.owner_id)
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
     return {
         "purged_count": removed,
+        "scope": "global" if actor.is_admin else "self",
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
+        "queue": job_queue.get_queue_stats(),
+    }
+
+
+# ------------------------------------------------------------------
+# 專屬管理端 API（嚴格驗證 ADMIN_ENABLED + 管理員角色）
+# ------------------------------------------------------------------
+@app.get("/api/admin/overview")
+async def admin_overview(actor: Actor = Depends(require_admin)) -> dict[str, Any]:
+    rt = runtime_config.get()
+    db_size = db.db_path.stat().st_size if db.db_path.is_file() else 0
+    return {
+        "settings": rt.to_admin_dict(),
+        "users_summary": db.count_users(),
+        "today_global": db.get_global_daily_stats(),
+        "storage": storage_manager.get_disk_stats(),
+        "queue": job_queue.get_queue_stats(include_job_id=True),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role="admin",
+            include_private=True,
+            max_owner_pending=0,
+        ),
+        "capabilities": detect_capabilities(),
+        "admin_meta": {
+            "admin_path": auth_manager.cfg.admin_path,
+            "db_size_bytes": db_size,
+        },
+    }
+
+
+@app.get("/api/admin/queue")
+async def admin_queue_status(actor: Actor = Depends(require_admin)) -> dict[str, Any]:
+    return {
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role="admin",
+            include_private=True,
+            max_owner_pending=0,
+        ),
+        "queue": job_queue.get_queue_stats(include_job_id=True),
+    }
+
+
+@app.post("/api/admin/queue/{job_id}/cancel")
+async def admin_cancel_queued_job(job_id: str, actor: Actor = Depends(require_admin)) -> dict[str, Any]:
+    job = job_queue.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="找不到指定的排隊任務。")
+    if job.status != "queued":
+        raise HTTPException(status_code=409, detail="僅能取消尚未開始執行的排隊任務。")
+    ok = job_queue.delete_job(job_id)
+    if not ok:
+        raise HTTPException(status_code=409, detail="任務已開始執行或不存在，無法取消。")
+    return {
+        "ok": True,
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role="admin",
+            include_private=True,
+            max_owner_pending=0,
+        ),
+    }
+
+
+@app.put("/api/admin/settings")
+async def admin_update_settings(
+    payload: dict[str, Any],
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        updated = runtime_config.update(payload)
+        job_queue.reorder_pending()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "settings": updated.to_admin_dict()}
+
+
+@app.post("/api/admin/llm/test")
+async def admin_test_llm(
+    payload: LLMTestPayload,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    from app.converters.llm_vision import test_llm_connection
+
+    override = {
+        "provider": payload.provider.strip(),
+        "base_url": payload.base_url.strip(),
+        "api_key": payload.api_key.strip(),
+        "model": payload.model.strip(),
+        "_admin_override_url": True,
+    }
+    try:
+        return await asyncio.to_thread(test_llm_connection, override, allow_server_fallback=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/admin/users")
+async def admin_list_users(
+    search: str = Query(""),
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    return {
+        "users": db.list_users(search=search),
+        "summary": db.count_users(),
+    }
+
+
+@app.post("/api/admin/users", status_code=201)
+async def admin_create_user(
+    payload: AdminCreateUserPayload,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        user = db.create_user(
+            payload.username,
+            payload.password,
+            email=payload.email or None,
+            require_email=False,
+            role="user",
+            is_active=True,
+            can_use_preset_llm=payload.can_use_preset_llm,
+            custom_max_file_size_mb=payload.custom_max_file_size_mb,
+            custom_daily_jobs_limit=payload.custom_daily_jobs_limit,
+            custom_daily_llm_limit=payload.custom_daily_llm_limit,
+            custom_daily_llm_pages_limit=payload.custom_daily_llm_pages_limit,
+            note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "user": user}
+
+
+@app.patch("/api/admin/users/{user_id}")
+async def admin_update_user(
+    user_id: int,
+    payload: AdminUpdateUserPayload,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    if payload.is_active is not None:
+        kwargs["is_active"] = payload.is_active
+    if payload.can_use_preset_llm is not None:
+        kwargs["can_use_preset_llm"] = payload.can_use_preset_llm
+    if payload.clear_email:
+        kwargs["email"] = None
+    elif payload.email is not None:
+        kwargs["email"] = payload.email
+    if payload.clear_custom_max_file_size_mb:
+        kwargs["custom_max_file_size_mb"] = None
+    elif payload.custom_max_file_size_mb is not None:
+        kwargs["custom_max_file_size_mb"] = payload.custom_max_file_size_mb
+    if payload.clear_custom_daily_jobs_limit:
+        kwargs["custom_daily_jobs_limit"] = None
+    elif payload.custom_daily_jobs_limit is not None:
+        kwargs["custom_daily_jobs_limit"] = payload.custom_daily_jobs_limit
+    if payload.clear_custom_daily_llm_limit:
+        kwargs["custom_daily_llm_limit"] = None
+    elif payload.custom_daily_llm_limit is not None:
+        kwargs["custom_daily_llm_limit"] = payload.custom_daily_llm_limit
+    if payload.clear_custom_daily_llm_pages_limit:
+        kwargs["custom_daily_llm_pages_limit"] = None
+    elif payload.custom_daily_llm_pages_limit is not None:
+        kwargs["custom_daily_llm_pages_limit"] = payload.custom_daily_llm_pages_limit
+    if payload.note is not None:
+        kwargs["note"] = payload.note
+
+    try:
+        updated = db.update_user(user_id, **kwargs)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "user": updated}
+
+
+@app.post("/api/admin/users/{user_id}/reset-password")
+async def admin_reset_password(
+    user_id: int,
+    payload: AdminResetPasswordPayload,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        updated = db.reset_user_password(user_id, payload.new_password)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "user": updated}
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def admin_delete_user(
+    user_id: int,
+    actor: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    assert actor.user is not None
+    try:
+        deleted = db.delete_user(user_id, acting_admin_id=actor.user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not deleted:
+        raise HTTPException(status_code=404, detail="找不到指定的使用者帳號。")
+    return {"ok": True}
+
+
+@app.get("/api/admin/invites")
+async def admin_list_invites(_: Actor = Depends(require_admin)) -> dict[str, Any]:
+    return {"invites": db.list_invite_codes()}
+
+
+@app.post("/api/admin/invites", status_code=201)
+async def admin_create_invite(
+    payload: AdminCreateInvitePayload,
+    actor: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    assert actor.user is not None
+    try:
+        inv = db.create_invite_code(
+            code=payload.code or None,
+            max_uses=payload.max_uses,
+            expires_days=payload.expires_days,
+            note=payload.note,
+            created_by=actor.user["id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "invite": inv}
+
+
+@app.patch("/api/admin/invites/{code}")
+async def admin_toggle_invite(
+    code: str,
+    payload: AdminToggleInvitePayload,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        inv = db.toggle_invite_code(code, payload.is_active)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"ok": True, "invite": inv}
+
+
+@app.delete("/api/admin/invites/{code}")
+async def admin_delete_invite(
+    code: str,
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    ok = db.delete_invite_code(code)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到指定的邀請碼。")
+    return {"ok": True}
+
+
+@app.post("/api/admin/storage/purge")
+async def admin_purge_storage(_: Actor = Depends(require_admin)) -> dict[str, Any]:
+    removed = job_queue.purge_all_idle()
+    pruned = db.prune_old_usage(keep_days=30)
+    return {
+        "ok": True,
+        "purged_count": removed,
+        "pruned_usage_rows": pruned,
         "storage": storage_manager.get_disk_stats(),
         "queue": job_queue.get_queue_stats(),
     }

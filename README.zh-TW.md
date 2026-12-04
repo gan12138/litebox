@@ -15,7 +15,10 @@
 ```bash
 docker run -d --name litebox --restart unless-stopped \
   -p 8000:8000 \
-  -e APP_PASSWORD="請改成你的私人密碼" \
+  -v litebox_db:/app/data/db \
+  -e ADMIN_ENABLED=true \
+  -e ADMIN_USERNAME="admin" \
+  -e ADMIN_PASSWORD="請改成你的管理員密碼" \
   --memory=850m --memory-swap=1700m --cpus=0.9 \
   --log-opt max-size=5m --log-opt max-file=2 \
   ghcr.io/gan12138/litebox:latest
@@ -72,6 +75,16 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 ---
 
+## 註冊登入分級與擁有者專屬管理控制台
+
+* **三層身分管理（內建 SQLite WAL，限制快取 ~2 MB，零額外資料庫容器）**：
+  * **未登入訪客（Guest）**：可設定較低的單檔上限（預設 `10 MB`）、每日後端次數上限（預設 `3 次/天`）與開放分類（預設照片＋文件基礎轉換），離線 OCR 與預設大模型預設關閉；常見圖片瀏覽器本地處理仍不耗 VPS 算力。
+  * **註冊會員（User）**：享有更高單檔上限（預設 `100 MB`）、更高日配額、全部分類與離線 OCR，並可在無需看到 API Key 的情況下使用伺服器**預設 Vision LLM**（含每人每日與全站每日頁數熔斷保護）。支援開放註冊、邀請碼註冊或關閉註冊（並預留選填／必填 Email 欄位供未來郵件驗證）。
+  * **擁有者專屬管理後台（`/admin` 或自訂 `ADMIN_PATH`）**：完全由 VPS `.env` 的 `ADMIN_ENABLED=true` 與 `ADMIN_USERNAME`/`ADMIN_PASSWORD` 控制（關閉時直接回傳 `404`，非管理員回傳 `403`）。可免重啟即時調整所有訪客／會員限額、預設大模型設定（API Key 加密落盤）、會員個別覆寫與停權、邀請碼產生與 1C1G 系統保護參數。
+* **多使用者嚴格檔案隔離與共用排隊進程**：每筆任務皆綁定擁有者（會員 ID 或訪客簽章 Cookie），每人僅能檢視、下載與刪除自己的任務；全站共用單一後端排隊進程，管理端可即時切換「**會員優先排隊**（管理員 > 會員 > 訪客）」或「**先到先處理 FIFO**」，支援單人同時排隊上限防佔隊、主工作台匿名即時排隊預估等待時間，以及排隊取消自動退還配額。
+
+---
+
 ## 選配：外部 Vision LLM 高級還原與 OCR（零 VPS 算力）
 
 遇到複雜外框表單、巢狀字元格（如 `C|C|I|T|4|0|2|1`）、灰底合併儲存格、高階數學公式（直接生成微軟 Word 原生可編輯 `<m:oMath>` 方程式）或模糊掃描件時：
@@ -98,19 +111,23 @@ convert.yourdomain.com {
 
 | 變數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `APP_PASSWORD` | 空（不鎖定） | 公網 VPS 務必設定的存取密碼／PIN 碼（30 天 HttpOnly Cookie＋防暴力限流） |
-| `APP_SECRET_KEY` | 隨機產生 | 固定長隨機字串，避免容器重啟後需重新登入 |
+| `ADMIN_ENABLED` | `false`（有設 `ADMIN_PASSWORD` 時自動 `true`） | 擁有者專屬管理後台總開關（設 `false` 徹底關閉並回傳 `404`） |
+| `ADMIN_USERNAME` | `admin` | 擁有者管理員帳號 |
+| `ADMIN_PASSWORD` | 空 | 初始管理員密碼（至少 6 碼） |
+| `ADMIN_PATH` | `/admin` | 選配自訂管理後台網址路徑（如 `/console-9527`） |
+| `APP_SECRET_KEY` | 自動持久化 | Cookie 簽章與加密資料庫 API Key 用之主密鑰 |
+| `DB_PATH` | `./data/db/litebox.db` | SQLite 資料庫路徑（Docker 請掛載 `litebox_db:/app/data/db`） |
 | `PORT` | `8000` | 監聽埠號 |
-| `MAX_FILE_SIZE_MB` | `100` | 單檔上傳上限（MB） |
-| `MAX_TEMP_DIR_MB` | `512` | 暫存資料夾總容量上限（MB） |
-| `MIN_FREE_DISK_MB` | `500` | 硬碟最低安全保留空間（MB） |
-| `FILE_TTL_MINUTES` | `20` | 未下載檔案自動銷毀時限（分鐘） |
+| `MAX_FILE_SIZE_MB` | `100` | 註冊會員預設單檔上限（MB，可在管理後台即時調整） |
+| `MAX_TEMP_DIR_MB` | `512` | 暫存資料夾總容量上限（MB，可在管理後台即時調整） |
+| `MIN_FREE_DISK_MB` | `500` | 硬碟最低安全保留空間（MB，可在管理後台即時調整） |
+| `FILE_TTL_MINUTES` | `20` | 未下載檔案自動銷毀時限（分鐘，可在管理後台即時調整） |
 | `CLEANUP_INTERVAL_SECONDS` | `60` | 背景巡檢清理間隔（秒） |
-| `JOB_TIMEOUT_SECONDS` | `180` | 單筆任務逾時中止秒數 |
-| `MAX_QUEUE_SIZE` | `12` | 最大排隊任務上限 |
+| `JOB_TIMEOUT_SECONDS` | `600` | 單筆任務逾時中止秒數（可在管理後台即時調整，最高 1800 秒） |
+| `MAX_QUEUE_SIZE` | `12` | 最大排隊任務上限（可在管理後台即時調整） |
 | `LLM_PROVIDER` | `openai` | 選配預設 LLM 協議：`openai`、`gemini` 或 `anthropic` |
 | `LLM_BASE_URL` | 依協議預設 | 選配自訂中轉站／Ollama 位址 |
-| `LLM_API_KEY` | 空（未啟用） | 選配伺服器端金鑰（絕不外洩至前端） |
+| `LLM_API_KEY` | 空（未啟用） | 選配伺服器端金鑰（亦可於管理後台加密配置，絕不外洩至前端） |
 | `LLM_MODEL` | 空 | 選配視覺模型 ID（如 `gpt-4.1-mini`、`gemini-2.5-flash`、`claude-opus-4-8`） |
 | `LLM_MAX_PAGES` | `15` | AI 視覺模式單檔頁數上限（防誤刷 Token 帳單） |
 | `LITEBOX_IMAGE` | — | 使用 `docker-compose.ghcr.yml` 時的映像位址（`ghcr.io/gan12138/litebox:latest`） |

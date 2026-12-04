@@ -24,6 +24,12 @@ from app.converters import (
     normalize_ext,
 )
 from app.queue_manager import JobRecord
+from app.runtime_config import runtime_config
+
+
+def _effective_doc_timeout() -> int:
+    total = int(getattr(runtime_config.get(), "job_timeout_seconds", 600) or 600)
+    return max(60, total - 10)
 
 PDF_COMPRESS_PRESETS = {
     "high": {"gs": "/printer", "dpi": 180, "jpeg_q": 82, "ooxml_dim": 1920, "ooxml_q": 84},
@@ -39,15 +45,21 @@ def _lower_priority() -> None:
         pass
 
 
-def _run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 95) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=timeout,
-        preexec_fn=_lower_priority if os.name == "posix" else None,
-    )
+def _run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    eff_timeout = _effective_doc_timeout() if timeout is None else max(30, int(timeout))
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=eff_timeout,
+            preexec_fn=_lower_priority if os.name == "posix" else None,
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(
+            f"文件轉檔超過 {eff_timeout} 秒逾時中止，可請管理員在後台調高「單筆任務逾時秒數」後重試。"
+        )
 
 
 def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
@@ -74,7 +86,7 @@ def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
             str(out_dir),
             str(src),
         ]
-        proc = _run_cmd(cmd, env=env, timeout=100)
+        proc = _run_cmd(cmd, env=env)
         expected = out_dir / f"{src.stem}.{target_ext}"
         if proc.returncode != 0 or not expected.is_file():
             err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()
@@ -90,7 +102,7 @@ def _run_textutil(src: Path, target_ext: str, dst: Path) -> Path:
     tu_bin = find_textutil()
     if not tu_bin:
         raise RuntimeError("系統未安裝 LibreOffice 或 textutil。")
-    proc = _run_cmd([tu_bin, "-convert", target_ext, "-output", str(dst), str(src)], timeout=60)
+    proc = _run_cmd([tu_bin, "-convert", target_ext, "-output", str(dst), str(src)])
     if proc.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"textutil 轉換失敗：{proc.stderr.strip() or '未知錯誤'}")
     return dst
@@ -112,7 +124,7 @@ def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str) -> bool:
         f"-sOutputFile={dst}",
         str(src),
     ]
-    proc = _run_cmd(cmd, timeout=95)
+    proc = _run_cmd(cmd)
     return proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
 
 
@@ -247,10 +259,21 @@ def _pdf_to_docx(
     work_dir: Path,
     pdf_mode: str = "auto",
     llm_override: dict[str, Any] | None = None,
+    *,
+    allow_ocr: bool = True,
+    allow_server_llm: bool = True,
 ) -> tuple[str, str | None]:
     from app.converters.pdf_word import convert_pdf_to_docx
 
-    return convert_pdf_to_docx(src, dst, work_dir, pdf_mode=pdf_mode, llm_override=llm_override)
+    return convert_pdf_to_docx(
+        src,
+        dst,
+        work_dir,
+        pdf_mode=pdf_mode,
+        llm_override=llm_override,
+        allow_ocr=allow_ocr,
+        allow_server_llm=allow_server_llm,
+    )
 
 
 def _pdf_to_pptx(src: Path, dst: Path) -> tuple[str, str | None]:
@@ -523,6 +546,8 @@ def process_document(job: JobRecord) -> dict[str, Any]:
     preset = str(opts.get("preset") or "balanced").lower()
     pdf_mode = str(opts.get("pdf_mode") or "auto").lower()
     llm_override = opts.get("llm_config")
+    allow_ocr = bool(opts.get("allow_ocr", True))
+    allow_server_llm = bool(opts.get("allow_server_llm", False))
     src_ext = normalize_ext(job.source_ext)
     target_ext = normalize_ext(job.target_ext)
     is_compress = job.action == "compress"
@@ -582,12 +607,24 @@ def process_document(job: JobRecord) -> dict[str, Any]:
         elif src_ext == "pdf":
             if target_ext == "docx":
                 engine_used, note = _pdf_to_docx(
-                    job.input_path, output_path, work_dir, pdf_mode=pdf_mode, llm_override=llm_override
+                    job.input_path,
+                    output_path,
+                    work_dir,
+                    pdf_mode=pdf_mode,
+                    llm_override=llm_override,
+                    allow_ocr=allow_ocr,
+                    allow_server_llm=allow_server_llm,
                 )
             elif target_ext == "doc":
                 mid_docx = work_dir / "pdf_mid.docx"
                 pdf_eng, pdf_note = _pdf_to_docx(
-                    job.input_path, mid_docx, work_dir, pdf_mode=pdf_mode, llm_override=llm_override
+                    job.input_path,
+                    mid_docx,
+                    work_dir,
+                    pdf_mode=pdf_mode,
+                    llm_override=llm_override,
+                    allow_ocr=allow_ocr,
+                    allow_server_llm=allow_server_llm,
                 )
                 conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
                 engine_used = f"{pdf_eng} + {conv_eng}"
@@ -637,12 +674,28 @@ def process_document(job: JobRecord) -> dict[str, Any]:
         elif src_ext in ("ppt", "pptx") and target_ext in ("doc", "docx"):
             mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir)
             if target_ext == "docx":
-                doc_eng, doc_note = _pdf_to_docx(mid_pdf, output_path, work_dir, pdf_mode=pdf_mode)
+                doc_eng, doc_note = _pdf_to_docx(
+                    mid_pdf,
+                    output_path,
+                    work_dir,
+                    pdf_mode=pdf_mode,
+                    llm_override=llm_override,
+                    allow_ocr=allow_ocr,
+                    allow_server_llm=allow_server_llm,
+                )
                 engine_used = f"{pdf_eng} → {doc_eng}"
                 note = " · ".join(x for x in (pdf_note, doc_note) if x)
             else:
                 mid_docx = work_dir / "bridge.docx"
-                _pdf_to_docx(mid_pdf, mid_docx, work_dir, pdf_mode=pdf_mode)
+                _pdf_to_docx(
+                    mid_pdf,
+                    mid_docx,
+                    work_dir,
+                    pdf_mode=pdf_mode,
+                    llm_override=llm_override,
+                    allow_ocr=allow_ocr,
+                    allow_server_llm=allow_server_llm,
+                )
                 conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
                 engine_used = f"{pdf_eng} → {conv_eng}"
                 note = " · ".join(x for x in (pdf_note, conv_note) if x)

@@ -1,4 +1,4 @@
-// 輕匣 LiteBox — 模組化零建置前端工作台（含瀏覽器本地照片分流與閱後即焚倒數）
+// 輕匣 LiteBox — 模組化零建置前端工作台（三層會員配額 + 瀏覽器本地照片分流 + 預設 AI 視覺引擎）
 
 const FORMAT_CATALOG = {
   document: {
@@ -82,14 +82,19 @@ function saveLLMToStorage(cfg) {
 
 const state = {
   mode: "all",
-  info: null,
+  auth: null, // /api/auth/status
+  info: null, // /api/info
+  sharedQueue: null, // /api/queue 即時共用排隊快照
   llm: loadSavedLLM(),
-  staged: [], // { uid, file, name, ext, normExt, category, action, target, preset, pdfMode, maxDim, stripExif }
-  localJobs: [], // 瀏覽器本地完成結果
-  serverJobs: [], // VPS 後端任務
+  staged: [],
+  uploadingJobs: [], // 點擊開始處理後立刻顯示上傳進度，杜絕大檔上傳期間畫面消失
+  localJobs: [],
+  serverJobs: [],
   pollTimer: null,
+  idleQueueTimer: null,
   countdownTimer: null,
   isSubmitting: false,
+  authTab: "login",
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -123,7 +128,7 @@ function showToast(msg, isError = false) {
   el.className = `toast${isError ? " error" : ""}`;
   el.textContent = msg;
   box.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  setTimeout(() => el.remove(), 3800);
 }
 
 function getExt(filename) {
@@ -144,27 +149,61 @@ function classifyExt(ext) {
 
 function pickDefaultTarget(category, normExt, action) {
   if (action === "compress") return normExt;
-  if (category === "document") {
-    return normExt === "pdf" ? "docx" : "pdf";
-  }
+  if (category === "document") return normExt === "pdf" ? "docx" : "pdf";
   if (category === "image") {
     if (normExt === "heic") return "jpg";
     if (normExt === "jpg") return "webp";
     return "jpg";
   }
-  if (category === "audio") {
-    if (normExt === "mp3") return "m4a";
-    return "mp3";
-  }
+  if (category === "audio") return normExt === "mp3" ? "m4a" : "mp3";
   return normExt;
+}
+
+function isLocalUrl(url) {
+  return /localhost|127\.0\.0\.1|host\.docker\.internal/i.test(url || "");
+}
+
+function currentPolicy() {
+  return (
+    state.info?.policy || {
+      role: "guest",
+      max_file_size_mb: 10,
+      daily_jobs_limit: 3,
+      allowed_categories: ["image", "document"],
+      allow_ocr: false,
+      allow_byok_llm: false,
+      user_preset_llm_granted: false,
+      can_use_preset_llm: false,
+      daily_llm_jobs_limit: 0,
+      daily_llm_pages_limit: 0,
+      llm_max_pages: 15,
+    }
+  );
+}
+
+function isCategoryAllowed(cat) {
+  return currentPolicy().allowed_categories.includes(cat);
+}
+
+function hasByokLLM() {
+  if (!currentPolicy().allow_byok_llm) return false;
+  return Boolean(state.llm.model && (state.llm.apiKey || isLocalUrl(state.llm.baseUrl)));
+}
+
+function hasPresetLLM() {
+  return Boolean(state.info?.llm?.server_configured && currentPolicy().can_use_preset_llm);
+}
+
+function isLLMReady() {
+  return hasPresetLLM() || hasByokLLM();
 }
 
 function canRunInBrowser(item) {
   const enabled = $("#opt-local-image").checked;
   if (!enabled || item.category !== "image") return false;
+  if (!isCategoryAllowed("image")) return false;
   if (!BROWSER_DEC_EXTS.has(item.ext)) return false;
   const tgt = item.action === "compress" ? item.normExt : item.target;
-  // JPG / WebP 輸出直接在瀏覽器 Canvas 處理；PNG 僅在有縮放時走本地，否則走後端智慧調色盤壓縮效果好很多
   if (tgt === "jpg" || tgt === "webp") return true;
   if (tgt === "png" && Number(item.maxDim) > 0) return true;
   return false;
@@ -173,67 +212,135 @@ function canRunInBrowser(item) {
 // === API 封裝 ===
 async function apiFetch(url, opts = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...opts });
-  if (res.status === 401 && !url.includes("/api/auth/")) {
-    showAuthModal();
-    throw new Error("存取憑證已失效，請重新輸入密碼。");
-  }
   const contentType = res.headers.get("content-type") || "";
   const data = contentType.includes("application/json") ? await res.json() : null;
+  if (res.status === 401 && !url.includes("/api/auth/")) {
+    openAuthModal("login");
+    throw new Error(data?.detail || "請先登入帳號以使用此服務。");
+  }
   if (!res.ok) {
     throw new Error(data?.detail || `請求失敗（HTTP ${res.status}）`);
   }
   return data;
 }
 
-// === 認證流程 ===
-function showAuthModal() {
+// === 認證彈窗與身分切換 ===
+function switchAuthTab(tab) {
+  const regMode = state.auth?.registration_mode || "open";
+  const effectiveTab = tab === "register" && regMode === "closed" ? "login" : tab;
+  state.authTab = effectiveTab;
+
+  $("#tab-login-btn").classList.toggle("active", effectiveTab === "login");
+  $("#tab-login-btn").setAttribute("aria-selected", String(effectiveTab === "login"));
+  $("#tab-register-btn").classList.toggle("active", effectiveTab === "register");
+  $("#tab-register-btn").setAttribute("aria-selected", String(effectiveTab === "register"));
+
+  $("#login-form").classList.toggle("hidden", effectiveTab !== "login");
+  $("#register-form").classList.toggle("hidden", effectiveTab !== "register");
+  $("#login-error").classList.add("hidden");
+  $("#register-error").classList.add("hidden");
+}
+
+function openAuthModal(tab = "login") {
+  const regMode = state.auth?.registration_mode || state.info?.registration?.registration_mode || "open";
+  const guestAllowed = state.auth?.guest_enabled ?? state.info?.registration?.guest_enabled ?? true;
+  const reqEmail = state.auth?.require_email ?? state.info?.registration?.require_email ?? false;
+
+  $("#auth-close-btn").classList.toggle("hidden", !guestAllowed && !state.auth?.authenticated);
+  $("#tab-register-btn").classList.toggle("hidden", regMode === "closed");
+  $("#auth-tabs").style.gridTemplateColumns = regMode === "closed" ? "1fr" : "1fr 1fr";
+  $("#auth-closed-note").classList.toggle("hidden", regMode !== "closed");
+
+  $("#reg-invite-wrap").classList.toggle("hidden", regMode !== "invite");
+  $("#reg-invite-code").required = regMode === "invite";
+  $("#reg-email").required = Boolean(reqEmail);
+  $("#reg-email-label").textContent = reqEmail
+    ? "電子郵件（必填）"
+    : "電子郵件（選填，預留未來郵件驗證）";
+
+  $("#auth-subtitle").textContent = guestAllowed
+    ? "登入或註冊以解鎖更大單檔上限、全部分類與預設 AI 引擎"
+    : "目前僅開放會員使用，請先登入或註冊帳號";
+
+  switchAuthTab(tab);
   $("#auth-overlay").classList.remove("hidden");
-  setTimeout(() => $("#auth-password").focus(), 50);
+  setTimeout(() => {
+    (state.authTab === "register" ? $("#reg-username") : $("#login-username")).focus();
+  }, 50);
 }
 
-function hideAuthModal() {
+function closeAuthModal() {
+  const guestAllowed = state.auth?.guest_enabled ?? true;
+  if (!guestAllowed && !state.auth?.authenticated) return;
   $("#auth-overlay").classList.add("hidden");
-  $("#auth-error").classList.add("hidden");
-  $("#auth-password").value = "";
 }
 
-async function initAuthAndBoot() {
-  try {
-    const auth = await apiFetch("/api/auth/status");
-    if (auth.auth_enabled) {
-      $("#logout-btn").classList.remove("hidden");
-    }
-    if (auth.auth_enabled && !auth.authenticated) {
-      showAuthModal();
-      return;
-    }
-    hideAuthModal();
-    await loadSystemInfo();
-    await refreshServerJobs();
-    startPolling();
-  } catch (err) {
-    showToast(err.message || "無法連線至伺服器", true);
-  }
-}
+$("#auth-close-btn").addEventListener("click", closeAuthModal);
+$("#auth-overlay").addEventListener("click", (e) => {
+  if (e.target === $("#auth-overlay")) closeAuthModal();
+});
+$("#tab-login-btn").addEventListener("click", () => switchAuthTab("login"));
+$("#tab-register-btn").addEventListener("click", () => switchAuthTab("register"));
+$("#open-auth-btn").addEventListener("click", () => openAuthModal("login"));
 
-$("#auth-form").addEventListener("submit", async (e) => {
+$("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const pw = $("#auth-password").value;
-  const errEl = $("#auth-error");
-  const btn = $("#auth-submit");
+  const errEl = $("#login-error");
+  const btn = $("#login-submit");
   errEl.classList.add("hidden");
   btn.disabled = true;
   try {
     await apiFetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: pw }),
+      body: JSON.stringify({
+        username: $("#login-username").value.trim(),
+        password: $("#login-password").value,
+      }),
     });
-    hideAuthModal();
-    showToast("已解鎖進入工作台");
-    await loadSystemInfo();
-    await refreshServerJobs();
-    startPolling();
+    $("#login-password").value = "";
+    $("#auth-overlay").classList.add("hidden");
+    showToast("登入成功，已套用你的會員權限與配額");
+    await bootWorkbench();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = $("#register-error");
+  const btn = $("#register-submit");
+  errEl.classList.add("hidden");
+
+  const pw = $("#reg-password").value;
+  const pw2 = $("#reg-password-confirm").value;
+  if (pw !== pw2) {
+    errEl.textContent = "兩次輸入的密碼不一致。";
+    errEl.classList.remove("hidden");
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    await apiFetch("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: $("#reg-username").value.trim(),
+        email: $("#reg-email").value.trim(),
+        password: pw,
+        invite_code: $("#reg-invite-code").value.trim(),
+      }),
+    });
+    $("#reg-password").value = "";
+    $("#reg-password-confirm").value = "";
+    $("#auth-overlay").classList.add("hidden");
+    showToast("註冊成功！歡迎使用輕匣 LiteBox");
+    await bootWorkbench();
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove("hidden");
@@ -243,27 +350,113 @@ $("#auth-form").addEventListener("submit", async (e) => {
 });
 
 $("#logout-btn").addEventListener("click", async () => {
-  await apiFetch("/api/auth/logout", { method: "POST" });
-  showAuthModal();
+  try {
+    await apiFetch("/api/auth/logout", { method: "POST" });
+    state.serverJobs = [];
+    state.staged = [];
+    renderStaging();
+    renderJobs();
+    showToast("已登出帳號");
+    await bootWorkbench();
+  } catch (err) {
+    showToast(err.message, true);
+  }
 });
 
-function isLLMReady() {
-  const srv = state.info?.llm;
-  if (srv?.server_configured) return true;
-  const localHost = /localhost|127\.0\.0\.1|host\.docker\.internal/i.test(state.llm.baseUrl || "");
-  return Boolean(state.llm.model && (state.llm.apiKey || localHost));
+// === 個人帳號與修改密碼彈窗 ===
+function openAccountModal() {
+  const user = state.info?.account?.user;
+  if (!user) return;
+  const pol = currentPolicy();
+  const usage = state.info?.usage || {};
+  const roleLabel = user.role === "admin" ? "管理員" : "註冊會員";
+  $("#account-modal-sub").textContent = `@${user.username}（${roleLabel}）${user.email ? ` · ${user.email}` : ""}`;
+
+  const jobsText = pol.daily_jobs_limit === 0 ? `${usage.server_jobs ?? 0} / 無上限` : `${usage.server_jobs ?? 0} / ${pol.daily_jobs_limit} 次`;
+  const aiText =
+    user.role === "admin"
+      ? `${usage.llm_pages ?? 0} 頁（無上限）`
+      : !pol.user_preset_llm_granted
+      ? "未開通"
+      : pol.daily_llm_pages_limit === 0
+      ? `${usage.llm_pages ?? 0} 頁（不限）`
+      : `${usage.llm_pages ?? 0} / ${pol.daily_llm_pages_limit} 頁`;
+
+  $("#account-summary").innerHTML = `
+    <div class="account-stat">
+      <span class="account-stat-label">單檔上傳上限</span>
+      <span class="account-stat-val mono">${pol.max_file_size_mb} MB</span>
+    </div>
+    <div class="account-stat">
+      <span class="account-stat-label">今日後端處理次數</span>
+      <span class="account-stat-val mono">${jobsText}</span>
+    </div>
+    <div class="account-stat">
+      <span class="account-stat-label">預設 AI 視覺額度（今日）</span>
+      <span class="account-stat-val mono">${aiText}</span>
+    </div>
+    <div class="account-stat">
+      <span class="account-stat-label">電子郵件狀態</span>
+      <span class="account-stat-val">${user.email ? escapeHtml(user.email) : "未綁定（選填）"}</span>
+    </div>
+  `;
+  $("#cpw-error").classList.add("hidden");
+  $("#change-pw-form").reset();
+  $("#account-overlay").classList.remove("hidden");
 }
 
+function closeAccountModal() {
+  $("#account-overlay").classList.add("hidden");
+}
+
+$("#account-btn").addEventListener("click", openAccountModal);
+$("#account-close-btn").addEventListener("click", closeAccountModal);
+$("#account-overlay").addEventListener("click", (e) => {
+  if (e.target === $("#account-overlay")) closeAccountModal();
+});
+
+$("#change-pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = $("#cpw-error");
+  const btn = $("#cpw-submit");
+  errEl.classList.add("hidden");
+
+  const cur = $("#cpw-current").value;
+  const nw = $("#cpw-new").value;
+  const nw2 = $("#cpw-confirm").value;
+  if (nw !== nw2) {
+    errEl.textContent = "兩次輸入的新密碼不一致。";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await apiFetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ current_password: cur, new_password: nw }),
+    });
+    closeAccountModal();
+    showToast("密碼已更新，其他裝置的舊登入已自動失效");
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// === AI 視覺引擎彈窗 ===
 function updateLLMBadge() {
   const dot = $("#llm-dot");
   const label = $("#llm-btn-label");
   const srv = state.info?.llm;
-  if (state.llm.model && (state.llm.apiKey || /localhost|127\.0\.0\.1/i.test(state.llm.baseUrl || ""))) {
+  if (hasByokLLM()) {
     dot.classList.remove("off", "warn");
-    label.textContent = `AI · ${state.llm.model.slice(0, 18)}`;
-  } else if (srv?.server_configured) {
+    label.textContent = `自訂 AI · ${state.llm.model.slice(0, 14)}`;
+  } else if (hasPresetLLM()) {
     dot.classList.remove("off", "warn");
-    label.textContent = `AI · ${srv.model.slice(0, 18)}`;
+    label.textContent = `預設 AI · ${(srv?.model || "就緒").slice(0, 14)}`;
   } else {
     dot.classList.add("off");
     label.textContent = "AI 引擎";
@@ -279,14 +472,38 @@ function renderLLMQuickModels(provider) {
 }
 
 function openLLMModal() {
+  const pol = currentPolicy();
   const srv = state.info?.llm;
+  const usage = state.info?.usage;
   const banner = $("#llm-server-banner");
-  if (srv?.server_configured) {
-    banner.textContent = `伺服器 .env 已預設接入：${srv.provider} / ${srv.model}（單次上限 ${srv.max_pages} 頁；下方留空即可直接使用，填寫則優先使用本機設定）`;
+  const guestCta = $("#llm-guest-cta");
+  const byokBox = $("#llm-byok-fields");
+
+  if (hasPresetLLM()) {
+    const remPages =
+      usage?.daily_llm_pages_remaining === null || usage?.daily_llm_pages_remaining === undefined
+        ? "不限頁數"
+        : `今日剩餘 ${usage.daily_llm_pages_remaining} 頁`;
+    banner.textContent = `已開通伺服器預設 AI 視覺引擎：${srv.provider} / ${srv.model}（單檔上限 ${srv.max_pages} 頁・${remPages}）。下方留空即可直接使用預設服務。`;
     banner.classList.remove("hidden");
+    guestCta.classList.add("hidden");
+  } else if (!state.info?.account?.authenticated) {
+    banner.classList.add("hidden");
+    guestCta.classList.remove("hidden");
+  } else if (!pol.user_preset_llm_granted) {
+    banner.textContent = "你的帳號目前未開通伺服器預設 AI 視覺權限，可聯繫管理員開通，或在下方填入你自己的 API Key 使用。";
+    banner.classList.remove("hidden");
+    guestCta.classList.add("hidden");
   } else {
     banner.classList.add("hidden");
+    guestCta.classList.add("hidden");
   }
+
+  const allowByok = Boolean(pol.allow_byok_llm);
+  byokBox.classList.toggle("hidden", !allowByok);
+  $("#llm-clear-btn").classList.toggle("hidden", !allowByok);
+  $("#llm-save-btn").classList.toggle("hidden", !allowByok);
+  $("#llm-test-btn").classList.toggle("hidden", !allowByok && !hasPresetLLM());
 
   const prov = state.llm.provider || "openai";
   $("#llm-provider").value = prov;
@@ -305,6 +522,10 @@ function closeLLMModal() {
 
 $("#llm-btn").addEventListener("click", openLLMModal);
 $("#llm-close-btn").addEventListener("click", closeLLMModal);
+$("#llm-open-auth-btn").addEventListener("click", () => {
+  closeLLMModal();
+  openAuthModal("register");
+});
 $("#llm-overlay").addEventListener("click", (e) => {
   if (e.target === $("#llm-overlay")) closeLLMModal();
 });
@@ -332,15 +553,19 @@ $("#llm-test-btn").addEventListener("click", async () => {
   btn.textContent = "測試中…";
   resBox.classList.add("hidden");
   try {
+    const allowByok = Boolean(currentPolicy().allow_byok_llm);
+    const body = allowByok
+      ? {
+          provider: $("#llm-provider").value,
+          base_url: $("#llm-base-url").value.trim(),
+          model: $("#llm-model").value.trim(),
+          api_key: $("#llm-api-key").value.trim(),
+        }
+      : { provider: "", base_url: "", model: "", api_key: "" };
     const data = await apiFetch("/api/llm/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        provider: $("#llm-provider").value,
-        base_url: $("#llm-base-url").value.trim(),
-        model: $("#llm-model").value.trim(),
-        api_key: $("#llm-api-key").value.trim(),
-      }),
+      body: JSON.stringify(body),
     });
     resBox.className = "llm-test-result ok";
     resBox.textContent = `連線成功：${data.provider} / ${data.model}（延遲 ${data.latency_ms} ms）`;
@@ -361,11 +586,15 @@ $("#llm-clear-btn").addEventListener("click", () => {
   $("#llm-api-key").value = "";
   $("#llm-test-result").classList.add("hidden");
   updateLLMBadge();
-  showToast("已清除本機瀏覽器的外部 LLM 設定");
+  showToast("已清除本機瀏覽器的個人 LLM 設定");
 });
 
 $("#llm-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  if (!currentPolicy().allow_byok_llm) {
+    closeLLMModal();
+    return;
+  }
   state.llm = {
     provider: $("#llm-provider").value,
     baseUrl: $("#llm-base-url").value.trim(),
@@ -376,18 +605,247 @@ $("#llm-form").addEventListener("submit", (e) => {
   saveLLMToStorage(state.llm);
   updateLLMBadge();
   closeLLMModal();
-  showToast("已儲存外部 AI 視覺引擎設定");
+  showToast("已儲存個人外部 AI 引擎設定");
 });
 
-// === 系統資訊、引擎狀態與空間儀表 ===
+// === 啟動與系統狀態渲染 ===
+function renderTopbarAuth() {
+  const auth = state.auth;
+  const isAuthed = Boolean(auth?.authenticated && auth?.user);
+  const isAdmin = Boolean(isAuthed && auth.user.role === "admin");
+
+  $("#open-auth-btn").classList.toggle("hidden", isAuthed);
+  $("#account-btn").classList.toggle("hidden", !isAuthed);
+  $("#logout-btn").classList.toggle("hidden", !isAuthed);
+
+  if (isAuthed) {
+    $("#account-btn-name").textContent = `@${auth.user.username}`;
+  }
+
+  const adminBtn = $("#admin-link-btn");
+  if (isAdmin && auth.admin_panel_url) {
+    adminBtn.href = auth.admin_panel_url;
+    adminBtn.classList.remove("hidden");
+  } else {
+    adminBtn.classList.add("hidden");
+  }
+
+  $("#purge-btn").textContent = isAdmin ? "清空全站暫存" : "清除我的暫存";
+}
+
+function renderTierBar() {
+  const info = state.info;
+  if (!info) return;
+
+  const ann = $("#announcement-banner");
+  if (info.announcement) {
+    ann.textContent = `公告：${info.announcement}`;
+    ann.classList.remove("hidden");
+  } else {
+    ann.classList.add("hidden");
+  }
+
+  const pol = currentPolicy();
+  const usage = info.usage || {};
+  const reg = info.registration || {};
+  const acc = info.account || {};
+  const left = $("#tier-bar-left");
+  const right = $("#tier-bar-right");
+
+  const catLabels = pol.allowed_categories
+    .map((c) => FORMAT_CATALOG[c]?.label || c)
+    .join("、") || "無";
+
+  if (acc.role === "admin") {
+    left.innerHTML = `
+      <span class="badge badge-admin">管理員 @${escapeHtml(acc.user?.username || "admin")}</span>
+      <span>無次數限制 · 單檔上限 <strong class="mono">${pol.max_file_size_mb} MB</strong> · 全功能開放</span>
+    `;
+    right.innerHTML = acc.admin_panel_url
+      ? `<a class="btn btn-subtle btn-sm" href="${escapeHtml(acc.admin_panel_url)}">開啟管理控制台 →</a>`
+      : "";
+  } else if (acc.authenticated) {
+    const jobsPart =
+      pol.daily_jobs_limit === 0
+        ? "今日處理不限次數"
+        : `今日剩餘 <strong class="mono">${usage.daily_jobs_remaining ?? 0} / ${pol.daily_jobs_limit}</strong> 次`;
+    let aiPart = "";
+    if (hasPresetLLM()) {
+      const remPages =
+        usage.daily_llm_pages_remaining === null || usage.daily_llm_pages_remaining === undefined
+          ? "不限頁數"
+          : `剩餘 ${usage.daily_llm_pages_remaining} 頁`;
+      aiPart = ` · <span class="badge badge-local">預設 AI 可用（${remPages}）</span>`;
+    } else if (pol.user_preset_llm_granted && !info.llm?.preset_ready_on_server) {
+      aiPart = ` · 預設 AI 尚未配置`;
+    }
+    left.innerHTML = `
+      <span class="badge badge-member">會員 @${escapeHtml(acc.user?.username || "")}</span>
+      <span>單檔上限 <strong class="mono">${pol.max_file_size_mb} MB</strong> · ${jobsPart}${aiPart}</span>
+    `;
+    right.innerHTML = `<button type="button" class="btn btn-ghost btn-sm" id="tier-account-btn">帳號與密碼</button>`;
+    $("#tier-account-btn").addEventListener("click", openAccountModal);
+  } else {
+    const jobsPart =
+      pol.daily_jobs_limit === 0
+        ? "後端處理不限次數"
+        : `今日後端剩餘 <strong class="mono">${usage.daily_jobs_remaining ?? 0} / ${pol.daily_jobs_limit}</strong> 次`;
+    left.innerHTML = `
+      <span class="badge badge-guest">訪客試用中</span>
+      <span>${jobsPart} · 單檔上限 <strong class="mono">${pol.max_file_size_mb} MB</strong> · 開放：${escapeHtml(catLabels)}</span>
+    `;
+    const aiPromo = reg.preset_llm_available_for_members ? "與預設 AI 引擎" : "與完整功能";
+    const ctaText =
+      reg.registration_mode === "closed"
+        ? `登入解鎖 ${reg.member_max_file_size_mb} MB ${aiPromo}`
+        : `登入 / 註冊解鎖 ${reg.member_max_file_size_mb} MB ${aiPromo}`;
+    right.innerHTML = `<button type="button" class="btn btn-subtle btn-sm" id="tier-upgrade-btn">${escapeHtml(ctaText)}</button>`;
+    $("#tier-upgrade-btn").addEventListener("click", () =>
+      openAuthModal(reg.registration_mode === "closed" ? "login" : "register")
+    );
+  }
+
+  $("#tier-bar").classList.remove("hidden");
+
+  // 標記需登入才開放的分類頁籤
+  document.querySelectorAll("[data-lock-cat]").forEach((tag) => {
+    const cat = tag.dataset.lockCat;
+    const locked = !isCategoryAllowed(cat);
+    tag.classList.toggle("hidden", !locked);
+    tag.closest(".mode-tab")?.classList.toggle("is-locked", locked);
+  });
+}
+
+function roleTierLabel(role) {
+  if (role === "admin") return "管理員";
+  if (role === "user") return "會員";
+  return "訪客";
+}
+
+function actionLabel(cat, action) {
+  const catName = FORMAT_CATALOG[cat]?.label || cat;
+  return action === "compress" ? `${catName}壓縮` : `${catName}轉換`;
+}
+
+function formatWaitShort(sec) {
+  if (!sec || sec <= 0) return "即將開始";
+  if (sec < 60) return `約 ${sec} 秒`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `約 ${m} 分 ${s} 秒` : `約 ${m} 分鐘`;
+}
+
+function renderSharedQueueBar(sq) {
+  if (!sq) return;
+  state.sharedQueue = sq;
+  const bar = $("#shared-queue-bar");
+  const left = $("#sq-head-left");
+  const right = $("#sq-head-right");
+  const rail = $("#sq-rail");
+
+  const modeText = sq.mode === "priority" ? "會員優先排隊" : "先到先處理 (FIFO)";
+  const busy = Boolean(sq.processing || sq.queued_count > 0);
+  bar.classList.remove("hidden");
+  bar.classList.toggle("is-busy", busy);
+
+  if (!busy) {
+    const capText = sq.my_max_pending === 0 ? "不限" : `${sq.my_max_pending} 筆`;
+    left.innerHTML = `
+      <span class="pulse-dot"></span>
+      <strong>共用排隊進程：閒置中</strong>
+      <span style="color:var(--ink-muted);">目前無排隊，上傳後立即處理</span>
+    `;
+    right.innerHTML = `
+      <span class="badge badge-server">模式：${modeText}</span>
+      <span>個人同時上限 ${capText}</span>
+    `;
+    rail.classList.add("hidden");
+    rail.innerHTML = "";
+    return;
+  }
+
+  let myHint = "";
+  if (sq.current?.is_mine) {
+    myHint = `<span class="badge badge-local">你的任務正在處理中</span>`;
+  } else if (sq.my_first_position != null) {
+    myHint = `<span class="badge badge-cat">你的順位 #${sq.my_first_position}（${formatWaitShort(sq.my_first_wait_seconds)}）</span>`;
+  }
+
+  left.innerHTML = `
+    <span class="pulse-dot busy"></span>
+    <strong>共用排隊進程處理中</strong>
+    <span class="mono" style="color:var(--ink-secondary);">${sq.processing ? "1 執行中" : "0 執行中"} · 排隊 ${sq.queued_count} / ${sq.max_queue_size}</span>
+    ${myHint}
+  `;
+  right.innerHTML = `
+    <span class="badge badge-server">${modeText}</span>
+    <span>新任務預估 ${formatWaitShort(sq.estimated_new_wait_seconds)}</span>
+  `;
+
+  const slots = [];
+  if (sq.current) {
+    const c = sq.current;
+    const label = c.is_mine
+      ? `處理中・你的任務 (${escapeHtml(c.original_filename || "")})`
+      : `處理中・${escapeHtml(actionLabel(c.category, c.action))}（${roleTierLabel(c.owner_role)}）`;
+    slots.push(`
+      <span class="queue-slot is-running ${c.is_mine ? "is-mine" : ""}">
+        <span class="queue-slot-name">${label}</span>
+        <span class="mono">${c.elapsed_seconds}s</span>
+      </span>
+    `);
+  }
+
+  for (const w of sq.waiting || []) {
+    const label = w.is_mine
+      ? `#${w.position} 你的任務 (${escapeHtml(w.original_filename || "")})`
+      : `#${w.position} ${escapeHtml(actionLabel(w.category, w.action))}（${roleTierLabel(w.owner_role)}）`;
+    slots.push(`
+      <span class="queue-slot ${w.is_mine ? "is-mine" : ""}">
+        <span class="queue-slot-name">${label}</span>
+        <span class="mono">~${w.estimated_wait_seconds}s</span>
+      </span>
+    `);
+  }
+
+  if (slots.length > 0) {
+    rail.innerHTML = slots.join("");
+    rail.classList.remove("hidden");
+  } else {
+    rail.classList.add("hidden");
+    rail.innerHTML = "";
+  }
+}
+
 async function loadSystemInfo() {
   const info = await apiFetch("/api/info");
   state.info = info;
   updateStorageMeter(info.storage);
   updateEnginePopover(info.capabilities, info.queue);
   updateLLMBadge();
-  $("#limit-hint").textContent = `單檔上限 ${info.limits.max_file_size_mb} MB`;
+  renderTierBar();
+  if (info.shared_queue) renderSharedQueueBar(info.shared_queue);
+  $("#limit-hint").textContent = `目前身分單檔上限 ${info.limits.max_file_size_mb} MB`;
   $("#ttl-chip").textContent = `TTL ${info.limits.ttl_minutes}m`;
+}
+
+async function bootWorkbench() {
+  try {
+    state.auth = await apiFetch("/api/auth/status");
+    renderTopbarAuth();
+
+    if (!state.auth.authenticated && !state.auth.guest_enabled) {
+      $("#tier-bar").classList.add("hidden");
+      openAuthModal("login");
+      return;
+    }
+
+    await loadSystemInfo();
+    await refreshServerJobs();
+    startPolling();
+  } catch (err) {
+    showToast(err.message || "無法連線至伺服器", true);
+  }
 }
 
 function updateStorageMeter(storage) {
@@ -428,7 +886,7 @@ function updateEnginePopover(caps, queue) {
   if (!eng.libreoffice || !eng.ghostscript) {
     dot.classList.add("warn");
     $("#engine-hint").textContent =
-      "目前為本機輕量模式（部分 Office / PDF 採用內建備援引擎）；部署隨附 Docker 映像檔至 VPS 後將自動啟用完整 LibreOffice + Ghostscript。";
+      "部分 Office / PDF 採用內建輕量備援引擎；部署隨附 Docker 映像檔至 VPS 後自動啟用完整 LibreOffice + Ghostscript。";
   } else {
     dot.classList.remove("warn");
     $("#engine-hint").textContent = "所有轉檔與壓縮引擎皆已就緒，單工排隊保護 1C1G 記憶體穩定運作。";
@@ -454,7 +912,8 @@ $("#purge-btn").addEventListener("click", async () => {
     const res = await apiFetch("/api/storage/purge", { method: "POST" });
     updateStorageMeter(res.storage);
     await refreshServerJobs();
-    showToast(`已清空伺服器暫存（清除 ${res.purged_count} 筆暫存目錄）`);
+    const label = res.scope === "global" ? "全站暫存" : "你的暫存紀錄";
+    showToast(`已清空${label}（清除 ${res.purged_count} 筆暫存目錄）`);
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -488,13 +947,19 @@ function updateAcceptAttr() {
 
 document.querySelectorAll(".mode-tab").forEach((btn) => {
   btn.addEventListener("click", () => {
+    const mode = btn.dataset.mode;
+    if (mode !== "all" && !isCategoryAllowed(mode)) {
+      showToast(`「${FORMAT_CATALOG[mode]?.label || mode}」處理需登入會員後使用`, true);
+      if (!state.info?.account?.authenticated) openAuthModal("login");
+      return;
+    }
     document.querySelectorAll(".mode-tab").forEach((b) => {
       b.classList.remove("active");
       b.setAttribute("aria-selected", "false");
     });
     btn.classList.add("active");
     btn.setAttribute("aria-selected", "true");
-    state.mode = btn.dataset.mode;
+    state.mode = mode;
     updateAcceptAttr();
   });
 });
@@ -535,16 +1000,22 @@ fileInput.addEventListener("change", () => {
 $("#opt-local-image").addEventListener("change", () => renderStaging());
 
 function addFilesToStaging(files) {
-  const maxMb = state.info?.limits?.max_file_size_mb || 100;
+  const pol = currentPolicy();
+  const maxMb = pol.max_file_size_mb || 10;
   const maxBytes = maxMb * 1024 * 1024;
-  let rejected = 0;
+  let promptAuth = false;
 
   for (const file of files) {
     const ext = getExt(file.name);
     const category = classifyExt(ext);
     if (!category) {
-      rejected++;
       showToast(`不支援的檔案格式：${file.name}`, true);
+      continue;
+    }
+    if (!isCategoryAllowed(category)) {
+      const catName = FORMAT_CATALOG[category]?.label || category;
+      showToast(`目前身分未開放「${catName}」處理，請登入或註冊帳號解鎖`, true);
+      if (!state.info?.account?.authenticated) promptAuth = true;
       continue;
     }
     const normExt = normalizeExt(ext);
@@ -565,22 +1036,23 @@ function addFilesToStaging(files) {
       stripExif: true,
     };
     if (!canRunInBrowser(item) && file.size > maxBytes) {
-      rejected++;
-      showToast(`${file.name} 超過伺服器單檔上限（${maxMb} MB）`, true);
+      const extra = !state.info?.account?.authenticated
+        ? `（登入可升至 ${state.info?.registration?.member_max_file_size_mb || 100} MB）`
+        : "";
+      showToast(`${file.name} 超過目前單檔上限 ${maxMb} MB${extra}`, true);
+      if (!state.info?.account?.authenticated) promptAuth = true;
       continue;
     }
     state.staged.push(item);
   }
-  if (rejected === 0 && files.length > 0) {
-    renderStaging();
-  } else {
-    renderStaging();
-  }
+  renderStaging();
+  if (promptAuth) openAuthModal("register");
 }
 
 function renderStaging() {
   const sec = $("#staging-section");
   const listEl = $("#staging-list");
+  const pol = currentPolicy();
   $("#staging-count").textContent = String(state.staged.length);
   $("#start-btn").textContent = `開始處理（${state.staged.length} 個檔案）`;
 
@@ -591,7 +1063,6 @@ function renderStaging() {
   }
   sec.classList.remove("hidden");
 
-  // 檢查是否所有檔案屬於同一類別（>= 2 檔）以顯示批次設定列
   const categories = new Set(state.staged.map((s) => s.category));
   const batchBar = $("#batch-bar");
   if (categories.size === 1 && state.staged.length >= 2) {
@@ -610,13 +1081,25 @@ function renderStaging() {
     batchBar.classList.add("hidden");
   }
 
+  const ocrTag = pol.allow_ocr ? "" : "（需登入）";
+  const llmTag = hasPresetLLM()
+    ? "（伺服器預設大模型・免設 Key）"
+    : hasByokLLM()
+    ? "（個人外部 LLM）"
+    : state.info?.account?.authenticated
+    ? "（請設個人 Key 或請管理員開通）"
+    : "（登入會員可用預設 AI）";
+
   listEl.innerHTML = state.staged
     .map((item) => {
       const meta = FORMAT_CATALOG[item.category];
       const isLocal = canRunInBrowser(item);
       const targetOpts = meta.outputs
         .map((o) => {
-          const suffix = item.category === "image" && o === "docx" ? "（OCR 轉 Word）" : "";
+          const suffix =
+            item.category === "image" && o === "docx"
+              ? `（OCR / AI 轉 Word${!pol.allow_ocr && !isLLMReady() ? "・需登入" : ""}）`
+              : "";
           return `<option value="${o}" ${item.target === o ? "selected" : ""}>輸出 .${o.toUpperCase()}${suffix}</option>`;
         })
         .join("");
@@ -634,17 +1117,17 @@ function renderStaging() {
       const docPdfWordExtras = isPdfToWord
         ? `
           <select class="select-input select-sm" data-uid="${item.uid}" data-field="pdfMode" aria-label="PDF 轉 Word 引擎模式">
-            <option value="auto" ${item.pdfMode === "auto" ? "selected" : ""}>智慧高精度（本地免費・文字＋OCR）</option>
-            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原（外部 LLM・框線表格／公式／OCR）</option>
+            <option value="auto" ${item.pdfMode === "auto" ? "selected" : ""}>智慧高精度（本地原生文字${pol.allow_ocr ? "＋OCR" : ""}）</option>
+            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原${llmTag}</option>
             <option value="layout" ${item.pdfMode === "layout" ? "selected" : ""}>版面還原（本地 pdf2docx・防裁切）</option>
-            <option value="ocr" ${item.pdfMode === "ocr" ? "selected" : ""}>強制本地 OCR（本地 PP-OCRv6）</option>
+            <option value="ocr" ${item.pdfMode === "ocr" ? "selected" : ""}>強制本地 OCR（PP-OCRv6）${ocrTag}</option>
           </select>
         `
         : isImgToWord
         ? `
           <select class="select-input select-sm" data-uid="${item.uid}" data-field="pdfMode" aria-label="照片轉 Word 引擎模式">
-            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原（外部 LLM・框線表格／公式／OCR）</option>
-            <option value="ocr" ${item.pdfMode !== "llm" ? "selected" : ""}>本地離線 OCR（PP-OCRv6・免費）</option>
+            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原${llmTag}</option>
+            <option value="ocr" ${item.pdfMode !== "llm" ? "selected" : ""}>本地離線 OCR（PP-OCRv6）${ocrTag}</option>
           </select>
         `
         : "";
@@ -674,7 +1157,7 @@ function renderStaging() {
               <span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
               <span class="file-size mono">${formatBytes(item.file.size)}</span>
               <span class="badge ${isLocal ? "badge-local" : "badge-server"}">
-                ${isLocal ? "瀏覽器本地・零上傳" : "VPS 單工處理"}
+                ${isLocal ? "瀏覽器本地・不計次數" : "VPS 單工處理"}
               </span>
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-remove="${item.uid}" title="移除此檔">✕</button>
@@ -711,6 +1194,7 @@ $("#staging-list").addEventListener("change", (e) => {
   const item = state.staged.find((s) => s.uid === uid);
   if (!item) return;
 
+  const pol = currentPolicy();
   if (field === "stripExif") {
     item.stripExif = el.checked;
   } else if (field === "maxDim") {
@@ -723,9 +1207,18 @@ $("#staging-list").addEventListener("change", (e) => {
     if (field === "target" && item.category === "image" && item.target === "docx") {
       item.pdfMode = isLLMReady() ? "llm" : "ocr";
     }
+    if (field === "pdfMode" && item.pdfMode === "ocr" && !pol.allow_ocr) {
+      showToast("離線 OCR 功能需登入會員後使用", true);
+      if (!state.info?.account?.authenticated) openAuthModal("login");
+    }
     if (field === "pdfMode" && item.pdfMode === "llm" && !isLLMReady()) {
-      showToast("請先完成「AI 引擎」設定以啟用外部 LLM 視覺還原", true);
-      openLLMModal();
+      if (!state.info?.account?.authenticated && !pol.allow_byok_llm) {
+        showToast("登入或註冊會員即可使用伺服器預設 AI 視覺還原", true);
+        openAuthModal("register");
+      } else {
+        showToast("請先在「AI 引擎」設定個人金鑰，或聯繫管理員開通預設 AI 服務", true);
+        openLLMModal();
+      }
     }
   }
   renderStaging();
@@ -761,7 +1254,7 @@ $("#clear-staging-btn").addEventListener("click", () => {
   renderStaging();
 });
 
-// === 瀏覽器本地照片極速處理（零 VPS 流量） ===
+// === 瀏覽器本地照片極速處理（零 VPS 流量與次數） ===
 async function processImageLocally(item) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const mimeMap = { jpg: "image/jpeg", webp: "image/webp", png: "image/png" };
@@ -789,10 +1282,7 @@ async function processImageLocally(item) {
     ctx.drawImage(bitmap, 0, 0, w, h);
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, targetMime, quality));
-    if (!blob || blob.type !== targetMime) {
-      // 例如舊版 Safari 不支援 canvas.toBlob('image/webp')，回退至伺服器處理
-      return null;
-    }
+    if (!blob || blob.type !== targetMime) return null;
 
     const stem = item.name.replace(/\.[^.]+$/, "");
     const suffix = item.action === "compress" && targetExt === item.normExt ? "_compressed" : "";
@@ -814,7 +1304,7 @@ async function processImageLocally(item) {
       output_size: blob.size,
       delta_pct: deltaPct,
       engine_used: "瀏覽器 Canvas（本地零上傳）",
-      note: item.maxDim > 0 ? `已縮放為 ${w}×${h} · 隱私完全留在本機` : "未上傳任何資料至 VPS",
+      note: item.maxDim > 0 ? `已縮放為 ${w}×${h} · 不扣後端額度` : "未上傳至伺服器・不扣後端額度",
       created_at: Date.now() / 1000,
       blobUrl,
     };
@@ -823,20 +1313,89 @@ async function processImageLocally(item) {
   }
 }
 
+// === XHR 帶即時上傳進度條的任務提交（杜絕大檔上傳期間任務從畫面消失）===
+function uploadJobWithProgress(formData, upJob) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    upJob.xhr = xhr;
+    let lastPaint = 0;
+
+    xhr.open("POST", "/api/jobs", true);
+    xhr.withCredentials = true;
+
+    xhr.upload.onprogress = (ev) => {
+      if (!ev.lengthComputable) return;
+      upJob.uploaded_bytes = ev.loaded;
+      upJob.upload_pct = Math.min(99, Math.max(1, Math.round((ev.loaded / Math.max(1, ev.total)) * 100)));
+      const now = Date.now();
+      if (now - lastPaint < 110 && upJob.upload_pct < 99) return;
+      lastPaint = now;
+      const bar = document.querySelector(`[data-up-bar="${upJob.id}"]`);
+      const txt = document.querySelector(`[data-up-text="${upJob.id}"]`);
+      if (bar) bar.style.width = `${upJob.upload_pct}%`;
+      if (txt) {
+        txt.textContent = `正在上傳至伺服器 ${upJob.upload_pct}%（${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}）`;
+      }
+    };
+
+    xhr.upload.onload = () => {
+      upJob.upload_pct = 100;
+      const bar = document.querySelector(`[data-up-bar="${upJob.id}"]`);
+      const txt = document.querySelector(`[data-up-text="${upJob.id}"]`);
+      if (bar) bar.style.width = "100%";
+      if (txt) txt.textContent = "檔案已傳送完畢，正在寫入並加入共用排隊佇列…";
+    };
+
+    xhr.onload = () => {
+      upJob.xhr = null;
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText || "null");
+      } catch {
+        data = null;
+      }
+      if (xhr.status === 401) {
+        openAuthModal("login");
+        reject(new Error(data?.detail || "請先登入帳號以使用此服務。"));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data) {
+        resolve(data);
+      } else {
+        reject(new Error(data?.detail || `上傳失敗（HTTP ${xhr.status}）`));
+      }
+    };
+
+    xhr.onerror = () => {
+      upJob.xhr = null;
+      reject(new Error("網路連線中斷或檔案過大被反向代理攔截（若使用 Nginx 請確認 client_max_body_size）。"));
+    };
+
+    xhr.onabort = () => {
+      upJob.xhr = null;
+      reject(new Error("__ABORTED__"));
+    };
+
+    xhr.send(formData);
+  });
+}
+
 // === 提交任務 ===
 $("#start-btn").addEventListener("click", async () => {
   if (state.isSubmitting || state.staged.length === 0) return;
 
-  // 若待處理清單包含「AI 視覺高還原」模式但尚未設定外部 LLM，先開啟設定彈窗引導
+  const pol = currentPolicy();
   const needsLLM = state.staged.some(
-    (s) =>
-      s.pdfMode === "llm" &&
-      s.action === "convert" &&
-      (s.target === "docx" || s.target === "doc")
+    (s) => s.pdfMode === "llm" && s.action === "convert" && (s.target === "docx" || s.target === "doc")
   );
   if (needsLLM && !isLLMReady()) {
-    showToast("請先設定外部 LLM 模型與 API Key（或切回本地免費模式）", true);
-    openLLMModal();
+    if (!state.info?.account?.authenticated && !pol.allow_byok_llm) {
+      showToast("請先登入或註冊帳號以使用伺服器預設 AI 視覺還原", true);
+      openAuthModal("register");
+    } else {
+      showToast("請先於「AI 引擎」完成個人金鑰設定（或切換回本地模式）", true);
+      openLLMModal();
+    }
     return;
   }
 
@@ -848,8 +1407,40 @@ $("#start-btn").addEventListener("click", async () => {
   state.staged = [];
   renderStaging();
 
-  for (const item of batch) {
-    if (canRunInBrowser(item)) {
+  // 先為每個需要送往伺服器的檔案立刻建立「上傳中」卡片，點擊瞬間即出現在工作匣絕不消失
+  const nowSec = Date.now() / 1000;
+  const plan = batch.map((item, idx) => {
+    const localCandidate = canRunInBrowser(item);
+    let upJob = null;
+    if (!localCandidate) {
+      upJob = {
+        id: `up_${Date.now()}_${idx}_${Math.random().toString(16).slice(2, 6)}`,
+        isUploading: true,
+        status: "upload_queued",
+        category: item.category,
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: item.action === "compress" ? item.normExt : item.target,
+        original_size: item.file.size,
+        uploaded_bytes: 0,
+        upload_pct: 0,
+        error: null,
+        xhr: null,
+        cancelled: false,
+        created_at: nowSec + idx * 0.001,
+      };
+      state.uploadingJobs.unshift(upJob);
+    }
+    return { item, localCandidate, upJob };
+  });
+  renderJobs();
+
+  for (const entry of plan) {
+    const { item, localCandidate } = entry;
+    let { upJob } = entry;
+
+    if (localCandidate) {
       try {
         const localResult = await processImageLocally(item);
         if (localResult) {
@@ -860,7 +1451,30 @@ $("#start-btn").addEventListener("click", async () => {
       } catch {
         // 本地解碼失敗時自動無縫改交伺服器處理
       }
+      upJob = {
+        id: `up_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+        isUploading: true,
+        status: "uploading",
+        category: item.category,
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: item.action === "compress" ? item.normExt : item.target,
+        original_size: item.file.size,
+        uploaded_bytes: 0,
+        upload_pct: 0,
+        error: null,
+        xhr: null,
+        cancelled: false,
+        created_at: Date.now() / 1000,
+      };
+      state.uploadingJobs.unshift(upJob);
+      renderJobs();
     }
+
+    if (!upJob || upJob.cancelled) continue;
+    upJob.status = "uploading";
+    renderJobs();
 
     const formData = new FormData();
     formData.append("file", item.file);
@@ -870,8 +1484,8 @@ $("#start-btn").addEventListener("click", async () => {
     formData.append("max_dimension", String(item.maxDim || 0));
     formData.append("strip_exif", item.stripExif ? "true" : "false");
     formData.append("pdf_mode", item.pdfMode || "auto");
-    // 僅在使用者明確選用外部 LLM 模式時附帶設定，日常本地任務絕不傳送金鑰
-    if (item.pdfMode === "llm" && (state.llm.model || state.llm.apiKey || state.llm.baseUrl)) {
+    // 僅在使用者有填寫個人 BYOK 金鑰且身分允許時傳送；留空則由後端決定是否套用伺服器預設大模型
+    if (item.pdfMode === "llm" && hasByokLLM()) {
       formData.append("llm_provider", state.llm.provider || "openai");
       formData.append("llm_base_url", state.llm.baseUrl || "");
       formData.append("llm_api_key", state.llm.apiKey || "");
@@ -879,12 +1493,26 @@ $("#start-btn").addEventListener("click", async () => {
     }
 
     try {
-      const res = await apiFetch("/api/jobs", { method: "POST", body: formData });
+      const res = await uploadJobWithProgress(formData, upJob);
+      state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== upJob.id);
       updateStorageMeter(res.storage);
+      if (state.info && res.usage) {
+        state.info.usage = res.usage;
+        renderTierBar();
+      }
+      if (res.shared_queue) renderSharedQueueBar(res.shared_queue);
       upsertServerJob(res.job);
       renderJobs();
     } catch (err) {
-      showToast(`${item.name}：${err.message}`, true);
+      if (err.message === "__ABORTED__" || upJob.cancelled) {
+        state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== upJob.id);
+        renderJobs();
+      } else {
+        upJob.status = "error";
+        upJob.error = err.message || "上傳失敗";
+        renderJobs();
+        showToast(`${item.name}：${upJob.error}`, true);
+      }
     }
   }
 
@@ -905,7 +1533,12 @@ async function refreshServerJobs() {
     const res = await apiFetch("/api/jobs");
     state.serverJobs = res.jobs.filter((j) => j.status !== "deleted");
     updateStorageMeter(res.storage);
+    if (res.shared_queue) renderSharedQueueBar(res.shared_queue);
     if (state.info) {
+      if (res.usage) {
+        state.info.usage = res.usage;
+        renderTierBar();
+      }
       updateEnginePopover(state.info.capabilities, res.queue);
     }
     renderJobs();
@@ -914,18 +1547,44 @@ async function refreshServerJobs() {
   }
 }
 
+async function refreshSharedQueueOnly() {
+  if (document.hidden) return;
+  try {
+    const res = await apiFetch("/api/queue");
+    if (res.shared_queue) renderSharedQueueBar(res.shared_queue);
+    if (state.info && res.queue) {
+      updateEnginePopover(state.info.capabilities, res.queue);
+    }
+  } catch {
+    // 靜默略過
+  }
+}
+
 function startPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
+  if (state.idleQueueTimer) clearInterval(state.idleQueueTimer);
   if (state.countdownTimer) clearInterval(state.countdownTimer);
 
   state.pollTimer = setInterval(async () => {
+    if (document.hidden) return;
     const hasActive = state.serverJobs.some((j) => j.status === "queued" || j.status === "processing");
     if (hasActive) {
       await refreshServerJobs();
+    } else if (state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0)) {
+      await refreshSharedQueueOnly();
     }
-  }, 1400);
+  }, 1600);
 
-  // 每秒更新剩餘倒數時間（純本地遞減，不打 API）
+  // 閒置時每 8 秒低頻同步共用排隊狀態，確保其他使用者開始排隊時畫面即時響應且不耗 1C1G CPU
+  state.idleQueueTimer = setInterval(async () => {
+    if (document.hidden) return;
+    const hasActive = state.serverJobs.some((j) => j.status === "queued" || j.status === "processing");
+    const busy = Boolean(state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0));
+    if (!hasActive && !busy) {
+      await refreshSharedQueueOnly();
+    }
+  }, 8000);
+
   state.countdownTimer = setInterval(() => {
     let expiredAny = false;
     const now = Date.now() / 1000;
@@ -936,15 +1595,15 @@ function startPolling() {
       el.classList.toggle("urgent", rem > 0 && rem <= 180);
       if (rem === 0) expiredAny = true;
     });
-    if (expiredAny) {
-      refreshServerJobs();
-    }
+    if (expiredAny) refreshServerJobs();
   }, 1000);
 }
 
 // === 渲染結果工作匣 ===
 function allCombinedJobs() {
-  return [...state.localJobs, ...state.serverJobs].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  return [...state.uploadingJobs, ...state.localJobs, ...state.serverJobs].sort(
+    (a, b) => (b.created_at || 0) - (a.created_at || 0)
+  );
 }
 
 function renderJobs() {
@@ -955,7 +1614,10 @@ function renderJobs() {
 
   $("#jobs-count").textContent = String(jobs.length);
   $("#download-all-btn").classList.toggle("hidden", doneJobs.length < 2);
-  $("#clear-done-btn").classList.toggle("hidden", jobs.filter((j) => j.status !== "queued" && j.status !== "processing").length === 0);
+  $("#clear-done-btn").classList.toggle(
+    "hidden",
+    jobs.filter((j) => !["queued", "processing", "uploading", "upload_queued"].includes(j.status)).length === 0
+  );
 
   if (jobs.length === 0) {
     emptyEl.classList.remove("hidden");
@@ -963,7 +1625,6 @@ function renderJobs() {
     return;
   }
   emptyEl.classList.add("hidden");
-
   listEl.innerHTML = jobs.map((job) => renderJobCard(job)).join("");
 }
 
@@ -975,7 +1636,7 @@ function renderJobCard(job) {
   const stateCls =
     job.status === "done"
       ? "is-done"
-      : job.status === "processing"
+      : job.status === "processing" || job.status === "uploading" || job.status === "upload_queued"
       ? "is-processing"
       : job.status === "error"
       ? "is-error"
@@ -984,21 +1645,55 @@ function renderJobCard(job) {
   let bodyHtml = "";
   let actionsHtml = "";
 
-  if (job.status === "queued") {
-    const pos = job.queue_position ?? 1;
+  if (job.status === "upload_queued") {
     bodyHtml = `
-      <div class="progress-rail"><div class="progress-indeterminate" style="opacity:0.45"></div></div>
+      <div class="progress-rail"><div class="progress-determinate is-upload" style="width:0%"></div></div>
       <div class="job-foot">
-        <span>排隊等待單工佇列中（順位 #${pos}）</span>
+        <span>等待依序上傳至伺服器…</span>
         <span class="mono">${formatBytes(job.original_size)}</span>
       </div>
     `;
-    actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="取消並刪除">✕</button>`;
-  } else if (job.status === "processing") {
+    actionsHtml = `<button type="button" class="btn btn-ghost btn-sm" data-cancel-upload="${job.id}">取消</button>`;
+  } else if (job.status === "uploading") {
+    const pct = Math.max(0, Math.min(100, job.upload_pct || 0));
+    const statusLine =
+      pct >= 100
+        ? "檔案已傳送完畢，正在寫入並加入共用排隊佇列…"
+        : `正在上傳至伺服器 ${pct}%（${formatBytes(job.uploaded_bytes || 0)} / ${formatBytes(job.original_size)}）`;
     bodyHtml = `
-      <div class="progress-rail"><div class="progress-indeterminate"></div></div>
+      <div class="progress-rail"><div class="progress-determinate is-upload" data-up-bar="${job.id}" style="width:${pct}%"></div></div>
       <div class="job-foot">
-        <span>正在轉換 / 壓縮中（單工低記憶體模式）…</span>
+        <span data-up-text="${job.id}">${escapeHtml(statusLine)}</span>
+        <span class="mono">${formatBytes(job.original_size)}</span>
+      </div>
+    `;
+    actionsHtml = `<button type="button" class="btn btn-ghost btn-sm" data-cancel-upload="${job.id}">取消上傳</button>`;
+  } else if (job.status === "queued") {
+    const pos = job.queue_position ?? 1;
+    const waitHint =
+      job.estimated_wait_seconds != null ? ` · 預估等待 ${formatWaitShort(job.estimated_wait_seconds)}` : "";
+    bodyHtml = `
+      <div class="progress-rail"><div class="progress-indeterminate" style="opacity:0.45"></div></div>
+      <div class="job-foot">
+        <span>排隊等待共用進程中（順位 #${pos}${waitHint}）</span>
+        <span class="mono">${formatBytes(job.original_size)}</span>
+      </div>
+    `;
+    actionsHtml = `<button type="button" class="btn btn-ghost btn-sm" data-del-job="${job.id}" title="取消排隊並退還本次額度">取消排隊</button>`;
+  } else if (job.status === "processing") {
+    const hasPct = typeof job.progress_pct === "number" && job.progress_pct > 0 && job.progress_pct < 100;
+    const elapsedText = typeof job.elapsed_seconds === "number" ? ` · 已耗時 ${job.elapsed_seconds}s` : "";
+    const detailText = job.progress_detail ? ` · ${escapeHtml(job.progress_detail)}` : "";
+    const barHtml = hasPct
+      ? `<div class="progress-determinate" style="width:${job.progress_pct}%"></div>`
+      : `<div class="progress-indeterminate"></div>`;
+    const labelText = hasPct
+      ? `正在轉換 / 壓縮 ${job.progress_pct}%${detailText}${elapsedText}`
+      : `正在轉換 / 壓縮中（單工低記憶體模式${elapsedText}）${detailText}…`;
+    bodyHtml = `
+      <div class="progress-rail">${barHtml}</div>
+      <div class="job-foot">
+        <span>${labelText}</span>
         <span class="mono">${formatBytes(job.original_size)}</span>
       </div>
     `;
@@ -1039,7 +1734,9 @@ function renderJobCard(job) {
     `;
   } else if (job.status === "error") {
     bodyHtml = `<div class="job-error-box">${escapeHtml(job.error || "處理失敗")}</div>`;
-    actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
+    actionsHtml = job.isUploading
+      ? `<button type="button" class="btn btn-ghost btn-icon" data-del-upload="${job.id}" title="移除紀錄">✕</button>`
+      : `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
   } else if (job.status === "expired") {
     bodyHtml = `<div class="job-foot"><span>此檔案已超過保存時限，已由背景排程自動從 VPS 刪除。</span></div>`;
     actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
@@ -1088,6 +1785,28 @@ function triggerDownload(job, isLocal) {
 }
 
 $("#jobs-list").addEventListener("click", async (e) => {
+  const cancelUp = e.target.closest("[data-cancel-upload]");
+  if (cancelUp) {
+    const id = cancelUp.dataset.cancelUpload;
+    const target = state.uploadingJobs.find((u) => u.id === id);
+    if (target) {
+      target.cancelled = true;
+      if (target.xhr) target.xhr.abort();
+      state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== id);
+      renderJobs();
+      showToast("已取消檔案上傳");
+    }
+    return;
+  }
+
+  const delUp = e.target.closest("[data-del-upload]");
+  if (delUp) {
+    const id = delUp.dataset.delUpload;
+    state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== id);
+    renderJobs();
+    return;
+  }
+
   const dlBtn = e.target.closest("[data-download]");
   if (dlBtn) {
     const id = dlBtn.dataset.download;
@@ -1113,6 +1832,7 @@ $("#jobs-list").addEventListener("click", async (e) => {
       updateStorageMeter(res.storage);
       state.serverJobs = state.serverJobs.filter((j) => j.id !== id);
       renderJobs();
+      await refreshServerJobs();
     } catch {
       state.serverJobs = state.serverJobs.filter((j) => j.id !== id);
       renderJobs();
@@ -1132,6 +1852,7 @@ $("#clear-done-btn").addEventListener("click", async () => {
     if (lj.blobUrl) URL.revokeObjectURL(lj.blobUrl);
   }
   state.localJobs = [];
+  state.uploadingJobs = state.uploadingJobs.filter((u) => u.status === "uploading" || u.status === "upload_queued");
   try {
     const res = await apiFetch("/api/storage/purge", { method: "POST" });
     updateStorageMeter(res.storage);
@@ -1150,4 +1871,4 @@ if ("serviceWorker" in navigator) {
 }
 
 updateAcceptAttr();
-initAuthAndBoot();
+bootWorkbench();

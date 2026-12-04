@@ -242,8 +242,16 @@ def _run_ocr_subprocess(pdf_path: Path, page_indices: list[int], work_dir: Path,
         str(out_json),
         str(dpi),
     ]
-    timeout_sec = max(60, min(115, 25 + len(page_indices) * 8))
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    from app.runtime_config import runtime_config
+
+    max_job_timeout = int(getattr(runtime_config.get(), "job_timeout_seconds", 600) or 600)
+    timeout_sec = max(60, min(max(60, max_job_timeout - 10), 30 + len(page_indices) * 12))
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(
+            f"離線 OCR 辨識超過 {timeout_sec} 秒逾時中止，建議縮小頁數或請管理員調高「單筆任務逾時秒數」。"
+        )
     if proc.returncode != 0 or not out_json.is_file():
         err_lines = (proc.stderr or proc.stdout or "").strip().splitlines()
         tail = err_lines[-1] if err_lines else "OCR 子行程執行失敗"
@@ -1012,13 +1020,18 @@ def convert_pdf_to_docx(
     work_dir: Path,
     pdf_mode: str = "auto",
     llm_override: dict[str, Any] | None = None,
+    *,
+    allow_ocr: bool = True,
+    allow_server_llm: bool = True,
 ) -> tuple[str, str]:
     """混合雙引擎 + 外部 Vision LLM（按需選用）PDF → DOCX 轉換器。"""
     mode = (pdf_mode or "auto").lower().strip()
     if mode == "llm":
         from app.converters.llm_vision import convert_pdf_to_docx_via_llm
 
-        return convert_pdf_to_docx_via_llm(src, dst, llm_override=llm_override)
+        return convert_pdf_to_docx_via_llm(
+            src, dst, llm_override=llm_override, allow_server_fallback=allow_server_llm
+        )
 
     if mode not in ("auto", "layout", "ocr"):
         mode = "auto"
@@ -1063,6 +1076,11 @@ def convert_pdf_to_docx(
             return (
                 "pdf2docx（繁中排版強化版）",
                 f"共 {total_pages} 頁 · 已套用防表格裁切與中文斷行最佳化",
+            )
+
+        if ocr_pages and not allow_ocr:
+            raise PermissionError(
+                "此 PDF 含有掃描頁或亂碼字型，需要啟用離線 OCR 辨識；目前身分未開放 OCR，請登入或註冊帳號後再試。"
             )
 
         ocr_dpi = 220 if mode == "ocr" else 205

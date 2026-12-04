@@ -9,6 +9,10 @@ services:
       - .env
     environment:
       - TEMP_DIR=/app/data/tmp
+      - DB_PATH=/app/data/db/litebox.db
+    # 持久化掛載 SQLite 資料庫與自動產生的密鑰（更新映像檔不會遺失會員與管理端設定）
+    volumes:
+      - litebox_db:/app/data/db
     # 1C1G VPS 記憶體與 CPU 保護上限（建議主機搭配 1.5GB Swap 以從容應對偶發大型 Office 轉檔峰值）
     mem_limit: 850m
     memswap_limit: 1700m
@@ -25,3 +29,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  litebox_db:

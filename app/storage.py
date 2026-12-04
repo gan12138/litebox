@@ -10,6 +10,7 @@ from typing import Callable, Iterable
 from fastapi import UploadFile
 
 from app.config import Settings, settings as default_settings
+from app.runtime_config import runtime_config
 
 CHUNK_SIZE = 256 * 1024  # 256 KB 串流讀寫，避免低階 VPS 瞬間吃光記憶體
 _UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
@@ -39,9 +40,13 @@ class TempStorageManager:
     """三層防爆暫存管理器：啟動清空、TTL 定時巡檢、上傳前容量閘道。"""
 
     def __init__(self, cfg: Settings | None = None) -> None:
+        self._custom_cfg = cfg is not None
         self.cfg = cfg or default_settings
         self.temp_dir = self.cfg.temp_dir
         self.ensure_dir()
+
+    def _rt(self):
+        return self.cfg if self._custom_cfg else runtime_config.get()
 
     def ensure_dir(self) -> None:
         self.temp_dir.mkdir(parents=True, exist_ok=True)
@@ -106,18 +111,20 @@ class TempStorageManager:
         except OSError:
             return 0
 
-    def get_disk_stats(self) -> dict:
+    def get_disk_stats(self, max_file_size_mb: int | None = None) -> dict:
         self.ensure_dir()
+        rt = self._rt()
         usage = shutil.disk_usage(self.temp_dir)
         temp_used = self.get_temp_usage_bytes()
+        eff_max_mb = max_file_size_mb if max_file_size_mb is not None else getattr(rt, "user_max_file_size_mb", self.cfg.max_file_size_mb)
         return {
             "temp_used_bytes": temp_used,
-            "temp_limit_bytes": self.cfg.max_temp_dir_bytes,
+            "temp_limit_bytes": rt.max_temp_dir_bytes,
             "disk_free_bytes": usage.free,
             "disk_total_bytes": usage.total,
-            "min_free_disk_bytes": self.cfg.min_free_disk_bytes,
-            "max_file_size_bytes": self.cfg.max_file_size_bytes,
-            "ttl_minutes": self.cfg.file_ttl_minutes,
+            "min_free_disk_bytes": rt.min_free_disk_bytes,
+            "max_file_size_bytes": eff_max_mb * 1024 * 1024,
+            "ttl_minutes": rt.file_ttl_minutes,
             "active_dirs": self.get_dir_count(),
         }
 
@@ -129,10 +136,11 @@ class TempStorageManager:
     ) -> int:
         """刪除超過 TTL 的暫存目錄；執行中任務除非超過 2 倍 TTL（殭屍防呆）否則略過。"""
         self.ensure_dir()
+        rt = self._rt()
         active = active_job_ids or set()
         now = time.time()
-        ttl = self.cfg.file_ttl_seconds if ttl_override_seconds is None else ttl_override_seconds
-        zombie_ttl = max(ttl * 2, self.cfg.job_timeout_seconds * 2)
+        ttl = rt.file_ttl_seconds if ttl_override_seconds is None else ttl_override_seconds
+        zombie_ttl = max(ttl * 2, rt.job_timeout_seconds * 2)
         removed = 0
 
         for entry in list(self.temp_dir.iterdir()):
@@ -174,27 +182,28 @@ class TempStorageManager:
     ) -> None:
         """上傳前檢查磁碟與暫存上限；若空間偏緊會先嘗試立即巡檢清理過期檔。"""
         self.ensure_dir()
+        rt = self._rt()
         disk = shutil.disk_usage(self.temp_dir)
         temp_used = self.get_temp_usage_bytes()
 
         needs_sweep = (
-            disk.free - incoming_bytes < self.cfg.min_free_disk_bytes
-            or temp_used + incoming_bytes > self.cfg.max_temp_dir_bytes
+            disk.free - incoming_bytes < rt.min_free_disk_bytes
+            or temp_used + incoming_bytes > rt.max_temp_dir_bytes
         )
         if needs_sweep:
             self.sweep_expired(active_job_ids=active_job_ids, on_expired=on_expired)
             disk = shutil.disk_usage(self.temp_dir)
             temp_used = self.get_temp_usage_bytes()
 
-        if disk.free - incoming_bytes < self.cfg.min_free_disk_bytes:
+        if disk.free - incoming_bytes < rt.min_free_disk_bytes:
             free_mb = round(disk.free / (1024 * 1024), 1)
             raise StorageFullError(
-                f"伺服器剩餘磁碟空間不足（目前僅剩 {free_mb} MB，安全底線 {self.cfg.min_free_disk_mb} MB），請先清空暫存後再試。"
+                f"伺服器剩餘磁碟空間不足（目前僅剩 {free_mb} MB，安全底線 {rt.min_free_disk_mb} MB），請稍後再試或請管理員清空暫存。"
             )
-        if temp_used + incoming_bytes > self.cfg.max_temp_dir_bytes:
+        if temp_used + incoming_bytes > rt.max_temp_dir_bytes:
             used_mb = round(temp_used / (1024 * 1024), 1)
             raise StorageFullError(
-                f"暫存資料夾已達容量上限（已使用 {used_mb} / {self.cfg.max_temp_dir_mb} MB），請先點擊「清空暫存」。"
+                f"暫存資料夾已達容量上限（已使用 {used_mb} / {rt.max_temp_dir_mb} MB），請稍後再試。"
             )
 
     async def save_upload_streaming(
@@ -215,8 +224,9 @@ class TempStorageManager:
                         break
                     written += len(chunk)
                     if written > limit:
+                        limit_mb = max(1, round(limit / (1024 * 1024)))
                         raise FileTooLargeError(
-                            f"檔案大小超過單檔上限（{self.cfg.max_file_size_mb} MB）。"
+                            f"檔案大小超過目前身分的單檔上限（{limit_mb} MB）。"
                         )
                     out.write(chunk)
         except Exception:

@@ -19,9 +19,9 @@ import pymupdf
 from docx import Document as DocxDocument
 from PIL import Image, ImageOps
 
-from app.config import settings
 from app.converters.html_docx import append_html_to_docx
 from app.converters.pdf_word import _set_docx_cjk_defaults, analyze_page_quality
+from app.runtime_config import runtime_config
 
 DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -65,17 +65,42 @@ class LLMConfig:
     max_pages: int = 15
 
 
-def resolve_llm_config(override: dict[str, Any] | None = None) -> LLMConfig:
-    """合併請求端按需設定與伺服器 .env 預設值（請求端有填即覆寫，留空則沿用伺服器設定）。"""
+def resolve_llm_config(
+    override: dict[str, Any] | None = None,
+    *,
+    allow_server_fallback: bool = True,
+) -> LLMConfig:
+    """合併請求端按需設定與伺服器動態預設值。
+
+    安全原則：
+    - allow_server_fallback=False（自填金鑰 BYOK 模式）時，絕不回退讀取伺服器密鑰。
+    - allow_server_fallback=True 且未提供自訂金鑰時，不允許外部傳入任意 base_url 以防將伺服器 API Key 送往第三方主機。
+    """
+    rt = runtime_config.get()
     ov = override or {}
-    provider = str(ov.get("provider") or settings.llm_provider or "openai").strip().lower()
+    ov_api_key = str(ov.get("api_key") or "").strip()
+    ov_base_url = str(ov.get("base_url") or "").strip()
+    ov_model = str(ov.get("model") or "").strip()
+    ov_provider = str(ov.get("provider") or "").strip().lower()
+
+    using_server_key = False
+    if allow_server_fallback and not ov_api_key:
+        using_server_key = True
+        provider = ov_provider or rt.llm_provider or "openai"
+        api_key = rt.llm_api_key
+        model = ov_model or rt.llm_model
+        # 使用伺服器 API Key 時僅允許使用管理端設定的 base_url（防金鑰外洩 SSRF），管理端預覽測試例外
+        base_url = (ov_base_url if ov.get("_admin_override_url") else "") or rt.llm_base_url or DEFAULT_BASE_URLS.get(provider, "")
+    else:
+        provider = ov_provider or "openai"
+        api_key = ov_api_key
+        model = ov_model
+        base_url = ov_base_url or DEFAULT_BASE_URLS.get(provider, "")
+
     if provider not in ("openai", "gemini", "anthropic"):
         raise ValueError(f"不支援的外部 LLM 協議：{provider}（支援 openai、gemini、anthropic）。")
-
-    api_key = str(ov.get("api_key") or "").strip() or settings.llm_api_key
-    model = str(ov.get("model") or "").strip() or settings.llm_model
-    base_url = str(ov.get("base_url") or "").strip() or settings.llm_base_url or DEFAULT_BASE_URLS[provider]
-
+    if not base_url:
+        base_url = DEFAULT_BASE_URLS[provider]
     if not base_url.startswith(("http://", "https://")):
         raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
     if not model:
@@ -83,15 +108,17 @@ def resolve_llm_config(override: dict[str, Any] | None = None) -> LLMConfig:
     # 允許本機 Ollama / LM Studio 不填 API Key；雲端端點則必須填寫 Key
     is_local_host = any(h in base_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal"))
     if not api_key and not is_local_host:
-        raise ValueError("尚未設定外部 LLM API Key，請先點選右上角「AI 引擎」設定金鑰（或於伺服器 .env 配置）。")
+        if using_server_key:
+            raise ValueError("伺服器尚未配置預設 AI 視覺模型金鑰，請聯繫管理員或改由「AI 引擎」填入自己的 API Key。")
+        raise ValueError("尚未設定外部 LLM API Key，請先點選右上角「AI 引擎」填入你的金鑰。")
 
     return LLMConfig(
         provider=provider,
         base_url=base_url.rstrip("/"),
         api_key=api_key,
         model=model,
-        timeout_seconds=settings.llm_timeout_seconds,
-        max_pages=settings.llm_max_pages,
+        timeout_seconds=rt.llm_timeout_seconds,
+        max_pages=rt.llm_max_pages,
     )
 
 
@@ -240,8 +267,12 @@ def call_vision_llm(cfg: LLMConfig, user_text: str, image_bytes: bytes | None = 
         raise RuntimeError(f"無法連線至外部 LLM 端點（{cfg.base_url}）：{exc}")
 
 
-def test_llm_connection(override: dict[str, Any] | None = None) -> dict[str, Any]:
-    cfg = resolve_llm_config(override)
+def test_llm_connection(
+    override: dict[str, Any] | None = None,
+    *,
+    allow_server_fallback: bool = True,
+) -> dict[str, Any]:
+    cfg = resolve_llm_config(override, allow_server_fallback=allow_server_fallback)
     t0 = time.time()
     reply = call_vision_llm(cfg, "Please reply with the single word OK.", image_bytes=None)
     latency_ms = int((time.time() - t0) * 1000)
@@ -273,9 +304,11 @@ def convert_pdf_to_docx_via_llm(
     src: Path,
     dst: Path,
     llm_override: dict[str, Any] | None = None,
+    *,
+    allow_server_fallback: bool = True,
 ) -> tuple[str, str]:
     """逐頁以 Vision LLM 還原複雜框線、巢狀表格、數學公式與 OCR，並直接建構原生 Word (.docx)。"""
-    cfg = resolve_llm_config(llm_override)
+    cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
     pdf = pymupdf.open(str(src))
     try:
         total = len(pdf)
@@ -330,9 +363,11 @@ def convert_image_to_docx_via_llm(
     src: Path,
     dst: Path,
     llm_override: dict[str, Any] | None = None,
+    *,
+    allow_server_fallback: bool = True,
 ) -> tuple[str, str]:
     """將照片（含 Apple HEIC/JPG/PNG 等）透過外部 Vision LLM 直接 OCR 並還原排版為可編輯 Word。"""
-    cfg = resolve_llm_config(llm_override)
+    cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
     with Image.open(src) as img:
         img_bytes = _encode_pil_for_vision(img, max_dim=1700, quality=88)
 

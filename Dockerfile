@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DEBIAN_FRONTEND=noninteractive \
-    TEMP_DIR=/app/data/tmp
+    TEMP_DIR=/app/data/tmp \
+    DB_PATH=/app/data/db/litebox.db
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer-nogui \
@@ -41,7 +42,7 @@ COPY app ./app
 COPY static ./static
 
 RUN useradd -m -u 1000 litebox \
-    && mkdir -p /app/data/tmp \
+    && mkdir -p /app/data/tmp /app/data/db \
     && chown -R litebox:litebox /app
 
 USER litebox

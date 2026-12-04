@@ -10,31 +10,151 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
-  <!-- 存取密碼解鎖層（僅在伺服器設定 APP_PASSWORD 時顯示） -->
+  <!-- 登入 / 註冊彈窗 -->
   <div id="auth-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-    <form id="auth-form" class="auth-card">
-      <div class="auth-head">
-        <img src="/icon.svg" alt="" class="auth-logo" width="40" height="40" />
-        <div>
-          <h1 id="auth-title">輕匣 LiteBox</h1>
-          <p class="auth-sub">私人轉檔工作台已上鎖，請輸入存取密碼</p>
+    <div class="auth-card">
+      <div class="auth-card-head-row">
+        <div class="auth-head">
+          <img src="/icon.svg" alt="" class="auth-logo" width="40" height="40" />
+          <div>
+            <h1 id="auth-title">輕匣 LiteBox</h1>
+            <p id="auth-subtitle" class="auth-sub">登入或註冊以解鎖更大檔案上限與預設 AI 引擎</p>
+          </div>
         </div>
+        <button type="button" id="auth-close-btn" class="btn btn-ghost btn-icon" title="關閉並以訪客繼續">✕</button>
       </div>
-      <label class="field-label" for="auth-password">存取密碼</label>
-      <input
-        id="auth-password"
-        type="password"
-        class="text-input"
-        placeholder="輸入密碼或 PIN 碼"
-        autocomplete="current-password"
-        required
-      />
-      <p id="auth-error" class="form-error hidden" role="alert"></p>
-      <button type="submit" id="auth-submit" class="btn btn-primary btn-full">解鎖進入</button>
-    </form>
+
+      <div id="auth-tabs" class="auth-tabs" role="tablist">
+        <button type="button" id="tab-login-btn" class="auth-tab active" data-auth-tab="login" role="tab" aria-selected="true">登入帳號</button>
+        <button type="button" id="tab-register-btn" class="auth-tab" data-auth-tab="register" role="tab" aria-selected="false">註冊會員</button>
+      </div>
+
+      <!-- 登入表單 -->
+      <form id="login-form" class="file-list">
+        <div class="form-field">
+          <label class="field-label" for="login-username">帳號名稱或電子郵件</label>
+          <input
+            id="login-username"
+            type="text"
+            class="text-input"
+            placeholder="輸入帳號或 Email"
+            autocomplete="username"
+            required
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="login-password">密碼</label>
+          <input
+            id="login-password"
+            type="password"
+            class="text-input"
+            placeholder="輸入登入密碼"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <p id="login-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" id="login-submit" class="btn btn-primary btn-full">登入工作台</button>
+      </form>
+
+      <!-- 註冊表單 -->
+      <form id="register-form" class="file-list hidden">
+        <div class="form-field">
+          <label class="field-label" for="reg-username">帳號名稱</label>
+          <input
+            id="reg-username"
+            type="text"
+            class="text-input"
+            placeholder="3–32 碼英數字、底線或連字號"
+            autocomplete="username"
+            required
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="reg-email" id="reg-email-label">電子郵件（選填，預留未來郵件驗證）</label>
+          <input
+            id="reg-email"
+            type="email"
+            class="text-input"
+            placeholder="name@example.com"
+            autocomplete="email"
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="reg-password">密碼</label>
+          <input
+            id="reg-password"
+            type="password"
+            class="text-input"
+            placeholder="至少 6 個字元"
+            autocomplete="new-password"
+            required
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="reg-password-confirm">確認密碼</label>
+          <input
+            id="reg-password-confirm"
+            type="password"
+            class="text-input"
+            placeholder="再次輸入密碼"
+            autocomplete="new-password"
+            required
+          />
+        </div>
+        <div id="reg-invite-wrap" class="form-field hidden">
+          <label class="field-label" for="reg-invite-code">邀請碼（必填）</label>
+          <input
+            id="reg-invite-code"
+            type="text"
+            class="text-input mono"
+            placeholder="例如：LB-XXXX-XXXX"
+            autocomplete="off"
+          />
+        </div>
+        <p id="register-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" id="register-submit" class="btn btn-primary btn-full">建立帳號並登入</button>
+      </form>
+
+      <p id="auth-closed-note" class="field-hint hidden">目前暫停公開註冊，如需帳號請聯繫網站管理員。</p>
+    </div>
+  </div>
+
+  <!-- 個人帳號與修改密碼彈窗 -->
+  <div id="account-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+    <div class="auth-card llm-card">
+      <div class="llm-head">
+        <div>
+          <h2 id="account-modal-title">我的帳號與配額</h2>
+          <p id="account-modal-sub" class="auth-sub"></p>
+        </div>
+        <button type="button" id="account-close-btn" class="btn btn-ghost btn-icon" title="關閉">✕</button>
+      </div>
+
+      <div id="account-summary" class="account-summary-grid"></div>
+      <div class="divider-line"></div>
+
+      <form id="change-pw-form" class="file-list">
+        <strong style="font-size:13px;">變更登入密碼</strong>
+        <div class="form-field">
+          <label class="field-label" for="cpw-current">目前密碼</label>
+          <input id="cpw-current" type="password" class="text-input" autocomplete="current-password" required />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="cpw-new">新密碼（至少 6 碼）</label>
+          <input id="cpw-new" type="password" class="text-input" autocomplete="new-password" required />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="cpw-confirm">確認新密碼</label>
+          <input id="cpw-confirm" type="password" class="text-input" autocomplete="new-password" required />
+        </div>
+        <p id="cpw-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" id="cpw-submit" class="btn btn-primary">更新密碼</button>
+      </form>
+    </div>
   </div>
 
   <!-- 外部 AI 視覺引擎設定彈窗（高級選配功能，按需啟用） -->
@@ -42,58 +162,74 @@
     <form id="llm-form" class="auth-card llm-card">
       <div class="llm-head">
         <div>
-          <h2 id="llm-modal-title">外部 AI 視覺引擎設定</h2>
-          <p class="auth-sub">選配高級功能：僅在手動選擇「AI 視覺高還原」模式時呼叫，用於精準還原框線、巢狀表格、數學公式與複雜 OCR。</p>
+          <h2 id="llm-modal-title">AI 視覺引擎設定</h2>
+          <p class="auth-sub">僅在手動選擇「AI 視覺高還原」模式時呼叫，用於精準還原框線、巢狀表格、數學公式與複雜 OCR。</p>
         </div>
         <button type="button" id="llm-close-btn" class="btn btn-ghost btn-icon" title="關閉">✕</button>
       </div>
 
       <div id="llm-server-banner" class="llm-banner hidden"></div>
+      <div id="llm-guest-cta" class="llm-test-result err hidden">
+        <span>登入或註冊會員即可使用伺服器預設 AI 視覺引擎（無需自行準備 API Key）。</span>
+        <div style="margin-top:8px;">
+          <button type="button" id="llm-open-auth-btn" class="btn btn-primary btn-sm">前往登入 / 註冊</button>
+        </div>
+      </div>
 
-      <label class="field-label" for="llm-provider">API 協議類型</label>
-      <select id="llm-provider" class="select-input">
-        <option value="openai">OpenAI 相容（OpenAI / 中轉站 / Qwen / Ollama）</option>
-        <option value="gemini">Google Gemini 原生 API</option>
-        <option value="anthropic">Anthropic Claude 原生 API</option>
-      </select>
+      <div id="llm-byok-fields" class="file-list">
+        <div class="form-field">
+          <label class="field-label" for="llm-provider">自訂 API 協議類型（選填，留空優先用預設服務）</label>
+          <select id="llm-provider" class="select-input">
+            <option value="openai">OpenAI 相容（OpenAI / 中轉站 / Qwen / Ollama）</option>
+            <option value="gemini">Google Gemini 原生 API</option>
+            <option value="anthropic">Anthropic Claude 原生 API</option>
+          </select>
+        </div>
 
-      <label class="field-label" for="llm-base-url">API Base URL（可填中轉站或本機位址）</label>
-      <input
-        id="llm-base-url"
-        type="url"
-        class="text-input mono"
-        placeholder="https://api.openai.com/v1"
-      />
+        <div class="form-field">
+          <label class="field-label" for="llm-base-url">API Base URL（可填中轉站或本機位址）</label>
+          <input
+            id="llm-base-url"
+            type="url"
+            class="text-input mono"
+            placeholder="https://api.openai.com/v1"
+          />
+        </div>
 
-      <label class="field-label" for="llm-model">支援視覺（Vision）的模型名稱</label>
-      <input
-        id="llm-model"
-        type="text"
-        class="text-input mono"
-        placeholder="點選下方快捷標籤或自行輸入模型名稱"
-      />
-      <div id="llm-quick-models" class="quick-chips"></div>
+        <div class="form-field">
+          <label class="field-label" for="llm-model">支援視覺（Vision）的模型名稱</label>
+          <input
+            id="llm-model"
+            type="text"
+            class="text-input mono"
+            placeholder="點選下方快捷標籤或自行輸入模型名稱"
+          />
+          <div id="llm-quick-models" class="quick-chips"></div>
+        </div>
 
-      <label class="field-label" for="llm-api-key">API Key（僅存於瀏覽器，絕不寫入 VPS 硬碟）</label>
-      <input
-        id="llm-api-key"
-        type="password"
-        class="text-input mono"
-        placeholder="輸入 API Key（若已設 .env 或用 Ollama 可留空）"
-        autocomplete="off"
-      />
+        <div class="form-field">
+          <label class="field-label" for="llm-api-key">個人 API Key（僅存於你的瀏覽器，不寫入伺服器硬碟）</label>
+          <input
+            id="llm-api-key"
+            type="password"
+            class="text-input mono"
+            placeholder="留空即使用伺服器預設模型（已開通會員）"
+            autocomplete="off"
+          />
+        </div>
 
-      <label class="toggle-item">
-        <input type="checkbox" id="llm-session-only" />
-        <span>僅暫存於本次分頁（關閉瀏覽器即自動清除金鑰）</span>
-      </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="llm-session-only" />
+          <span>僅暫存於本次分頁（關閉瀏覽器即自動清除個人金鑰）</span>
+        </label>
+      </div>
 
       <div id="llm-test-result" class="llm-test-result hidden" role="status"></div>
 
       <div class="llm-actions">
         <button type="button" id="llm-test-btn" class="btn btn-subtle">測試連線</button>
         <div class="llm-actions-right">
-          <button type="button" id="llm-clear-btn" class="btn btn-ghost btn-sm">清除</button>
+          <button type="button" id="llm-clear-btn" class="btn btn-ghost btn-sm">清除個人設定</button>
           <button type="submit" id="llm-save-btn" class="btn btn-primary">儲存設定</button>
         </div>
       </div>
@@ -113,7 +249,7 @@
           <span class="status-dot" id="engine-dot"></span>
           <span>引擎狀態</span>
         </button>
-        <button type="button" id="llm-btn" class="engine-chip" title="設定外部多模態 LLM 以啟用框線／表格／公式高還原與高精度 OCR">
+        <button type="button" id="llm-btn" class="engine-chip" title="檢視預設 AI 視覺模型或設定個人外部 LLM">
           <span class="status-dot off" id="llm-dot"></span>
           <span id="llm-btn-label">AI 引擎</span>
         </button>
@@ -130,11 +266,20 @@
           </div>
         </div>
         <span id="ttl-chip" class="ttl-chip mono" title="未下載檔案的自動清除時限">TTL 20m</span>
-        <button type="button" id="purge-btn" class="btn btn-ghost btn-sm" title="立即清空所有非執行中的伺服器暫存檔">
+        <button type="button" id="purge-btn" class="btn btn-ghost btn-sm" title="清除非執行中的暫存檔">
           清空暫存
         </button>
-        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm hidden" title="鎖定並登出">
-          上鎖
+        <button type="button" id="open-auth-btn" class="btn btn-primary btn-sm">
+          登入 / 註冊
+        </button>
+        <button type="button" id="account-btn" class="engine-chip hidden" title="檢視我的帳號與修改密碼">
+          <span id="account-btn-name">@user</span>
+        </button>
+        <a id="admin-link-btn" class="btn btn-subtle btn-sm hidden" href="/admin">
+          管理後台
+        </a>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm hidden" title="登出目前帳號">
+          登出
         </button>
       </div>
     </div>
@@ -142,7 +287,7 @@
     <!-- 引擎狀態詳細彈窗 -->
     <div id="engine-popover" class="engine-popover hidden" role="region" aria-label="伺服器引擎狀態">
       <div class="popover-head">
-        <strong>本機 / VPS 轉檔引擎就緒狀態</strong>
+        <strong>VPS 轉檔引擎就緒狀態</strong>
         <span id="queue-badge" class="mono">單工佇列閒置</span>
       </div>
       <div id="engine-list" class="engine-grid"></div>
@@ -152,22 +297,49 @@
 
   <!-- 主工作台 -->
   <main class="workbench">
+    <!-- 站內公告（管理端有填才顯示） -->
+    <div id="announcement-banner" class="announcement-banner hidden" role="status"></div>
+
+    <!-- 身分與即時額度狀態條 -->
+    <section id="tier-bar" class="tier-bar hidden" aria-label="目前身分與配額狀態">
+      <div id="tier-bar-left" class="tier-bar-left"></div>
+      <div id="tier-bar-right" class="tier-bar-right"></div>
+    </section>
+
+    <!-- 全站共用排隊進程即時視圖 -->
+    <section id="shared-queue-bar" class="shared-queue-bar hidden" aria-label="全站共用排隊進程狀態">
+      <div class="sq-head">
+        <div id="sq-head-left" class="sq-head-left"></div>
+        <div id="sq-head-right" class="sq-head-right mono"></div>
+      </div>
+      <div id="sq-rail" class="queue-rail hidden"></div>
+    </section>
+
     <!-- 分類篩選列 -->
     <nav class="mode-tabs" role="tablist" aria-label="檔案類型快速切換">
       <button type="button" class="mode-tab active" data-mode="all" role="tab" aria-selected="true">
         <span class="tab-title">智慧辨識</span>
-        <span class="tab-sub">全部支援格式</span>
+        <span class="tab-sub">全部可用格式</span>
       </button>
       <button type="button" class="mode-tab" data-mode="document" role="tab" aria-selected="false">
-        <span class="tab-title">文件互轉壓縮</span>
+        <div class="mode-tab-head">
+          <span class="tab-title">文件互轉壓縮</span>
+          <span class="lock-tag hidden" data-lock-cat="document">需登入</span>
+        </div>
         <span class="tab-sub mono">PDF · DOC/X · PPT/X</span>
       </button>
       <button type="button" class="mode-tab" data-mode="image" role="tab" aria-selected="false">
-        <span class="tab-title">照片轉換壓縮</span>
+        <div class="mode-tab-head">
+          <span class="tab-title">照片轉換壓縮</span>
+          <span class="lock-tag hidden" data-lock-cat="image">需登入</span>
+        </div>
         <span class="tab-sub mono">HEIC · JPG · PNG · WebP · AVIF</span>
       </button>
       <button type="button" class="mode-tab" data-mode="audio" role="tab" aria-selected="false">
-        <span class="tab-title">語音轉換壓縮</span>
+        <div class="mode-tab-head">
+          <span class="tab-title">語音轉換壓縮</span>
+          <span class="lock-tag hidden" data-lock-cat="audio">需登入</span>
+        </div>
         <span class="tab-sub mono">M4A · CAF · MP3 · WAV · Opus</span>
       </button>
     </nav>
@@ -187,7 +359,7 @@
           支援 PDF / Word / PPT 互轉與壓縮、Apple HEIC 與各式照片、Apple CAF / M4A 與常見語音格式
         </p>
         <div class="drop-meta mono">
-          <span id="limit-hint">單檔上限 100 MB</span>
+          <span id="limit-hint">單檔上限 10 MB</span>
           <span>・</span>
           <span>單工排隊防爆記憶體</span>
           <span>・</span>
@@ -199,7 +371,7 @@
       <div class="global-toggles">
         <label class="toggle-item">
           <input type="checkbox" id="opt-local-image" checked />
-          <span>常見照片（JPG / PNG / WebP）優先於瀏覽器本地處理</span>
+          <span>常見照片（JPG / PNG / WebP）優先於瀏覽器本地處理（不計後端次數）</span>
           <span class="badge badge-local">零上傳</span>
         </label>
         <label class="toggle-item">
@@ -250,7 +422,7 @@
         </div>
       </div>
       <div id="jobs-empty" class="empty-state">
-        尚未有處理任務。拖曳任何文件、iPhone HEIC 照片或語音檔到上方即可開始。
+        尚未有處理任務。拖曳任何支援的文件、照片或語音檔到上方即可開始。
       </div>
       <div id="jobs-list" class="jobs-list"></div>
     </section>
@@ -258,6 +430,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=7"></script>
 </body>
 </html>

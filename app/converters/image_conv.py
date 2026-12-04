@@ -112,11 +112,16 @@ def process_image(job: JobRecord) -> dict[str, Any]:
     # 照片直接 OCR / AI 視覺還原轉為可編輯 Word (.docx)
     if target_ext == "docx":
         mode = str(opts.get("pdf_mode") or "auto").lower().strip()
+        allow_ocr = bool(opts.get("allow_ocr", True))
+        allow_server_llm = bool(opts.get("allow_server_llm", False))
         if mode == "llm":
             from app.converters.llm_vision import convert_image_to_docx_via_llm
 
             eng, note = convert_image_to_docx_via_llm(
-                job.input_path, output_path, llm_override=opts.get("llm_config")
+                job.input_path,
+                output_path,
+                llm_override=opts.get("llm_config"),
+                allow_server_fallback=allow_server_llm,
             )
             return {
                 "output_path": output_path,
@@ -124,6 +129,8 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                 "engine_used": eng,
                 "note": note,
             }
+        if not allow_ocr:
+            raise PermissionError("目前身分未開放照片離線 OCR 轉 Word，請登入或註冊帳號後再試。")
         # 本地離線 PP-OCRv6 照片轉 Word（借用獨立子行程，跑完自動回收記憶體）
         import shutil
         import pymupdf

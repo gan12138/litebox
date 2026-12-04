@@ -4,12 +4,28 @@ import asyncio
 import gc
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from app.config import Settings, settings as default_settings
+from app.runtime_config import runtime_config
 from app.storage import TempStorageManager, storage_manager as default_storage
+
+# 優先權數字越小越早執行（priority 模式下：管理員 > 註冊會員 > 訪客）
+ROLE_PRIORITY = {
+    "admin": 0,
+    "user": 1,
+    "guest": 2,
+}
+
+# 各分類冷啟動預設預估耗時（秒），用於計算共用排隊進度的預估等待時間
+DEFAULT_CATEGORY_SECONDS = {
+    "image": 4.0,
+    "audio": 7.0,
+    "document": 10.0,
+}
 
 
 @dataclass
@@ -23,6 +39,13 @@ class JobRecord:
     original_size: int
     job_dir: Path
     input_path: Path
+    owner_id: str = ""
+    owner_role: str = "guest"  # admin | user | guest
+    owner_label: str = "訪客"  # 僅供管理端監控辨識（如 @alice 或 訪客），絕不對其他使用者公開
+    priority: int = 2
+    quota_key: str = ""
+    quota_charge: dict[str, int] = field(default_factory=dict)  # {server_jobs, llm_jobs, llm_pages}
+    quota_day: str = ""
     options: dict[str, Any] = field(default_factory=dict)
     status: str = "queued"  # queued | processing | done | error | expired | deleted
     output_filename: str | None = None
@@ -31,17 +54,28 @@ class JobRecord:
     engine_used: str | None = None
     note: str | None = None
     error: str | None = None
+    progress_pct: int | None = None
+    progress_detail: str | None = None
     created_at: float = field(default_factory=time.time)
     started_at: float | None = None
     finished_at: float | None = None
     expires_at: float = 0.0
 
-    def to_dict(self, queue_position: int | None = None) -> dict[str, Any]:
+    def to_dict(
+        self,
+        queue_position: int | None = None,
+        estimated_wait_seconds: int | None = None,
+    ) -> dict[str, Any]:
         now = time.time()
         remaining = max(0, int(self.expires_at - now)) if self.expires_at else 0
         delta_pct: float | None = None
         if self.output_size is not None and self.original_size > 0:
             delta_pct = round(((self.output_size - self.original_size) / self.original_size) * 100, 1)
+        elapsed_seconds: int | None = None
+        if self.status == "processing" and self.started_at is not None:
+            elapsed_seconds = max(0, int(now - self.started_at))
+        elif self.started_at is not None and self.finished_at is not None:
+            elapsed_seconds = max(0, int(self.finished_at - self.started_at))
         return {
             "id": self.id,
             "status": self.status,
@@ -57,7 +91,11 @@ class JobRecord:
             "engine_used": self.engine_used,
             "note": self.note,
             "error": self.error,
+            "progress_pct": self.progress_pct,
+            "progress_detail": self.progress_detail,
+            "elapsed_seconds": elapsed_seconds,
             "queue_position": queue_position,
+            "estimated_wait_seconds": estimated_wait_seconds,
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -68,30 +106,61 @@ class JobRecord:
 
 
 class QueueFullError(RuntimeError):
-    """佇列等待任務已滿。"""
+    """全站共用佇列已滿，或該使用者同時排隊任務數已達上限。"""
 
 
 class SerialJobQueue:
-    """專為 1C1G VPS 設計的單工排隊佇列：同一時間只執行 1 個轉檔任務，防記憶體爆衝。"""
+    """專為 1C1G VPS 設計的全站共用單工排隊引擎：
+
+    - 全站所有訪客、會員與管理員共用單一背景執行進程（concurrency = 1），嚴守 1C1G 記憶體上限。
+    - 支援兩種排隊模式即時熱切換：
+      * fifo：先到先處理（純公平排隊）
+      * priority：會員優先（管理員 > 註冊會員 > 訪客，同級內依提交時間先到先處理）
+    - 內建單人同時排隊數量上限（防止單一使用者佔滿整個共用佇列）與滾動預估等待秒數。
+    """
 
     def __init__(
         self,
         cfg: Settings | None = None,
         storage: TempStorageManager | None = None,
     ) -> None:
+        self._custom_cfg = cfg is not None
         self.cfg = cfg or default_settings
         self.storage = storage or default_storage
         self.jobs: dict[str, JobRecord] = {}
-        self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self.cfg.max_queue_size)
         self._pending_order: list[str] = []
         self._current_job_id: str | None = None
+        self._wake_event: asyncio.Event | None = None
         self._worker_task: asyncio.Task[None] | None = None
+        self._worker_loop: asyncio.AbstractEventLoop | None = None
         self._executor_fn: Callable[[JobRecord], dict[str, Any]] | None = None
+        self._on_cancel_queued: Callable[[JobRecord], None] | None = None
+        self._recent_durations: dict[str, deque[float]] = {
+            "image": deque(maxlen=10),
+            "audio": deque(maxlen=10),
+            "document": deque(maxlen=10),
+        }
 
-    def start(self, executor_fn: Callable[[JobRecord], dict[str, Any]]) -> None:
+    def _rt(self):
+        return self.cfg if self._custom_cfg else runtime_config.get()
+
+    def _queue_mode(self) -> str:
+        return getattr(self._rt(), "queue_mode", "priority")
+
+    def start(
+        self,
+        executor_fn: Callable[[JobRecord], dict[str, Any]],
+        *,
+        on_cancel_queued: Callable[[JobRecord], None] | None = None,
+    ) -> None:
         self._executor_fn = executor_fn
+        self._on_cancel_queued = on_cancel_queued
+        self._worker_loop = asyncio.get_running_loop()
+        self._wake_event = asyncio.Event()
+        if self._pending_order:
+            self._wake_event.set()
         if self._worker_task is None or self._worker_task.done():
-            self._worker_task = asyncio.create_task(self._worker_loop(), name="litebox-worker")
+            self._worker_task = asyncio.create_task(self._worker_loop_run(), name="litebox-shared-queue")
 
     async def stop(self) -> None:
         if self._worker_task and not self._worker_task.done():
@@ -101,6 +170,20 @@ class SerialJobQueue:
             except asyncio.CancelledError:
                 pass
         self._worker_task = None
+        self._wake_event = None
+
+    def _signal_worker(self) -> None:
+        ev = self._wake_event
+        if ev is None:
+            return
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        if self._worker_loop and self._worker_loop.is_running() and cur_loop is not self._worker_loop:
+            self._worker_loop.call_soon_threadsafe(ev.set)
+        else:
+            ev.set()
 
     def new_job_id(self) -> str:
         return uuid.uuid4().hex[:16]
@@ -111,15 +194,110 @@ class SerialJobQueue:
             active.add(self._current_job_id)
         return active
 
-    def enqueue(self, job: JobRecord) -> JobRecord:
-        if self._queue.full():
-            raise QueueFullError(
-                f"目前排隊任務已達上限（{self.cfg.max_queue_size} 個），請等待現有任務完成後再上傳。"
+    def count_owner_active_jobs(self, owner_id: str) -> int:
+        if not owner_id:
+            return 0
+        count = 0
+        if self._current_job_id:
+            cur = self.jobs.get(self._current_job_id)
+            if cur and cur.owner_id == owner_id:
+                count += 1
+        for jid in self._pending_order:
+            job = self.jobs.get(jid)
+            if job and job.owner_id == owner_id:
+                count += 1
+        return count
+
+    def _sort_pending(self) -> None:
+        mode = self._queue_mode()
+        if mode == "priority":
+            self._pending_order.sort(
+                key=lambda jid: (
+                    self.jobs[jid].priority if jid in self.jobs else 99,
+                    self.jobs[jid].created_at if jid in self.jobs else float("inf"),
+                )
             )
-        job.expires_at = job.created_at + self.cfg.file_ttl_seconds
+        else:
+            self._pending_order.sort(
+                key=lambda jid: self.jobs[jid].created_at if jid in self.jobs else float("inf")
+            )
+
+    def reorder_pending(self) -> None:
+        """管理端切換排隊模式（fifo / priority）後立即重新排列等待中的共用佇列。"""
+        self._pending_order = [jid for jid in self._pending_order if jid in self.jobs and self.jobs[jid].status == "queued"]
+        self._sort_pending()
+
+    def _estimate_category_seconds(self, category: str) -> float:
+        hist = self._recent_durations.get(category)
+        if hist:
+            return max(1.0, sum(hist) / len(hist))
+        return DEFAULT_CATEGORY_SECONDS.get(category, 6.0)
+
+    def _estimate_current_remaining(self) -> float:
+        if not self._current_job_id:
+            return 0.0
+        cur = self.jobs.get(self._current_job_id)
+        if not cur or cur.started_at is None:
+            return 0.0
+        est_total = self._estimate_category_seconds(cur.category)
+        elapsed = max(0.0, time.time() - cur.started_at)
+        return max(1.0, est_total - elapsed)
+
+    def estimate_wait_for_job(self, job_id: str) -> int | None:
+        if job_id == self._current_job_id:
+            return 0
+        try:
+            idx = self._pending_order.index(job_id)
+        except ValueError:
+            return None
+        wait = self._estimate_current_remaining()
+        for ahead_id in self._pending_order[:idx]:
+            ahead = self.jobs.get(ahead_id)
+            if ahead:
+                wait += self._estimate_category_seconds(ahead.category)
+        return max(1, int(round(wait)))
+
+    def estimate_wait_for_new(self, role: str = "guest") -> int:
+        if not self._current_job_id and not self._pending_order:
+            return 0
+        wait = self._estimate_current_remaining()
+        mode = self._queue_mode()
+        my_prio = ROLE_PRIORITY.get(role, 2)
+        for jid in self._pending_order:
+            j = self.jobs.get(jid)
+            if not j:
+                continue
+            if mode == "priority" and j.priority > my_prio:
+                continue
+            wait += self._estimate_category_seconds(j.category)
+        return max(1, int(round(wait)))
+
+    def enqueue(self, job: JobRecord, *, max_owner_pending: int = 0) -> JobRecord:
+        rt = self._rt()
+        # 1. 先檢查單一使用者的同時排隊上限（防單人佔滿全站共用佇列）
+        if max_owner_pending > 0 and job.owner_role != "admin":
+            own_active = self.count_owner_active_jobs(job.owner_id)
+            if own_active >= max_owner_pending:
+                if job.owner_role == "guest":
+                    raise QueueFullError(
+                        f"共用排隊模式下，訪客同時僅能排隊處理 {max_owner_pending} 筆任務，請等待目前任務完成後再提交（登入會員可排隊更多筆）。"
+                    )
+                raise QueueFullError(
+                    f"你目前已有 {own_active} 筆任務在共用佇列中（個人上限 {max_owner_pending} 筆），請等待部分完成後再提交。"
+                )
+
+        # 2. 檢查全站共用佇列總上限（管理員允許緊急插隊不受總等待上限阻塞）
+        if job.owner_role != "admin" and len(self._pending_order) >= rt.max_queue_size:
+            raise QueueFullError(
+                f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候片刻再提交。"
+            )
+
+        job.priority = ROLE_PRIORITY.get(job.owner_role, 2)
+        job.expires_at = job.created_at + rt.file_ttl_seconds
         self.jobs[job.id] = job
         self._pending_order.append(job.id)
-        self._queue.put_nowait(job.id)
+        self._sort_pending()
+        self._signal_worker()
         return job
 
     def get_job(self, job_id: str) -> JobRecord | None:
@@ -133,16 +311,127 @@ class SerialJobQueue:
         except ValueError:
             return None
 
-    def list_jobs(self, limit: int = 30) -> list[dict[str, Any]]:
-        ordered = sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)[:limit]
-        return [j.to_dict(queue_position=self.get_queue_position(j.id)) for j in ordered]
+    def list_jobs(self, *, owner_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        items = self.jobs.values()
+        if owner_id is not None:
+            items = [j for j in items if j.owner_id == owner_id]
+        ordered = sorted(items, key=lambda j: j.created_at, reverse=True)[:limit]
+        return [
+            j.to_dict(
+                queue_position=self.get_queue_position(j.id),
+                estimated_wait_seconds=self.estimate_wait_for_job(j.id),
+            )
+            for j in ordered
+        ]
 
-    def get_queue_stats(self) -> dict[str, Any]:
-        return {
+    def get_queue_stats(self, *, include_job_id: bool = False) -> dict[str, Any]:
+        rt = self._rt()
+        stats: dict[str, Any] = {
             "processing": self._current_job_id is not None,
-            "current_job_id": self._current_job_id,
             "queued_count": len(self._pending_order),
-            "max_queue_size": self.cfg.max_queue_size,
+            "max_queue_size": rt.max_queue_size,
+            "mode": self._queue_mode(),
+        }
+        if include_job_id:
+            stats["current_job_id"] = self._current_job_id
+        return stats
+
+    def get_shared_queue_snapshot(
+        self,
+        *,
+        viewer_owner_id: str = "",
+        viewer_role: str = "guest",
+        include_private: bool = False,
+        max_owner_pending: int = 0,
+    ) -> dict[str, Any]:
+        """產生全站共用排隊進程的即時快照。
+
+        隱私保護：
+        - 當 include_private=False（一般訪客／會員）時，其他使用者的任務絕不回傳 job_id、檔名或帳號，
+          僅回傳匿名分類、身分層級（管理員／會員／訪客）與預估秒數。
+        - 自己的任務與管理端檢視（include_private=True）才顯示完整檔名與識別資訊。
+        """
+        rt = self._rt()
+        now = time.time()
+        mode = self._queue_mode()
+        public_enabled = getattr(rt, "queue_public_status", True)
+
+        current_slot: dict[str, Any] | None = None
+        if self._current_job_id:
+            cur = self.jobs.get(self._current_job_id)
+            if cur:
+                is_mine = bool(viewer_owner_id and cur.owner_id == viewer_owner_id)
+                elapsed = max(0, int(now - cur.started_at)) if cur.started_at else 0
+                rem_est = max(1, int(round(self._estimate_current_remaining())))
+                current_slot = {
+                    "is_mine": is_mine,
+                    "category": cur.category,
+                    "action": cur.action,
+                    "owner_role": cur.owner_role,
+                    "elapsed_seconds": elapsed,
+                    "estimated_remaining_seconds": rem_est,
+                }
+                if is_mine or include_private:
+                    current_slot["job_id"] = cur.id
+                    current_slot["original_filename"] = cur.original_filename
+                    current_slot["source_ext"] = cur.source_ext
+                    current_slot["target_ext"] = cur.target_ext
+                if include_private:
+                    current_slot["owner_label"] = cur.owner_label
+
+        waiting_slots: list[dict[str, Any]] = []
+        my_first_position: int | None = None
+        my_first_wait: int | None = None
+        running_wait = self._estimate_current_remaining()
+
+        for idx, jid in enumerate(self._pending_order):
+            j = self.jobs.get(jid)
+            if not j:
+                continue
+            pos = idx + 1
+            est_wait = max(1, int(round(running_wait)))
+            is_mine = bool(viewer_owner_id and j.owner_id == viewer_owner_id)
+            if is_mine and my_first_position is None:
+                my_first_position = pos
+                my_first_wait = est_wait
+
+            if public_enabled or is_mine or include_private:
+                slot: dict[str, Any] = {
+                    "position": pos,
+                    "is_mine": is_mine,
+                    "category": j.category,
+                    "action": j.action,
+                    "owner_role": j.owner_role,
+                    "priority": j.priority,
+                    "estimated_wait_seconds": est_wait,
+                    "waiting_seconds": max(0, int(now - j.created_at)),
+                }
+                if is_mine or include_private:
+                    slot["job_id"] = j.id
+                    slot["original_filename"] = j.original_filename
+                    slot["source_ext"] = j.source_ext
+                    slot["target_ext"] = j.target_ext
+                if include_private:
+                    slot["owner_label"] = j.owner_label
+                waiting_slots.append(slot)
+
+            running_wait += self._estimate_category_seconds(j.category)
+
+        return {
+            "shared_worker": True,
+            "mode": mode,
+            "public_status_enabled": public_enabled,
+            "processing": self._current_job_id is not None,
+            "queued_count": len(self._pending_order),
+            "total_active": (1 if self._current_job_id else 0) + len(self._pending_order),
+            "max_queue_size": rt.max_queue_size,
+            "my_active_count": self.count_owner_active_jobs(viewer_owner_id),
+            "my_max_pending": max_owner_pending,
+            "my_first_position": my_first_position,
+            "my_first_wait_seconds": my_first_wait,
+            "estimated_new_wait_seconds": self.estimate_wait_for_new(viewer_role),
+            "current": current_slot if (public_enabled or include_private or (current_slot and current_slot["is_mine"])) else None,
+            "waiting": waiting_slots,
         }
 
     def mark_expired(self, job_id: str) -> None:
@@ -152,18 +441,40 @@ class SerialJobQueue:
             job.output_path = None
 
     def delete_job(self, job_id: str) -> bool:
-        """手動刪除或閱後即焚：若任務未在執行中，立即清除磁碟檔案並更新狀態。"""
+        """手動刪除、取消排隊或閱後即焚：若任務仍在排隊中取消，自動觸發退還配額回呼。"""
         job = self.jobs.get(job_id)
         if not job:
             return False
         if job_id == self._current_job_id:
             return False
+        was_queued = False
         if job_id in self._pending_order:
             self._pending_order.remove(job_id)
+            was_queued = True
         self.storage.delete_job_dir(job_id)
         job.status = "deleted"
         job.output_path = None
+        if was_queued and self._on_cancel_queued:
+            try:
+                self._on_cancel_queued(job)
+            except Exception:
+                pass
         return True
+
+    def purge_for_owner(self, owner_id: str) -> int:
+        """僅清除指定擁有者名下所有非執行中、非排隊中的暫存任務，不影響其他使用者。"""
+        active = self.active_job_ids()
+        removed = 0
+        for jid, job in list(self.jobs.items()):
+            if job.owner_id != owner_id or jid in active:
+                continue
+            if self.storage.delete_job_dir(jid):
+                removed += 1
+            if job.status in ("done", "error", "expired"):
+                job.status = "deleted"
+                job.output_path = None
+        self._prune_old_metadata()
+        return removed
 
     def purge_all_idle(self) -> int:
         active = self.active_job_ids()
@@ -176,7 +487,7 @@ class SerialJobQueue:
         self._prune_old_metadata()
         return removed
 
-    def _prune_old_metadata(self, keep_max: int = 40) -> None:
+    def _prune_old_metadata(self, keep_max: int = 60) -> None:
         if len(self.jobs) <= keep_max:
             return
         active = self.active_job_ids()
@@ -187,64 +498,85 @@ class SerialJobQueue:
             if job.id not in active and job.status in ("deleted", "expired", "error"):
                 self.jobs.pop(job.id, None)
 
-    async def _worker_loop(self) -> None:
+    def _pop_next_job_id(self) -> str | None:
+        while self._pending_order:
+            self._sort_pending()
+            jid = self._pending_order.pop(0)
+            job = self.jobs.get(jid)
+            if job and job.status == "queued":
+                return jid
+        return None
+
+    async def _worker_loop_run(self) -> None:
+        assert self._wake_event is not None
         while True:
-            job_id = await self._queue.get()
+            job_id = self._pop_next_job_id()
+            if job_id is None:
+                self._wake_event.clear()
+                # 二次檢查避免 clear 前瞬間入隊漏喚醒
+                if self._pending_order:
+                    continue
+                await self._wake_event.wait()
+                continue
+
+            job = self.jobs.get(job_id)
+            if not job or job.status in ("deleted", "expired"):
+                continue
+            if self._executor_fn is None:
+                job.status = "error"
+                job.error = "轉檔引擎尚未初始化。"
+                continue
+
+            self._current_job_id = job_id
+            job.status = "processing"
+            job.started_at = time.time()
+
+            rt = self._rt()
             try:
-                if job_id in self._pending_order:
-                    self._pending_order.remove(job_id)
-                job = self.jobs.get(job_id)
-                if not job or job.status in ("deleted", "expired"):
-                    continue
-                if self._executor_fn is None:
-                    job.status = "error"
-                    job.error = "轉檔引擎尚未初始化。"
-                    continue
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(self._executor_fn, job),
+                    timeout=rt.job_timeout_seconds,
+                )
+                output_path = Path(result["output_path"])
+                if not output_path.is_file():
+                    raise RuntimeError("轉檔完成但找不到輸出檔案。")
 
-                self._current_job_id = job_id
-                job.status = "processing"
-                job.started_at = time.time()
+                job.output_path = output_path
+                job.output_filename = result.get("output_filename") or output_path.name
+                job.output_size = output_path.stat().st_size
+                job.engine_used = result.get("engine_used")
+                job.note = result.get("note")
+                job.progress_pct = 100
+                job.progress_detail = None
+                job.status = "done"
 
-                try:
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(self._executor_fn, job),
-                        timeout=self.cfg.job_timeout_seconds,
-                    )
-                    output_path = Path(result["output_path"])
-                    if not output_path.is_file():
-                        raise RuntimeError("轉檔完成但找不到輸出檔案。")
-
-                    job.output_path = output_path
-                    job.output_filename = result.get("output_filename") or output_path.name
-                    job.output_size = output_path.stat().st_size
-                    job.engine_used = result.get("engine_used")
-                    job.note = result.get("note")
-                    job.status = "done"
-                except asyncio.TimeoutError:
-                    job.status = "error"
-                    job.error = f"處理超過 {self.cfg.job_timeout_seconds} 秒逾時已中止，請縮小檔案或分批處理。"
-                    self.storage.delete_job_dir(job_id)
-                except Exception as exc:
-                    job.status = "error"
-                    job.error = str(exc) or "處理檔案時發生未知錯誤。"
-                    self.storage.delete_job_dir(job_id)
-                finally:
-                    # 任務結束立刻抹除記憶體中的外部 API Key，絕不殘留
-                    if job.options:
-                        job.options.pop("llm_config", None)
-                    # 轉檔完立刻刪除原始上傳檔，直接省下 50% 暫存空間！
-                    if job.input_path and job.input_path != job.output_path:
-                        try:
-                            job.input_path.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                    job.finished_at = time.time()
-                    job.expires_at = job.finished_at + self.cfg.file_ttl_seconds
-                    self._current_job_id = None
-                    gc.collect()
-                    self._prune_old_metadata()
+                # 記錄實際耗時供共用排隊預估等待時間使用
+                dur = max(0.5, time.time() - job.started_at)
+                if job.category in self._recent_durations:
+                    self._recent_durations[job.category].append(dur)
+            except asyncio.TimeoutError:
+                job.status = "error"
+                job.error = f"處理超過 {rt.job_timeout_seconds} 秒逾時已中止，請縮小檔案或分批處理。"
+                self.storage.delete_job_dir(job_id)
+            except Exception as exc:
+                job.status = "error"
+                job.error = str(exc) or "處理檔案時發生未知錯誤。"
+                self.storage.delete_job_dir(job_id)
             finally:
-                self._queue.task_done()
+                # 任務結束立刻抹除記憶體中的外部 API Key，絕不殘留
+                if job.options:
+                    job.options.pop("llm_config", None)
+                # 轉檔完立刻刪除原始上傳檔，直接省下 50% 暫存空間！
+                if job.input_path and job.input_path != job.output_path:
+                    try:
+                        job.input_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                job.finished_at = time.time()
+                job.expires_at = job.finished_at + self._rt().file_ttl_seconds
+                self._current_job_id = None
+                gc.collect()
+                self._prune_old_metadata()
 
 
 job_queue = SerialJobQueue()

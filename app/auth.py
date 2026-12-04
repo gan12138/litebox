@@ -5,23 +5,56 @@ import hmac
 import secrets
 import time
 from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any
 
-from fastapi import HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 
 from app.config import Settings, settings as default_settings
+from app.db import Database
+from app.runtime_config import RuntimeConfigManager, db as default_db, runtime_config as default_runtime
 
 SESSION_COOKIE_NAME = "litebox_session"
-SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600  # 30 天長效登入，方便個人裝置日常使用
+GUEST_COOKIE_NAME = "litebox_guest"
+SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600  # 30 天長效登入
 RATE_LIMIT_WINDOW_SECONDS = 300
 RATE_LIMIT_MAX_FAILURES = 8
+REGISTER_WINDOW_SECONDS = 900
+REGISTER_MAX_PER_IP = 6
+
+
+@dataclass
+class Actor:
+    role: str  # guest | user | admin
+    user: dict[str, Any] | None
+    owner_id: str  # user:<id> 或 guest:<guest_id>（用於嚴格隔離任務清單與下載權限）
+    quota_key: str  # user:<id> 或 guest_ip:<hash>（用於防清除 Cookie 繞過訪客日配額）
+    guest_id: str | None
+    ip: str
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self.user is not None
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin" and self.user is not None
 
 
 class AuthManager:
-    """輕量級單人存取密碼鎖（HMAC-SHA256 簽章 Cookie + 簡易暴力破解防護）。"""
+    """三層角色認證管理器（訪客簽章隔離 + 會員／管理員 Session Cookie + 防爆破限流）。"""
 
-    def __init__(self, cfg: Settings | None = None) -> None:
+    def __init__(
+        self,
+        cfg: Settings | None = None,
+        database: Database | None = None,
+        rt_cfg: RuntimeConfigManager | None = None,
+    ) -> None:
         self.cfg = cfg or default_settings
+        self.db = database or default_db
+        self.rt = rt_cfg or default_runtime
         self._failures: dict[str, list[float]] = defaultdict(list)
+        self._registrations: dict[str, list[float]] = defaultdict(list)
 
     @property
     def enabled(self) -> bool:
@@ -31,6 +64,17 @@ class AuthManager:
         raw = f"{self.cfg.app_secret_key}:{self.cfg.app_password}".encode("utf-8")
         return hashlib.sha256(raw).digest()
 
+    def _user_signing_key(self) -> bytes:
+        raw = f"{self.cfg.app_secret_key}:litebox-user-session-v2".encode("utf-8")
+        return hashlib.sha256(raw).digest()
+
+    def _guest_signing_key(self) -> bytes:
+        raw = f"{self.cfg.app_secret_key}:litebox-guest-id-v2".encode("utf-8")
+        return hashlib.sha256(raw).digest()
+
+    # ------------------------------------------------------------------
+    # 相容舊版單人密碼 Token 方法（保留既有單元測試相容）
+    # ------------------------------------------------------------------
     def create_token(self) -> str:
         expiry = int(time.time()) + SESSION_MAX_AGE_SECONDS
         nonce = secrets.token_hex(12)
@@ -59,65 +103,219 @@ class AuthManager:
         ).hexdigest()
         return hmac.compare_digest(provided_sig, expected_sig)
 
-    def _client_ip(self, request: Request) -> str:
+    # ------------------------------------------------------------------
+    # 新版會員 / 管理員 Session Token（含 session_version 即時失效支援）
+    # ------------------------------------------------------------------
+    def create_user_token(self, user: dict[str, Any]) -> str:
+        expiry = int(time.time()) + SESSION_MAX_AGE_SECONDS
+        nonce = secrets.token_hex(10)
+        payload = f"u.{user['id']}.{user['session_version']}.{expiry}.{nonce}"
+        sig = hmac.new(self._user_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{payload}.{sig}"
+
+    def verify_user_token(self, token: str | None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        parts = token.split(".")
+        if len(parts) != 6 or parts[0] != "u":
+            return None
+        _, uid_str, ver_str, exp_str, nonce, provided_sig = parts
+        try:
+            uid = int(uid_str)
+            ver = int(ver_str)
+            expiry = int(exp_str)
+        except ValueError:
+            return None
+        if expiry < int(time.time()):
+            return None
+        payload = f"u.{uid_str}.{ver_str}.{exp_str}.{nonce}"
+        expected_sig = hmac.new(
+            self._user_signing_key(), payload.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(provided_sig, expected_sig):
+            return None
+
+        user = self.db.get_user_by_id(uid)
+        if not user or not user["is_active"]:
+            return None
+        if int(user["session_version"]) != ver:
+            return None
+        return user
+
+    # ------------------------------------------------------------------
+    # 訪客簽章 Cookie（確保不同訪客彼此無法看到或下載對方檔案）
+    # ------------------------------------------------------------------
+    def create_guest_token(self) -> tuple[str, str]:
+        gid = secrets.token_hex(12)
+        payload = f"g.{gid}"
+        sig = hmac.new(self._guest_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return gid, f"{payload}.{sig}"
+
+    def verify_guest_token(self, token: str | None) -> str | None:
+        if not token:
+            return None
+        parts = token.split(".")
+        if len(parts) != 3 or parts[0] != "g":
+            return None
+        _, gid, provided_sig = parts
+        if len(gid) < 12 or len(gid) > 48:
+            return None
+        payload = f"g.{gid}"
+        expected_sig = hmac.new(
+            self._guest_signing_key(), payload.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(provided_sig, expected_sig):
+            return None
+        return gid
+
+    # ------------------------------------------------------------------
+    # IP 解析與防爆破 / 防刷註冊限流
+    # ------------------------------------------------------------------
+    def client_ip(self, request: Request) -> str:
         forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
         if forwarded:
             return forwarded
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
         return request.client.host if request.client else "unknown"
 
-    def _prune_failures(self, ip: str, now: float) -> None:
-        cutoff = now - RATE_LIMIT_WINDOW_SECONDS
-        self._failures[ip] = [ts for ts in self._failures[ip] if ts > cutoff]
-        if not self._failures[ip]:
-            self._failures.pop(ip, None)
+    def _guest_quota_key(self, ip: str) -> str:
+        digest = hashlib.sha256(f"{self.cfg.app_secret_key}:{ip}".encode("utf-8")).hexdigest()[:16]
+        return f"guest_ip:{digest}"
 
-    def check_password(self, request: Request, password: str) -> bool:
-        if not self.enabled:
-            return True
-        ip = self._client_ip(request)
+    def _prune_window(self, bucket: dict[str, list[float]], ip: str, now: float, window: int) -> None:
+        cutoff = now - window
+        bucket[ip] = [ts for ts in bucket[ip] if ts > cutoff]
+        if not bucket[ip]:
+            bucket.pop(ip, None)
+
+    def check_login_rate_limit(self, request: Request) -> str:
+        ip = self.client_ip(request)
         now = time.time()
-        self._prune_failures(ip, now)
+        self._prune_window(self._failures, ip, now, RATE_LIMIT_WINDOW_SECONDS)
         if len(self._failures.get(ip, [])) >= RATE_LIMIT_MAX_FAILURES:
             raise HTTPException(
                 status_code=429,
-                detail="密碼嘗試次數過多，請 5 分鐘後再試。",
+                detail="登入失敗次數過多，請 5 分鐘後再試。",
             )
-        ok = hmac.compare_digest(password.encode("utf-8"), self.cfg.app_password.encode("utf-8"))
-        if ok:
-            self._failures.pop(ip, None)
-            return True
-        self._failures[ip].append(now)
-        return False
+        return ip
 
-    def set_session_cookie(self, response: Response, request: Request) -> None:
-        token = self.create_token()
-        is_https = (
+    def record_login_failure(self, ip: str) -> None:
+        self._failures[ip].append(time.time())
+
+    def clear_login_failures(self, ip: str) -> None:
+        self._failures.pop(ip, None)
+
+    def check_register_rate_limit(self, request: Request) -> str:
+        ip = self.client_ip(request)
+        now = time.time()
+        self._prune_window(self._registrations, ip, now, REGISTER_WINDOW_SECONDS)
+        if len(self._registrations.get(ip, [])) >= REGISTER_MAX_PER_IP:
+            raise HTTPException(
+                status_code=429,
+                detail="短時間內註冊次數過多，請稍後再試。",
+            )
+        return ip
+
+    def record_registration(self, ip: str) -> None:
+        self._registrations[ip].append(time.time())
+
+    # ------------------------------------------------------------------
+    # Cookie 寫入與清除
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_https(request: Request) -> bool:
+        return (
             request.url.scheme == "https"
             or request.headers.get("x-forwarded-proto", "").lower() == "https"
         )
+
+    def set_user_session_cookie(self, response: Response, request: Request, user: dict[str, Any]) -> None:
+        token = self.create_user_token(user)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
             max_age=SESSION_MAX_AGE_SECONDS,
             httponly=True,
             samesite="lax",
-            secure=is_https,
+            secure=self._is_https(request),
             path="/",
         )
+
+    def ensure_guest_cookie(self, request: Request, response: Response) -> str:
+        existing = self.verify_guest_token(request.cookies.get(GUEST_COOKIE_NAME))
+        if existing:
+            return existing
+        gid, token = self.create_guest_token()
+        response.set_cookie(
+            key=GUEST_COOKIE_NAME,
+            value=token,
+            max_age=SESSION_MAX_AGE_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=self._is_https(request),
+            path="/",
+        )
+        return gid
 
     def clear_session_cookie(self, response: Response) -> None:
         response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
 
-    def is_authenticated(self, request: Request) -> bool:
-        if not self.enabled:
-            return True
-        cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
-        return self.verify_token(cookie_val)
+    def resolve_actor(self, request: Request, response: Response | None = None) -> Actor:
+        ip = self.client_ip(request)
+        user = self.verify_user_token(request.cookies.get(SESSION_COOKIE_NAME))
+        if user is not None:
+            return Actor(
+                role=user["role"],
+                user=user,
+                owner_id=f"user:{user['id']}",
+                quota_key=f"user:{user['id']}",
+                guest_id=None,
+                ip=ip,
+            )
+
+        gid = self.verify_guest_token(request.cookies.get(GUEST_COOKIE_NAME))
+        if gid is None:
+            if response is not None:
+                gid = self.ensure_guest_cookie(request, response)
+            else:
+                gid = f"ephemeral_{secrets.token_hex(8)}"
+        return Actor(
+            role="guest",
+            user=None,
+            owner_id=f"guest:{gid}",
+            quota_key=self._guest_quota_key(ip),
+            guest_id=gid,
+            ip=ip,
+        )
 
 
 auth_manager = AuthManager()
 
 
-def require_auth(request: Request) -> None:
-    if not auth_manager.is_authenticated(request):
-        raise HTTPException(status_code=401, detail="請先輸入存取密碼以使用此服務。")
+def get_actor(request: Request, response: Response) -> Actor:
+    return auth_manager.resolve_actor(request, response)
+
+
+def require_portal_access(actor: Actor = Depends(get_actor)) -> Actor:
+    if actor.role == "guest" and not default_runtime.get().guest_enabled:
+        raise HTTPException(
+            status_code=401,
+            detail="目前未開放訪客模式，請先登入或註冊帳號以使用此服務。",
+        )
+    return actor
+
+
+def require_logged_in(actor: Actor = Depends(get_actor)) -> Actor:
+    if not actor.is_authenticated:
+        raise HTTPException(status_code=401, detail="請先登入帳號以執行此操作。")
+    return actor
+
+
+def require_admin(actor: Actor = Depends(get_actor)) -> Actor:
+    if not auth_manager.cfg.admin_enabled:
+        raise HTTPException(status_code=404, detail="找不到此頁面。")
+    if not actor.is_admin:
+        raise HTTPException(status_code=403, detail="此功能僅限管理員權限存取。")
+    return actor

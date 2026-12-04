@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
+
+_ADMIN_PATH_RE = re.compile(r"^/[a-zA-Z0-9][a-zA-Z0-9/_-]{1,48}$")
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -34,6 +37,51 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
         return default
 
 
+def _env_bool_optional(name: str) -> bool | None:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return None
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _normalize_admin_path(raw: str) -> str:
+    clean = (raw or "/admin").strip()
+    if not clean.startswith("/"):
+        clean = "/" + clean
+    clean = clean.rstrip("/") or "/admin"
+    if clean in ("/", "/api", "/static") or clean.startswith(("/api/", "/static/")):
+        return "/admin"
+    if not _ADMIN_PATH_RE.match(clean):
+        return "/admin"
+    return clean
+
+
+def _load_or_create_secret_key(db_path: Path) -> str:
+    env_secret = os.environ.get("APP_SECRET_KEY", "").strip()
+    if env_secret:
+        return env_secret
+    key_file = db_path.parent / ".secret_key"
+    try:
+        if key_file.is_file():
+            existing = key_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_hex(32)
+        key_file.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+        return generated
+    except OSError:
+        return secrets.token_hex(32)
+
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 _load_dotenv(BASE_DIR / ".env")
 
@@ -52,13 +100,19 @@ class Settings:
     min_free_disk_mb: int
     job_timeout_seconds: int
     max_queue_size: int
-    # 選配外部 Vision LLM 設定（留空則完全停用，或由使用者於前端按需填寫）
+    # 選配外部 Vision LLM 預設設定（可於管理端即時覆寫與加密保存）
     llm_provider: str = "openai"
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
     llm_max_pages: int = 15
     llm_timeout_seconds: int = 90
+    # SQLite 持久化資料庫與專屬管理端設定（僅由伺服器環境變數控制開關）
+    db_path: Path = BASE_DIR / "data" / "db" / "litebox.db"
+    admin_enabled: bool = False
+    admin_path: str = "/admin"
+    admin_username: str = "admin"
+    admin_password: str = ""
 
     @property
     def auth_enabled(self) -> bool:
@@ -91,7 +145,20 @@ def load_settings() -> Settings:
     if not temp_path.is_absolute():
         temp_path = (BASE_DIR / temp_path).resolve()
 
-    secret = os.environ.get("APP_SECRET_KEY", "").strip() or secrets.token_hex(32)
+    db_raw = os.environ.get("DB_PATH", "./data/db/litebox.db").strip() or "./data/db/litebox.db"
+    db_path = Path(db_raw)
+    if not db_path.is_absolute():
+        db_path = (BASE_DIR / db_path).resolve()
+
+    secret = _load_or_create_secret_key(db_path)
+
+    admin_username = os.environ.get("ADMIN_USERNAME", "admin").strip() or "admin"
+    admin_password = os.environ.get("ADMIN_PASSWORD", "").strip()
+    admin_enabled_env = _env_bool_optional("ADMIN_ENABLED")
+    # 明確設 ADMIN_ENABLED=false 時徹底關閉管理端；未設定時僅在設定了 ADMIN_PASSWORD 才自動開啟
+    admin_enabled = admin_enabled_env if admin_enabled_env is not None else bool(admin_password)
+    admin_path = _normalize_admin_path(os.environ.get("ADMIN_PATH", "/admin"))
+
     return Settings(
         app_password=os.environ.get("APP_PASSWORD", "").strip(),
         app_secret_key=secret,
@@ -103,7 +170,7 @@ def load_settings() -> Settings:
         max_file_size_mb=_env_int("MAX_FILE_SIZE_MB", 100, minimum=1),
         max_temp_dir_mb=_env_int("MAX_TEMP_DIR_MB", 512, minimum=32),
         min_free_disk_mb=_env_int("MIN_FREE_DISK_MB", 500, minimum=50),
-        job_timeout_seconds=_env_int("JOB_TIMEOUT_SECONDS", 180, minimum=15),
+        job_timeout_seconds=_env_int("JOB_TIMEOUT_SECONDS", 600, minimum=15),
         max_queue_size=_env_int("MAX_QUEUE_SIZE", 12, minimum=1),
         llm_provider=(os.environ.get("LLM_PROVIDER", "openai").strip().lower() or "openai"),
         llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
@@ -111,6 +178,11 @@ def load_settings() -> Settings:
         llm_model=os.environ.get("LLM_MODEL", "").strip(),
         llm_max_pages=_env_int("LLM_MAX_PAGES", 15, minimum=1),
         llm_timeout_seconds=_env_int("LLM_TIMEOUT_SECONDS", 90, minimum=15),
+        db_path=db_path,
+        admin_enabled=admin_enabled,
+        admin_path=admin_path,
+        admin_username=admin_username,
+        admin_password=admin_password,
     )
 
 

@@ -26,14 +26,22 @@ if [ "${MEM_MB}" -le 1200 ] && [ "${SWAP_MB}" -lt 1000 ]; then
   fi
 fi
 
-# 2. 初始化 .env 與私人存取密碼
+# 2. 初始化 .env 與擁有者管理員帳號
 if [ ! -f .env ]; then
   cp .env.example .env
   RAND_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
   sed -i.bak "s|^APP_SECRET_KEY=.*|APP_SECRET_KEY=${RAND_SECRET}|" .env && rm -f .env.bak
-  read -r -p "請設定網頁存取密碼（強烈建議設定，避免路人白嫖 VPS 算力；留空則不設鎖）：" USER_PW
-  if [ -n "${USER_PW}" ]; then
-    sed -i.bak "s|^APP_PASSWORD=.*|APP_PASSWORD=${USER_PW}|" .env && rm -f .env.bak
+
+  read -r -p "請設定管理員帳號（預設 admin）：" ADMIN_USER
+  ADMIN_USER="${ADMIN_USER:-admin}"
+  sed -i.bak "s|^ADMIN_USERNAME=.*|ADMIN_USERNAME=${ADMIN_USER}|" .env && rm -f .env.bak
+
+  read -r -p "請設定管理員密碼（至少 6 碼，用於登入專屬管理控制台）：" ADMIN_PW
+  if [ -n "${ADMIN_PW}" ]; then
+    sed -i.bak "s|^ADMIN_ENABLED=.*|ADMIN_ENABLED=true|" .env && rm -f .env.bak
+    sed -i.bak "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${ADMIN_PW}|" .env && rm -f .env.bak
+  else
+    sed -i.bak "s|^ADMIN_ENABLED=.*|ADMIN_ENABLED=false|" .env && rm -f .env.bak
   fi
   echo "已產生 .env 設定檔。"
 fi
@@ -47,4 +55,5 @@ fi
 docker compose up -d --build
 echo ""
 echo "部署完成！請透過瀏覽器開啟：http://<你的VPS_IP>:8000"
+echo "管理控制台網址：http://<你的VPS_IP>:8000/admin（可在 .env 調整 ADMIN_PATH 或設 ADMIN_ENABLED=false 關閉）"
 echo "建議在前方搭配 Caddy 或 Nginx 加上 HTTPS，手機與電腦即可安裝為 PWA 桌面應用。"

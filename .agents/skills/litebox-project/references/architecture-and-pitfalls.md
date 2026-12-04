@@ -1,72 +1,124 @@
-# LiteBox 進階架構、API 契約與技術避坑參考
+# LiteBox v2.0 進階架構、API 契約與技術避坑參考
 
-本文件供後續 AI 在修改特定子系統（轉檔引擎、PDF→Word、HTML→OOXML、外部 LLM 或 1C1G 部署）時按需查閱。
+本文件供後續 AI 在修改特定子系統（三層認證與 SQLite、共用排隊進程、管理控制台、轉檔引擎、PDF→Word、HTML→OOXML、外部 LLM 或 1C1G 部署）時按需查閱。
 
 ---
 
-## 1. HTTP API 介面一覽（`app/main.py`）
+## 1. SQLite 資料模型與加密機制（`app/db.py`、`app/runtime_config.py`）
 
-除 `/api/health`、`/api/auth/*` 與靜態頁面外，其餘 `/api/*` 皆受 `require_auth` 保護（僅在 `.env` 設定 `APP_PASSWORD` 時啟用驗證）。
+- 連線設定：`PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON; cache_size=-2000;`（嚴格壓制 SQLite 快取於 ~2 MB 內，配合 `threading.RLock()` 保障線程安全）。
+- 密碼雜湊：`pbkdf2_sha256$260000$<salt_hex>$<dk_hex>`（標準庫 `hashlib.pbkdf2_hmac`，零記憶體尖峰）。
+- 金鑰靜態加密：`enc1$<nonce_hex>$<ct_hex>$<mac_hex>`（標準庫 Encrypt-then-MAC：HMAC-SHA256 CTR 金鑰流 + HMAC-SHA256 完整性驗證），以 `APP_SECRET_KEY`（未設定時自動持久化於 `<db_dir>/.secret_key`，權限 `0600`）衍生金鑰。
 
-| 方法與路徑 | 用途 | 關鍵參數／回傳 |
+| 資料表 | 核心欄位與設計要點 |
+| --- | --- |
+| `users` | `id`, `username` (UNIQUE NOCASE), `email` (UNIQUE NOCASE, 可為空), `email_verified` (預留日後郵件驗證), `password_hash`, `role` (`user`\|`admin`), `is_active`, `can_use_preset_llm`, `custom_max_file_size_mb`, `custom_daily_jobs_limit`, `custom_daily_llm_limit`, `custom_daily_llm_pages_limit`, `session_version` (改密／停權時遞增，舊 Cookie 立即失效), `created_at`, `last_login_at`, `note` |
+| `system_settings` | `key` (PK), `value` (JSON 字串或 `enc1$` 加密密文), `updated_at`；底線開頭鍵（如 `_bootstrap_admin_fp`）為內部控制元資料 |
+| `invite_codes` | `code` (PK NOCASE), `max_uses` (0=無限), `used_count`, `is_active`, `note`, `created_by`, `created_at`, `expires_at` |
+| `daily_usage` | `(day, actor_key)` 複合主鍵，`server_jobs`, `llm_jobs`, `llm_pages`, `bytes_uploaded`；於單一 `BEGIN IMMEDIATE` 交易內執行 `try_consume_quota` 原子扣減；背景每 6 小時與啟動時清除 30 天前舊紀錄 |
+
+### 執行期動態設定優先順序（`app/runtime_config.py`）
+1. 基礎預設值由 `.env`（`app/config.py`）載入。
+2. 管理端在 `system_settings` 寫入的欄位即時覆寫（免重啟生效）；`llm_api_key` 區分「資料庫未設 → 回退 `.env`」與「管理端主動清除 → 存空加密值」。
+3. 權限計算 `policy_for_actor(user)`：
+   - **Guest**：套用 `guest_*`（預設 10 MB、3 次/日、僅 `image`/`document`、關 OCR、關 BYOK、不可用預設 LLM、同時最多排隊 1 筆）。
+   - **Member**：套用 `user_*`（預設 100 MB、50 次/日、全分類、開 OCR、開 BYOK、同時最多排隊 4 筆、預設 LLM 受 `can_use_preset_llm` 與每日次數／頁數＋全站頁數熔斷控管）；若有個別 `custom_*` 欄位則優先覆寫。
+   - **Admin**：單檔上限 `max(user_max_file_size_mb, 200)` MB，次數與同時排隊不限，優先權最高（`priority=0`）。
+
+---
+
+## 2. HTTP API 介面契約一覽（`app/main.py`）
+
+### A. 公開／認證／主工作台 API
+
+| 方法與路徑 | 權限 | 用途與關鍵契約 |
 | --- | --- | --- |
-| `GET /api/health` | Docker 健康檢查 | 未登入時僅回傳 `{status, auth_enabled}`，登入後附 `storage` 與 `queue` |
-| `GET /api/auth/status` | 查詢鎖定狀態 | `{auth_enabled, authenticated}` |
-| `POST /api/auth/login` | 密碼解鎖 | JSON `{password}` → 寫入 30 天 HttpOnly `litebox_session` Cookie（每 IP 5 分鐘限錯 8 次） |
-| `POST /api/auth/logout` | 登出上鎖 | 清除 Session Cookie |
-| `GET /api/info` | 系統能力與限額 | 回傳 `capabilities.engines`、`formats`、`storage`、`queue`、`limits` 與 `llm`（**絕不暴露 `llm_api_key`**） |
-| `POST /api/llm/test` | 測試外部 LLM 連線 | JSON `{provider, base_url, api_key, model}` → `{ok, provider, model, latency_ms, sample_reply}` |
-| `POST /api/jobs` | 提交轉檔／壓縮（202） | `multipart/form-data`：`file`, `action` (`convert`\|`compress`), `target_format`, `preset`, `quality`, `max_dimension`, `strip_exif`, `bitrate`, `mono`, `compress_output`, `pdf_mode` (`auto`\|`llm`\|`layout`\|`ocr`), `llm_provider`, `llm_base_url`, `llm_api_key`, `llm_model` |
-| `GET /api/jobs` / `GET /api/jobs/{id}` | 查詢任務清單與進度 | 回傳狀態（`queued`\|`processing`\|`done`\|`error`\|`expired`）、`delta_pct`、`remaining_seconds`、`engine_used`、`note` |
-| `GET /api/jobs/{id}/download` | 下載成果檔 | Query `delete_after=true` 時透過 Starlette `BackgroundTask` 在串流結束後立即刪除目錄（閱後即焚）；`Content-Disposition` 採 RFC 5987 UTF-8 編碼相容繁中檔名 |
-| `DELETE /api/jobs/{id}` | 刪除單筆暫存 | 僅刪除非執行中任務 |
-| `POST /api/storage/purge` | 一鍵清空暫存 | 跳過執行中任務，清除所有閒置暫存目錄 |
+| `GET /api/health` | 公開 | 健康檢查；一般回 `{status: "ok"}`，管理員登入時附加 `storage` 與 `queue` |
+| `GET /api/auth/status` | 公開 | 回傳 `{authenticated, role, user, guest_enabled, registration_mode, require_email, admin_panel_url}`（`admin_panel_url` 僅對已登入管理員下發），匿名時自動發放簽章 `litebox_guest` Cookie |
+| `POST /api/auth/register` | 依 `registration_mode` | `{username, password, email?, invite_code?}`；強制 `role='user'`、拒用保留字、每 IP 15 分鐘限 6 次；`closed` 回 403，`invite` 原子驗證並遞增邀請碼 |
+| `POST /api/auth/login` | 公開 | `{username, password, admin_only?}`；支援帳號或 Email 登入，每 IP 5 分鐘限錯 8 次；寫入 30 天 HttpOnly `litebox_session`（含 `session_version`） |
+| `POST /api/auth/logout` | 公開 | 清除 `litebox_session` Cookie |
+| `POST /api/auth/change-password` | 登入會員／管理員 | `{current_password, new_password}`；遞增 `session_version` 並重新發放當前裝置 Cookie |
+| `GET /api/info` | `require_portal_access` | 回傳 `capabilities`、`storage`、`queue`（不含他人 `current_job_id`）、`shared_queue`、`announcement`、`account`、`policy`、`usage`、`registration`、`limits`、`llm`（絕不暴露 `llm_api_key`） |
+| `GET /api/queue` | `require_portal_access` | 輕量查詢全站共用排隊進程快照（非管理員對他人任務完全匿名化） |
+| `POST /api/llm/test` | `require_portal_access` | 有個人 Key（BYOK）時檢查 `allow_byok_llm` 且 `allow_server_fallback=False`；留空測試預設模型時強制檢查 `can_use_preset_llm` 且忽略外部 `base_url` |
+| `POST /api/jobs` | `require_portal_access` | `multipart/form-data`（202）；依序檢查分類、OCR/LLM 權限、單人同時排隊上限、全站佇列上限、磁碟水位、分塊串流單檔上限、PDF 頁數與原子配額扣減；回傳 `job`（含 `queue_position`、`estimated_wait_seconds`）與最新 `shared_queue`/`usage` |
+| `GET /api/jobs` / `GET /api/jobs/{id}` | `require_portal_access` | 嚴格過濾 `owner_id == actor.owner_id`（他人任務回 `404`）；回傳 `progress_pct`、`progress_detail`、`elapsed_seconds`、`delta_pct`、`remaining_seconds` |
+| `GET /api/jobs/{id}/download` | `require_portal_access` | 驗證 `owner_id`（或管理員）；`delete_after=true` 串流結束後閱後即焚；RFC 5987 UTF-8 `Content-Disposition` |
+| `DELETE /api/jobs/{id}` | `require_portal_access` | 驗證 `owner_id`；若任務仍在 `queued` 狀態被取消，自動呼叫 `_refund_cancelled_job` 退還當日已扣配額 |
+| `POST /api/storage/purge` | `require_portal_access` | 管理員清空全站閒置暫存（`scope: "global"`）；一般會員與訪客僅清除自己名下的閒置任務（`scope: "self"`） |
+
+### B. 擁有者專屬管理端 API（全部受 `require_admin` 保護：`ADMIN_ENABLED=false` 回 `404`，非管理員回 `403`）
+
+| 方法與路徑 | 用途 |
+| --- | --- |
+| `GET {ADMIN_PATH}`（預設 `/admin`） | 回傳 `static/admin.html`（`Cache-Control: no-store`）；關閉時 `404` |
+| `GET /api/admin/overview` | 系統總覽（設定遮罩視圖、會員統計、今日全站用量、磁碟、引擎、含隱私細節的 `shared_queue`、DB 大小） |
+| `PUT /api/admin/settings` | 批次更新動態設定（含加密儲存或清空 `llm_api_key`），更新後立即呼叫 `job_queue.reorder_pending()` 重排等待佇列 |
+| `POST /api/admin/llm/test` | 測試預設或草稿設定中的外部 LLM 連線（允許管理員預覽未儲存的新 `base_url`） |
+| `GET /api/admin/queue` | 即時取得含擁有者與檔名的完整共用排隊快照 |
+| `POST /api/admin/queue/{job_id}/cancel` | 強制取消尚未執行的排隊任務並自動退還該使用者當日配額 |
+| `GET/POST /api/admin/users`、`PATCH/DELETE /api/admin/users/{id}`、`POST /api/admin/users/{id}/reset-password` | 會員查詢、手動建號、啟用／停權、預設 LLM 權限開關、個別覆寫限額、重設密碼與刪除（防誤刪自己或最後一位管理員） |
+| `GET/POST /api/admin/invites`、`PATCH/DELETE /api/admin/invites/{code}` | 產生（自訂或隨機 `LB-XXXX-XXXX`）、啟用／停用與刪除邀請碼 |
+| `POST /api/admin/storage/purge` | 一鍵清空全站閒置暫存並清理過期 `daily_usage` 紀錄 |
 
 ---
 
-## 2. PDF → Word 四種模式與精細管線
+## 3. 共用排隊引擎與轉換器低配最佳化
 
-入口為 `app/converters/pdf_word.py` 的 `convert_pdf_to_docx(src, dst, work_dir, pdf_mode, llm_override)`：
+### 共用排隊引擎（`app/queue_manager.py`）
+- 採單一 `asyncio.Event` 喚醒與 `_pending_order: list[str]`（支援 `call_soon_threadsafe` 跨迴圈喚醒），完全取代舊版固定長度 `asyncio.Queue`，使管理端可即時切換：
+  - `priority`（預設）：依 `(ROLE_PRIORITY[owner_role], created_at)` 排序（`admin=0 < user=1 < guest=2`）。
+  - `fifo`：純依 `created_at` 先到先處理。
+- 內建每分類最近 10 筆實際耗時 `deque` 估算等待秒數（ETA）；取消排隊任務透過 `on_cancel_queued` 回呼精準退還當日配額。
+
+### 弱 CPU 語音／文件逾時與進度回報
+- 預設 `JOB_TIMEOUT_SECONDS = 600`（管理端可調 `30–1800` 秒）。
+- `audio_conv.py`、`doc_conv.py`、`pdf_word.py` 的子行程逾時統一讀取 `max(45|60, runtime_config.get().job_timeout_seconds - 10)`，確保外層中止前子行程已由 `proc.kill()` 乾淨回收。
+- `audio_conv.py`：
+  - `mp3` (`libmp3lame`) 套用 `-compression_level 7`（語音／單聲道）或 `5`（均衡／高音質），`opus` 與 `flac` 套用 `-compression_level 5`，低配單核提速約 2–3 倍。
+  - 啟動前透過 `ffprobe`（或 `ffmpeg -i` 表頭備援）取得總秒數，搭配 `-nostats -progress pipe:1` 即時寫回 `job.progress_pct` 與 `job.progress_detail`。
+
+---
+
+## 4. PDF → Word 四種模式與精細管線（`app/converters/pdf_word.py`）
+
+入口為 `convert_pdf_to_docx(src, dst, work_dir, pdf_mode, llm_override, *, allow_ocr=True, allow_server_llm=True)`：
 
 1. **`auto`（智慧高精度・本地免費，預設）**：
-   - 呼叫 `analyze_page_quality(page)` 逐頁判定為 `clean`（清晰原生）、`scan`（掃描圖／外框字，含「僅有頁碼浮水印但大圖覆蓋 ≥ 65%」的掃描頁）或 `garbled`（`\ufffd`、PUA 私用區 `U+E000..U+F8FF`、`(cid:...)` 或異常 Latin-1 亂碼）。
-   - `clean` 頁走 PyMuPDF 結構化重建：
-     - `CMEX`/`LMEX`/`EUEX` 字型槽位還原（`P`/`X` → `∑`、`Q`/`Y` → `∏`、`R`/`Z` → `∫` 等）。
-     - `_attach_big_operator_limits`：將位於 `∑` 正上下方的上下限綁定回大算子，並以右側第一個正文主字元作為右圍籬，防止誤吞後續變數下標（如 $\sum_{j=1}^{n-1} a_j$ 的 $j$）。
-     - `_cluster_spans_into_visual_lines`：**兩階段分群**（先用正常字級建立主文字行，再將小字上下標與大算子併入對應主行，避免高於正文的 `4th`/`4^{j-1}` 上標自己先開一行）。
-     - 跨行／跨區塊假粗體去重、物理 X 間距補空白、依右邊界區分滿行軟換行與算式／條列硬換行、軟換行自動去除跨行連字號（`coun-` + `terexample.`）、過濾頁尾置中純數字頁碼。
-   - `scan` 與 `garbled` 頁批次交給孤立子行程 `ocr_worker.py`（PP-OCRv6 small）。
-2. **`llm`（AI 視覺高還原・外部 LLM，按需選用）**：
-   - 逐頁渲染 170 DPI JPEG（上限 `LLM_MAX_PAGES`，預設 15 頁）並於原生頁附上文字層作拼字參考，要求 Vision LLM 輸出乾淨語意 HTML＋標準 LaTeX `<math>`。
-   - 經 `html_docx.py` + `omml_math.py` 轉為原生 Word 表格（支援 `colspan`/`rowspan` 2D 佔用矩陣、儲存格內嵌子表格、`w:shd` 底色、`w:tcW` 欄寬百分比）、獨立段落縮排與可雙擊編輯的 `<m:oMath>` / `<m:oMathPara>` 數學方程式。
-3. **`layout`（版面還原・本地）**：
-   - 以繁中調優參數跑 `pdf2docx`（`parse_stream_table=False`, `line_overlap_threshold=0.98`, `line_separate_threshold=8.0`），並透過 `_postprocess_docx_layout` 將所有表格列 `w:trHeight w:hRule="exact"` 放寬為 `"atLeast"` 防止文字裁切；若偵測為掃描／亂碼頁則自動改走 OCR 救援。
-4. **`ocr`（強制本地 OCR）**：
-   - 全頁 220 DPI 送孤立子行程 PP-OCRv6 辨識。
+   - `analyze_page_quality(page)` 逐頁判定 `clean`、`scan`（含大圖覆蓋 ≥ 65% 掃描頁）或 `garbled`（`\ufffd`、PUA 私用區、`(cid:...)` 或異常 Latin-1 亂碼）。
+   - `clean` 頁走 PyMuPDF 結構化重建：`CMEX`/`LMEX`/`EUEX` 符號映射、`_attach_big_operator_limits` 右圍籬防誤吞、兩階段 `_cluster_spans_into_visual_lines` 上下標併行、假粗體去重、物理 X 間距補空、軟／硬換行與跨行連字號修復、頁尾純頁碼過濾。
+   - `scan`/`garbled` 頁在 `allow_ocr=True` 時交給孤立子行程 `ocr_worker.py`；若 `allow_ocr=False`（如訪客未開 OCR）直接拋出 `PermissionError` 引導登入，絕不喚起 341 MB OCR 子行程。
+2. **`llm`（AI 視覺高還原）**：
+   - 逐頁 170 DPI JPEG（上限 `llm_max_pages`，預設 15 頁）＋原生頁文字層拼字參考，經 `html_docx.py` + `omml_math.py` 重建原生 Word 表格（合併儲存格、巢狀表格、灰底、欄寬百分比）與可雙擊編輯的 `<m:oMath>` / `<m:oMathPara>` 方程式。
+3. **`layout`（本地 `pdf2docx`）**：解除表格列 `exact` 行高防裁切；掃描頁自動退回 OCR（受 `allow_ocr` 控制）。
+4. **`ocr`（強制本地 OCR）**：全頁 220 DPI 送孤立子行程 `ocr_worker.py`。
 
 ---
 
-## 3. 已踩過並已修復的關鍵技術地雷（切勿退化）
+## 5. 已踩過並已修復的關鍵技術地雷（切勿退化）
 
-1. **FFmpeg 封裝 Apple `.caf` 的編碼限制**：
-   - FFmpeg 的 CAF muxer 會拒絕 `aac` 與 `libopus`（回傳 Conversion failed）；輸出 `.caf` 必須使用 `-c:a alac -f caf`（Apple Lossless，跨 macOS/Linux 100% 穩定且原生相容 Apple 裝置）。
-   - 輸出 `.opus` 時取樣率必須限制在 `{8000, 12000, 16000, 24000, 48000}`（傳 `44100` 會直接失敗）。
-2. **iPhone HEIC 直拍方向與透明圖層**：
-   - 處理任何圖片前務必先執行 `ImageOps.exif_transpose(img)`，再決定是否移除 EXIF，否則 iPhone 直拍照片會橫躺。
-   - 轉 `jpg`/`bmp` 前必須將 `RGBA`/`LA`/`P+transparency` 合成至純白背景，避免黑底。
-3. **OOXML（DOCX/PPTX）媒體壓縮安全原則**：
-   - 壓縮 `word/media/` 與 `ppt/media/` 內圖片時**絕對不可更改副檔名**（例如把 `.png` 改成 `.jpg`），否則未同步改寫 `[Content_Types].xml` 與 `.rels` 會導致檔案損毀無法開啟。
-4. **暫存清理刪除順序陷阱（`app/storage.py`）**：
-   - `sweep_expired` 必須在刪除目錄**前**記錄 `was_dir = entry.is_dir()`，不可在 `shutil.rmtree` 之後檢查 `entry.is_dir()`（已刪除路徑永遠為 `False`）。
-5. **瀏覽器本地照片分流邊界（`static/app.js`）**：
-   - 僅針對 `jpg/jpeg/png/webp/bmp` → `jpg/webp`（或有縮放時的 `png`）走瀏覽器 Canvas 本地零上傳；`heic/avif/tiff/ico` 與不縮放的 `png` 壓縮一律送後端處理（後端具 `pillow-heif` 與 `FASTOCTREE` 調色盤壓縮）；`canvas.toBlob` 若實際輸出 MIME 與目標不符（如舊版 Safari）須自動退回後端。
-6. **HTML → Word 換行與 `<math>` 跳脫（`app/converters/html_docx.py`）**：
-   - Vision LLM 偶爾會在同一個 `<p>` 內以 `<br>` 或 `\n&nbsp;&nbsp;&nbsp;&nbsp;` 做換行縮排；`_split_inline_nodes_by_breaks` 會將其拆成獨立 Word 段落並把行首連續 `&nbsp;` 轉為 `left_indent`。
-   - 送進 `HTMLParser` 前必須先呼叫 `_escape_lt_inside_math`，避免 `<math>0 < x < 1</math>` 中的 `<` 被誤解析成 HTML 標籤吃掉公式。
-7. **外部 LLM 憑證安全**：
-   - Gemini 原生 API 金鑰固定走 `x-goog-api-key` Header，不可拼進 URL Query String。
-   - `VISION_SYSTEM_PROMPT` 必須使用 Python raw string（`r"""..."""`），避免 LaTeX 反斜線觸發 `SyntaxWarning` 或被轉譯。
-8. **1C1G 實測記憶體數據參考**：
-   - FastAPI + Uvicorn（`--workers 1`）待機約 **55 MB**。
-   - 孤立子行程 `PP-OCRv6 small` 經 `Det.limit_type="max"` + `ORT_ENABLE_BASIC` 調優後單頁耗時 ~0.74s、峰值 **~341 MB**，結束即歸零。
-   - `docker-compose.yml` 設有 `max-size: "5m"`, `max-file: "2"` 防止容器日誌撐爆小硬碟。
+1. **FFmpeg 封裝 Apple `.caf` 與 `.opus` 限制**：
+   - `.caf` 必須用 `-c:a alac -f caf`（拒絕 `aac`/`libopus`）；`.opus` 取樣率必須落在 `{8000, 12000, 16000, 24000, 48000}`。
+2. **弱 CPU 大音檔超時與孤兒進程**：
+   - 絕不可在子行程寫死 95s/100s 短逾時；必須連動 `runtime_config.get().job_timeout_seconds` 並在逾時時 `proc.kill()`。
+3. **前端點擊轉換後大檔「消失」陷阱**：
+   - `static/app.js` 不可在清空 `state.staged` 後用無進度回饋的 `fetch` 沉默上傳；必須立即建立 `state.uploadingJobs` 卡片並用 `XMLHttpRequest` 回報上傳百分比與提供取消按鈕。
+4. **BYOK 與伺服器預設 LLM 隔離陷阱**：
+   - `resolve_llm_config` 必須嚴格區分 `allow_server_fallback`；若使用伺服器預設 API Key，絕不允許請求端自填 `base_url`（防止攻擊者把伺服器金鑰轉發到自建域名）。
+5. **多使用者與同 IP 訪客隱私細節**：
+   - 同 Wi-Fi 不同訪客依賴各自簽章 `litebox_guest` Cookie 隔離任務，配額則依 IP 雜湊防清 Cookie 繞過；公開 `/api/info`、`/api/jobs` 的 `queue` 欄位不可包含 `current_job_id`。
+6. **iPhone HEIC 方向與透明圖層**：
+   - 圖片處理前必須先 `ImageOps.exif_transpose(img)` 再清 EXIF；轉 `jpg`/`bmp` 前將透明通道合成純白背景。
+7. **OOXML（DOCX/PPTX）媒體壓縮安全**：
+   - 壓縮 `word/media/` 與 `ppt/media/` 內圖片時絕不可改副檔名，避免破壞 `[Content_Types].xml` 與 `.rels`。
+8. **暫存清理刪除順序陷阱（`app/storage.py`）**：
+   - `sweep_expired` 須在 `shutil.rmtree` 之前記錄 `was_dir = entry.is_dir()`。
+9. **HTML → Word 換行與 `<math>` 跳脫（`app/converters/html_docx.py`）**：
+   - 進 `HTMLParser` 前必須先 `_escape_lt_inside_math` 避免 `<math>0 < x < 1</math>` 被誤當標籤；`_split_inline_nodes_by_breaks` 負責拆分 `<br>` 與 `\n&nbsp;&nbsp;&nbsp;&nbsp;` 為獨立縮排段落。
+10. **CSS Grid 手機版 390px 水平溢位**：
+    - `.form-grid` 須用 `minmax(0, 1fr)`、`.form-field` 須加 `min-width: 0`，否則長文字 `<select>` 會撐破 390px 卡片寬度。
+11. **Docker 持久化權限**：
+    - `docker-compose*.yml` 使用命名 Volume `litebox_db:/app/data/db`，自動繼承 `Dockerfile` 中 `litebox` (uid 1000) 目錄權限，避免 host bind mount 產生 `root:root` 導致 SQLite 唯讀錯誤。
+12. **多 `TestClient` 跨事件迴圈測試與隔離**：
+    - `tests/test_suite.py` 必須在 `import app.main` 前將 `DB_PATH` 與 `TEMP_DIR` 指向 `tempfile.mkdtemp`，避免測試汙染專案 `./data/`。

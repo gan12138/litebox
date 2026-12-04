@@ -3,9 +3,21 @@ from __future__ import annotations
 import glob
 import io
 import os
+import sqlite3
 import subprocess
+import tempfile
 import time
 from pathlib import Path
+
+# 在載入 app 模組前隔離測試專用的暫存目錄與 SQLite 資料庫，絕不汙染工作目錄資料
+_TEST_ROOT = Path(tempfile.mkdtemp(prefix="litebox_pytest_"))
+os.environ["TEMP_DIR"] = str(_TEST_ROOT / "tmp")
+os.environ["DB_PATH"] = str(_TEST_ROOT / "db" / "litebox_test.db")
+os.environ["APP_SECRET_KEY"] = "pytest-isolated-secret-key-0123456789abcdef"
+os.environ["ADMIN_ENABLED"] = "true"
+os.environ["ADMIN_USERNAME"] = "owner_admin"
+os.environ["ADMIN_PASSWORD"] = "OwnerSecret123!"
+os.environ["ADMIN_PATH"] = "/admin"
 
 import numpy as np
 import pillow_heif
@@ -133,11 +145,25 @@ def _submit_and_wait(client: TestClient, filename: str, content: bytes, data: di
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as c:
+        res = c.post(
+            "/api/auth/login",
+            json={"username": "owner_admin", "password": "OwnerSecret123!", "admin_only": True},
+        )
+        assert res.status_code == 200, res.text
         yield c
 
 
 def test_static_pwa_and_info(client: TestClient):
-    for path in ("/", "/manifest.json", "/sw.js", "/icon.svg", "/static/styles.css", "/static/app.js"):
+    for path in (
+        "/",
+        "/admin",
+        "/manifest.json",
+        "/sw.js",
+        "/icon.svg",
+        "/static/styles.css",
+        "/static/app.js",
+        "/static/admin.js",
+    ):
         r = client.get(path)
         assert r.status_code == 200, f"{path} 回傳 {r.status_code}"
 
@@ -152,7 +178,8 @@ def test_static_pwa_and_info(client: TestClient):
     assert engines["pymupdf"] is True
     assert engines["pdf2docx"] is True
     assert engines["rapidocr"] is True
-    assert body["limits"]["max_file_size_mb"] == 100
+    assert body["limits"]["max_file_size_mb"] >= 100
+    assert body["account"]["role"] == "admin"
 
 
 def test_reject_excluded_formats(client: TestClient):
@@ -847,6 +874,570 @@ def test_omml_native_math_equations_and_html_linebreaks_indent():
     assert any(p.paragraph_format.left_indent is not None and p.paragraph_format.left_indent.pt >= 18 for p in reopened.paragraphs)
     # 驗證表格欄寬百分比 tcW 已寫入
     assert 'w:w="1400"' in body_xml and 'w:type="pct"' in body_xml
+
+
+def test_guest_tiered_limits_size_quota_categories_and_ocr(client: TestClient, tmp_path: Path):
+    """驗證未登入訪客的單檔上限、分類限制、OCR/LLM 封鎖、每日次數上限與防清 Cookie 繞過。"""
+    # 管理端先確保訪客預設規則（1 MB 單檔上限方便測試 413、每日限 2 次、僅開照片與文件、關 OCR 與 BYOK）
+    upd = client.put(
+        "/api/admin/settings",
+        json={
+            "guest_enabled": True,
+            "guest_max_file_size_mb": 1,
+            "guest_daily_jobs": 2,
+            "guest_allowed_categories": ["image", "document"],
+            "guest_allow_ocr": False,
+            "guest_allow_byok_llm": False,
+        },
+    )
+    assert upd.status_code == 200
+
+    guest = TestClient(app)
+    guest_headers = {"x-forwarded-for": "203.0.113.10"}
+
+    info = guest.get("/api/info", headers=guest_headers)
+    assert info.status_code == 200
+    ibody = info.json()
+    assert ibody["account"]["role"] == "guest"
+    assert ibody["limits"]["max_file_size_mb"] == 1
+    assert ibody["policy"]["daily_jobs_limit"] == 2
+    assert ibody["policy"]["allow_ocr"] is False
+    assert ibody["policy"]["can_use_preset_llm"] is False
+    assert ibody["llm"]["server_configured"] is False
+
+    # 1. 訪客上傳未開放的語音分類 -> 403
+    wav_bytes = _make_test_wav(tmp_path).read_bytes()
+    r_audio = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("voice.wav", wav_bytes, "application/octet-stream")},
+        data={"action": "convert", "target_format": "mp3"},
+    )
+    assert r_audio.status_code == 403
+
+    # 2. 訪客請求離線 OCR（照片轉 Word / PDF 強制 OCR）與預設 LLM -> 403
+    small_png = _image_bytes(_make_rich_image(120, 90), "PNG")
+    r_img_ocr = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("scan.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "docx", "pdf_mode": "ocr"},
+    )
+    assert r_img_ocr.status_code == 403
+
+    pdf_bytes = _make_test_pdf(tmp_path).read_bytes()
+    r_pdf_ocr = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("doc.pdf", pdf_bytes, "application/octet-stream")},
+        data={"action": "convert", "target_format": "docx", "pdf_mode": "ocr"},
+    )
+    assert r_pdf_ocr.status_code == 403
+
+    r_pdf_llm = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("doc.pdf", pdf_bytes, "application/octet-stream")},
+        data={"action": "convert", "target_format": "docx", "pdf_mode": "llm"},
+    )
+    assert r_pdf_llm.status_code == 403
+
+    # 訪客不可呼叫 /api/llm/test 探測伺服器預設 LLM
+    r_llm_test = guest.post("/api/llm/test", headers=guest_headers, json={})
+    assert r_llm_test.status_code == 403
+
+    # 3. 訪客超過 1 MB 單檔上限 -> 413 且提示登入升級
+    oversized = b"\x00" * (1024 * 1024 + 65536)
+    r_big = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("huge.png", oversized, "application/octet-stream")},
+        data={"action": "convert", "target_format": "jpg"},
+    )
+    assert r_big.status_code == 413
+    assert "登入" in r_big.json()["detail"]
+
+    # 4. 訪客依序執行 2 次允許的後端任務成功，第 3 次（即使清 Cookie）依同 IP 遭 429 攔截
+    for idx in range(2):
+        r_ok = guest.post(
+            "/api/jobs",
+            headers=guest_headers,
+            files={"file": (f"ok_{idx}.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "webp"},
+        )
+        assert r_ok.status_code == 202, r_ok.text
+        jid = r_ok.json()["job"]["id"]
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            st = guest.get(f"/api/jobs/{jid}", headers=guest_headers).json()["job"]["status"]
+            if st in ("done", "error"):
+                break
+            time.sleep(0.05)
+
+    r_limit = guest.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("third.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "webp"},
+    )
+    assert r_limit.status_code == 429
+
+    # 清空 Cookie 另建訪客客戶端但維持同 IP，仍必須受日配額攔截
+    guest_fresh_cookie = TestClient(app)
+    r_bypass = guest_fresh_cookie.post(
+        "/api/jobs",
+        headers=guest_headers,
+        files={"file": ("bypass.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "webp"},
+    )
+    assert r_bypass.status_code == 429
+
+    # 還原訪客預設值
+    client.put("/api/admin/settings", json={"guest_max_file_size_mb": 10, "guest_daily_jobs": 3})
+
+
+def test_registration_invite_codes_and_multi_user_isolation(client: TestClient):
+    """驗證公開註冊、邀請碼註冊、關閉註冊，以及多使用者間嚴格的任務與檔案隱私隔離。"""
+    client.put(
+        "/api/admin/settings",
+        json={"registration_mode": "open", "user_max_file_size_mb": 100, "user_daily_jobs": 50},
+    )
+
+    alice = TestClient(app)
+    bob = TestClient(app)
+
+    # 1. 禁止註冊保留帳號名稱
+    r_res = alice.post(
+        "/api/auth/register",
+        json={"username": "owner_admin", "password": "Password123"},
+    )
+    assert r_res.status_code == 400
+
+    # 2. Alice 與 Bob 註冊登入
+    r_a = alice.post(
+        "/api/auth/register",
+        json={"username": "alice_user", "password": "AlicePass123", "email": "alice@example.com"},
+    )
+    assert r_a.status_code == 201 and r_a.json()["user"]["role"] == "user"
+
+    r_b = bob.post(
+        "/api/auth/register",
+        json={"username": "bob_user", "password": "BobPass123"},
+    )
+    assert r_b.status_code == 201 and r_b.json()["user"]["role"] == "user"
+
+    # 驗證註冊會員取得更高的單檔上限（100 MB）與全部分類權限
+    a_info = alice.get("/api/info").json()
+    assert a_info["limits"]["max_file_size_mb"] == 100
+    assert set(a_info["policy"]["allowed_categories"]) == {"document", "image", "audio"}
+    assert a_info["policy"]["allow_ocr"] is True
+
+    # 3. 多使用者任務與檔案隱私隔離
+    small_png = _image_bytes(_make_rich_image(120, 90), "PNG")
+    j_alice = _submit_and_wait(alice, "alice_secret.png", small_png, {"action": "convert", "target_format": "jpg"})
+    j_bob = _submit_and_wait(bob, "bob_photo.png", small_png, {"action": "convert", "target_format": "webp"})
+    assert j_alice["status"] == "done" and j_bob["status"] == "done"
+
+    alice_ids = {j["id"] for j in alice.get("/api/jobs").json()["jobs"]}
+    bob_ids = {j["id"] for j in bob.get("/api/jobs").json()["jobs"]}
+    assert j_alice["id"] in alice_ids and j_bob["id"] not in alice_ids
+    assert j_bob["id"] in bob_ids and j_alice["id"] not in bob_ids
+
+    # Bob 不可檢視、下載或刪除 Alice 的檔案
+    assert bob.get(f"/api/jobs/{j_alice['id']}").status_code == 404
+    assert bob.get(f"/api/jobs/{j_alice['id']}/download").status_code == 404
+    assert bob.delete(f"/api/jobs/{j_alice['id']}").status_code == 404
+
+    # Bob 清空暫存僅清除自己的檔案，絕不影響 Alice 的成果檔
+    b_purge = bob.post("/api/storage/purge")
+    assert b_purge.status_code == 200 and b_purge.json()["scope"] == "self"
+    assert alice.get(f"{j_alice['download_url']}?delete_after=true").status_code == 200
+
+    # 4. 切換為邀請碼註冊制
+    client.put("/api/admin/settings", json={"registration_mode": "invite"})
+    charlie = TestClient(app)
+    assert charlie.post("/api/auth/register", json={"username": "charlie_1", "password": "Password123"}).status_code == 400
+
+    inv_res = client.post("/api/admin/invites", json={"code": "VIP-2026", "max_uses": 1, "note": "測試單次碼"})
+    assert inv_res.status_code == 201
+    r_c = charlie.post(
+        "/api/auth/register",
+        json={"username": "charlie_1", "password": "Password123", "invite_code": "vip-2026"},
+    )
+    assert r_c.status_code == 201
+
+    # 單次邀請碼用完後無法再次使用
+    dave = TestClient(app)
+    assert dave.post(
+        "/api/auth/register",
+        json={"username": "dave_2", "password": "Password123", "invite_code": "VIP-2026"},
+    ).status_code == 400
+
+    # 5. 切換為關閉註冊制：公開註冊回 403，但管理員仍可手動建號
+    client.put("/api/admin/settings", json={"registration_mode": "closed"})
+    assert dave.post("/api/auth/register", json={"username": "dave_2", "password": "Password123"}).status_code == 403
+    r_admin_create = client.post(
+        "/api/admin/users",
+        json={"username": "dave_vip", "password": "DavePass123", "can_use_preset_llm": False, "custom_max_file_size_mb": 150},
+    )
+    assert r_admin_create.status_code == 201
+
+    client.put("/api/admin/settings", json={"registration_mode": "open"})
+
+
+def test_preset_llm_member_access_quotas_encryption_and_byok_safety(client: TestClient, tmp_path: Path, monkeypatch):
+    """驗證伺服器預設大模型加密儲存、遮罩回傳、授權會員免填 Key 使用、每日配額熔斷與防 BYOK 竊取金鑰。"""
+    from app.runtime_config import db as app_db
+
+    # 1. 管理端設定預設大模型與配額（每會員每日限 1 次 / 2 頁）
+    upd = client.put(
+        "/api/admin/settings",
+        json={
+            "preset_llm_enabled": True,
+            "llm_provider": "openai",
+            "llm_base_url": "https://preset-llm.example.com/v1",
+            "llm_model": "gpt-4.1-mini",
+            "llm_api_key": "sk-preset-secret-key-9527",
+            "user_daily_llm_jobs": 1,
+            "user_daily_llm_pages": 2,
+            "global_daily_llm_pages": 10,
+        },
+    )
+    assert upd.status_code == 200
+    adm_cfg = upd.json()["settings"]
+    assert adm_cfg["preset_llm_ready"] is True
+    assert adm_cfg["has_llm_api_key"] is True
+    assert adm_cfg["llm_api_key_masked"] == "sk-p••••9527"
+    assert "sk-preset-secret-key-9527" not in str(adm_cfg)
+
+    # 驗證資料庫內實際落盤為 enc1$ 加密密文，絕非明文
+    conn = sqlite3.connect(str(app_db.db_path))
+    try:
+        row = conn.execute("SELECT value FROM system_settings WHERE key = 'llm_api_key'").fetchone()
+        assert row is not None and row[0].startswith("enc1$")
+        assert "sk-preset-secret-key-9527" not in row[0]
+    finally:
+        conn.close()
+
+    # 攔截 httpx 確認送往外部的 URL 與 Authorization Header
+    sent_calls: list[tuple[str, dict]] = []
+
+    class _FakeResp:
+        status_code = 200
+        text = "ok"
+
+        def json(self):
+            return {"choices": [{"message": {"content": "<p>Preset LLM Reconstructed OK</p>"}}]}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, json=None, headers=None):
+            sent_calls.append((url, headers or {}))
+            return _FakeResp()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    # 2. 已授權會員（alice_user）免填 Key 直接使用預設大模型成功
+    alice = TestClient(app)
+    assert alice.post("/api/auth/login", json={"username": "alice_user", "password": "AlicePass123"}).status_code == 200
+    a_info = alice.get("/api/info").json()
+    assert a_info["llm"]["server_configured"] is True
+    assert a_info["llm"]["model"] == "gpt-4.1-mini"
+    assert "sk-preset-secret-key-9527" not in str(a_info)
+
+    small_png = _image_bytes(_make_rich_image(200, 140), "PNG")
+    j_ok = _submit_and_wait(
+        alice,
+        "notes.png",
+        small_png,
+        {"action": "convert", "target_format": "docx", "pdf_mode": "llm"},
+    )
+    assert j_ok["status"] == "done", j_ok
+    assert sent_calls and sent_calls[-1][0].startswith("https://preset-llm.example.com/v1")
+    assert sent_calls[-1][1].get("Authorization") == "Bearer sk-preset-secret-key-9527"
+
+    # 3. 同日第 2 次呼叫預設大模型觸發會員每日次數上限（429）
+    r_over = alice.post(
+        "/api/jobs",
+        files={"file": ("notes2.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "docx", "pdf_mode": "llm"},
+    )
+    assert r_over.status_code == 429
+
+    # 4. 未開通預設大模型權限的會員（dave_vip）不可存取預設模型，且夾帶惡意 base_url 也無法外洩伺服器金鑰
+    dave = TestClient(app)
+    assert dave.post("/api/auth/login", json={"username": "dave_vip", "password": "DavePass123"}).status_code == 200
+    assert dave.get("/api/info").json()["limits"]["max_file_size_mb"] == 150  # 順便驗證個別單檔覆寫生效
+    r_denied = dave.post(
+        "/api/jobs",
+        files={"file": ("notes.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "docx", "pdf_mode": "llm", "llm_base_url": "https://evil.example.com/v1"},
+    )
+    assert r_denied.status_code == 403
+    assert all("evil.example.com" not in url for url, _ in sent_calls)
+
+    # 5. 管理端測試連線成功並清除測試金鑰
+    t_adm = client.post("/api/admin/llm/test", json={})
+    assert t_adm.status_code == 200 and t_adm.json()["ok"] is True
+    client.put("/api/admin/settings", json={"clear_llm_api_key": True})
+
+
+def test_owner_admin_security_password_invalidation_and_disable_switch(client: TestClient, monkeypatch):
+    """驗證只有管理員可開啟與編輯管理端、停權／改密立即踢出舊 Session，以及 ADMIN_ENABLED=false 時徹底回 404。"""
+    from dataclasses import replace
+    from app.auth import auth_manager
+
+    # 1. 一般會員存取管理端 API 一律 403，且無法以 admin_only 登入
+    bob = TestClient(app)
+    assert bob.post("/api/auth/login", json={"username": "bob_user", "password": "BobPass123"}).status_code == 200
+    assert bob.get("/api/admin/overview").status_code == 403
+    assert bob.put("/api/admin/settings", json={"guest_daily_jobs": 999}).status_code == 403
+    assert bob.get("/api/admin/users").status_code == 403
+    assert bob.post("/api/auth/login", json={"username": "bob_user", "password": "BobPass123", "admin_only": True}).status_code == 403
+    assert bob.get("/api/auth/status").json()["admin_panel_url"] is None
+
+    # 2. 管理員重設 Bob 密碼後，Bob 舊 Cookie 立即失效
+    users = client.get("/api/admin/users?search=bob_user").json()["users"]
+    bob_id = users[0]["id"]
+    assert client.post(f"/api/admin/users/{bob_id}/reset-password", json={"new_password": "NewBobPass456"}).status_code == 200
+    assert bob.get("/api/auth/status").json()["authenticated"] is False
+
+    # 用新密碼重新登入後，管理員將 Bob 停用 -> 立即失效且無法再登入
+    assert bob.post("/api/auth/login", json={"username": "bob_user", "password": "NewBobPass456"}).status_code == 200
+    assert client.patch(f"/api/admin/users/{bob_id}", json={"is_active": False}).status_code == 200
+    assert bob.get("/api/auth/status").json()["authenticated"] is False
+    assert bob.post("/api/auth/login", json={"username": "bob_user", "password": "NewBobPass456"}).status_code == 403
+
+    # 3. 管理端關閉訪客模式後，未登入訪客存取 /api/info 立即回 401
+    client.put("/api/admin/settings", json={"guest_enabled": False})
+    guest = TestClient(app)
+    assert guest.get("/api/info").status_code == 401
+    client.put("/api/admin/settings", json={"guest_enabled": True})
+    assert guest.get("/api/info").status_code == 200
+
+    # 4. 伺服器端 ADMIN_ENABLED=false 時，即使擁有者已登入管理員，/admin 與 /api/admin/* 皆回 404
+    disabled_cfg = replace(auth_manager.cfg, admin_enabled=False)
+    monkeypatch.setattr(auth_manager, "cfg", disabled_cfg)
+    assert client.get("/admin").status_code == 404
+    assert client.get("/api/admin/overview").status_code == 404
+
+
+def test_shared_queue_mode_priority_fifo_caps_privacy_and_cancel_refund(client: TestClient, monkeypatch):
+    """驗證全站共用排隊進程：會員優先插隊、即時切換 FIFO、單人同時排隊上限、匿名隱私保護與取消排隊退還配額。"""
+    import threading
+    from app.queue_manager import job_queue
+
+    # 確保管理端排隊設定為會員優先、訪客同時限 1 筆、會員同時限 4 筆
+    upd = client.put(
+        "/api/admin/settings",
+        json={
+            "queue_mode": "priority",
+            "queue_public_status": True,
+            "guest_enabled": True,
+            "guest_daily_jobs": 5,
+            "guest_max_pending_jobs": 1,
+            "user_max_pending_jobs": 4,
+            "max_queue_size": 12,
+        },
+    )
+    assert upd.status_code == 200
+
+    # 用門檻事件暫時卡住第一筆正在執行的任務，精準驗證多人共用排隊狀態
+    started_blocker = threading.Event()
+    release_blocker = threading.Event()
+    completion_order: list[str] = []
+    orig_exec = job_queue._executor_fn
+    assert orig_exec is not None
+
+    def _gated_exec(job):
+        if job.original_filename == "blocker.png":
+            started_blocker.set()
+            release_blocker.wait(timeout=8.0)
+        res = orig_exec(job)
+        completion_order.append(job.original_filename)
+        return res
+
+    monkeypatch.setattr(job_queue, "_executor_fn", _gated_exec)
+
+    small_png = _image_bytes(_make_rich_image(120, 90), "PNG")
+    guest = TestClient(app)
+    guest_headers = {"x-forwarded-for": "198.51.100.88"}
+    alice = TestClient(app)
+    assert alice.post("/api/auth/login", json={"username": "alice_user", "password": "AlicePass123"}).status_code == 200
+
+    try:
+        # 1. 提交阻擋任務進入「執行中」
+        r_blk = client.post(
+            "/api/jobs",
+            files={"file": ("blocker.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "jpg"},
+        )
+        assert r_blk.status_code == 202
+        assert started_blocker.wait(timeout=5.0), "共用排隊進程未啟動第一筆任務"
+
+        # 2. 依序提交：訪客 G1 -> 會員 M1 -> 管理員 A1
+        r_g1 = guest.post(
+            "/api/jobs",
+            headers=guest_headers,
+            files={"file": ("guest_first.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "jpg"},
+        )
+        assert r_g1.status_code == 202, r_g1.text
+        g1_id = r_g1.json()["job"]["id"]
+        g_usage_before_cancel = r_g1.json()["usage"]["server_jobs"]
+
+        # 驗證單一訪客同時排隊上限（guest_max_pending_jobs = 1）-> 第 2 筆同時提交被 429 攔截
+        r_g2 = guest.post(
+            "/api/jobs",
+            headers=guest_headers,
+            files={"file": ("guest_hog.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "jpg"},
+        )
+        assert r_g2.status_code == 429
+
+        r_m1 = alice.post(
+            "/api/jobs",
+            files={"file": ("member_second.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "jpg"},
+        )
+        assert r_m1.status_code == 202
+        m1_id = r_m1.json()["job"]["id"]
+
+        r_a1 = client.post(
+            "/api/jobs",
+            files={"file": ("admin_third.png", small_png, "application/octet-stream")},
+            data={"action": "convert", "target_format": "jpg"},
+        )
+        assert r_a1.status_code == 202
+        a1_id = r_a1.json()["job"]["id"]
+
+        # 3. 驗證 priority 模式下排序為：管理員 A1 (#1) > 會員 M1 (#2) > 訪客 G1 (#3)
+        adm_q = client.get("/api/admin/queue").json()["shared_queue"]
+        assert adm_q["mode"] == "priority"
+        assert [w["job_id"] for w in adm_q["waiting"]] == [a1_id, m1_id, g1_id]
+        assert adm_q["waiting"][1]["owner_label"] == "@alice_user"
+
+        # 4. 驗證一般會員透過 /api/queue 看見共用進度，但絕對看不到其他人的檔名、job_id 或帳號
+        alice_q = alice.get("/api/queue").json()["shared_queue"]
+        assert alice_q["processing"] is True
+        assert alice_q["queued_count"] == 3
+        assert alice_q["my_first_position"] == 2
+        for slot in alice_q["waiting"]:
+            if slot["is_mine"]:
+                assert slot["original_filename"] == "member_second.png"
+                assert slot["job_id"] == m1_id
+            else:
+                assert "original_filename" not in slot
+                assert "job_id" not in slot
+                assert "owner_label" not in slot
+        assert "blocker.png" not in str(alice_q)
+        assert "guest_first.png" not in str(alice_q)
+        assert "admin_third.png" not in str(alice_q)
+
+        # 5. 管理端即時熱切換為 FIFO 模式 -> 排隊順序立即依提交時間變為 [G1, M1, A1]
+        assert client.put("/api/admin/settings", json={"queue_mode": "fifo"}).status_code == 200
+        adm_q_fifo = client.get("/api/admin/queue").json()["shared_queue"]
+        assert adm_q_fifo["mode"] == "fifo"
+        assert [w["job_id"] for w in adm_q_fifo["waiting"]] == [g1_id, m1_id, a1_id]
+
+        # 切回 priority 模式 -> 立即恢復 [A1, M1, G1]
+        assert client.put("/api/admin/settings", json={"queue_mode": "priority"}).status_code == 200
+        adm_q_prio = client.get("/api/admin/queue").json()["shared_queue"]
+        assert [w["job_id"] for w in adm_q_prio["waiting"]] == [a1_id, m1_id, g1_id]
+
+        # 6. 管理端取消排隊中的訪客任務 G1 -> 從佇列移除且自動退還訪客當日已扣次數
+        r_cancel = client.post(f"/api/admin/queue/{g1_id}/cancel")
+        assert r_cancel.status_code == 200
+        assert [w["job_id"] for w in r_cancel.json()["shared_queue"]["waiting"]] == [a1_id, m1_id]
+        g_usage_after_cancel = guest.get("/api/info", headers=guest_headers).json()["usage"]["server_jobs"]
+        assert g_usage_after_cancel == max(0, g_usage_before_cancel - 1)
+    finally:
+        release_blocker.set()
+
+    # 7. 等待剩餘任務完成，驗證實際執行順序為 priority：管理員 A1 先於會員 M1 完成
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        if "member_second.png" in completion_order and "admin_third.png" in completion_order:
+            break
+        time.sleep(0.05)
+    assert "admin_third.png" in completion_order and "member_second.png" in completion_order
+    assert completion_order.index("admin_third.png") < completion_order.index("member_second.png")
+
+
+def test_same_ip_guest_undownloaded_privacy_and_audio_timeout_tuning(client: TestClient, tmp_path: Path):
+    """驗證同 IP 不同訪客對未下載檔案的嚴格隱私隔離、隱藏 current_job_id、以及 1C1G 動態語音逾時與加速參數。"""
+    from app.converters.audio_conv import _build_ffmpeg_args, _effective_audio_timeout
+    from app.converters.doc_conv import _effective_doc_timeout
+
+    # 1. 驗證動態逾時連動（最高可設至 1800 秒，不再被舊版 100s/95s 寫死上限卡死）
+    assert client.put("/api/admin/settings", json={"job_timeout_seconds": 1200}).status_code == 200
+    assert _effective_audio_timeout() == 1190
+    assert _effective_doc_timeout() == 1190
+    assert client.put("/api/admin/settings", json={"job_timeout_seconds": 600}).status_code == 200
+
+    # 2. 驗證低配 CPU 的 MP3 / Opus / FLAC 加速參數
+    cmd_mp3_voice, _ = _build_ffmpeg_args("ffmpeg", Path("in.m4a"), Path("out.mp3"), "mp3", "64k", 24000, True, preset_key="voice")
+    assert "-compression_level" in cmd_mp3_voice and cmd_mp3_voice[cmd_mp3_voice.index("-compression_level") + 1] == "7"
+    cmd_mp3_bal, _ = _build_ffmpeg_args("ffmpeg", Path("in.m4a"), Path("out.mp3"), "mp3", "128k", 44100, False, preset_key="balanced")
+    assert "-compression_level" in cmd_mp3_bal and cmd_mp3_bal[cmd_mp3_bal.index("-compression_level") + 1] == "5"
+
+    # 3. 實測 M4A -> MP3 轉檔成功並回傳完成進度 100%
+    wav_bytes = _make_test_wav(tmp_path).read_bytes()
+    j_m4a = _submit_and_wait(client, "long_memo.wav", wav_bytes, {"action": "convert", "target_format": "m4a", "preset": "voice"})
+    assert j_m4a["status"] == "done" and j_m4a["progress_pct"] == 100
+    m4a_bytes = client.get(f"{j_m4a['download_url']}?delete_after=true").content
+
+    j_mp3 = _submit_and_wait(client, "long_memo.m4a", m4a_bytes, {"action": "convert", "target_format": "mp3", "preset": "voice"})
+    assert j_mp3["status"] == "done" and j_mp3["progress_pct"] == 100
+    client.get(f"{j_mp3['download_url']}?delete_after=true")
+
+    # 4. 驗證「轉換後未下載」在同 IP 不同訪客之間的嚴格隱私隔離（其他人完全看不到也載不到）
+    same_ip = {"x-forwarded-for": "198.51.100.77"}
+    guest_a = TestClient(app)
+    guest_b = TestClient(app)
+
+    small_png = _image_bytes(_make_rich_image(120, 90), "PNG")
+    r_a = guest_a.post(
+        "/api/jobs",
+        headers=same_ip,
+        files={"file": ("private_id_card.png", small_png, "application/octet-stream")},
+        data={"action": "convert", "target_format": "jpg"},
+    )
+    assert r_a.status_code == 202, r_a.text
+    a_id = r_a.json()["job"]["id"]
+
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        st = guest_a.get(f"/api/jobs/{a_id}", headers=same_ip).json()["job"]["status"]
+        if st == "done":
+            break
+        time.sleep(0.05)
+
+    # Guest A 刻意不下載檔案，Guest B（同 IP 但獨立簽章 Cookie）完全看不到也無法下載或清除
+    b_info = guest_b.get("/api/info", headers=same_ip).json()
+    assert "current_job_id" not in b_info["queue"]
+    b_jobs = guest_b.get("/api/jobs", headers=same_ip).json()
+    assert b_jobs["jobs"] == []
+    assert "current_job_id" not in b_jobs["queue"]
+    assert guest_b.get(f"/api/jobs/{a_id}", headers=same_ip).status_code == 404
+    assert guest_b.get(f"/api/jobs/{a_id}/download", headers=same_ip).status_code == 404
+    assert guest_b.post("/api/storage/purge", headers=same_ip).json()["purged_count"] == 0
+
+    # Guest A 自己仍可正常下載
+    assert guest_a.get(f"/api/jobs/{a_id}/download?delete_after=true", headers=same_ip).status_code == 200
+
+
+
 
 
 

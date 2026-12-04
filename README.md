@@ -15,7 +15,10 @@ Convert and compress **Documents** (`PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`), **Phot
 ```bash
 docker run -d --name litebox --restart unless-stopped \
   -p 8000:8000 \
-  -e APP_PASSWORD="change-your-password" \
+  -v litebox_db:/app/data/db \
+  -e ADMIN_ENABLED=true \
+  -e ADMIN_USERNAME="admin" \
+  -e ADMIN_PASSWORD="change-your-password" \
   --memory=850m --memory-swap=1700m --cpus=0.9 \
   --log-opt max-size=5m --log-opt max-file=2 \
   ghcr.io/gan12138/litebox:latest
@@ -72,6 +75,16 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 ---
 
+## Accounts, Tiered Quotas & Owner-Only Admin Console
+
+* **3-Tier Role System (SQLite WAL, ~2 MB cache, zero extra containers):**
+  * **Guest (unauthenticated):** Configurable low file size cap (default `10 MB`), daily server job quota (default `3/day`), selectable allowed categories (default Photos + Documents), and OCR/LLM disabled by default; browser-local photo conversions remain zero-load.
+  * **Registered Member:** Higher file size cap (default `100 MB`), higher daily quota, full categories + offline OCR, and access to the server's **preset Vision LLM** (with per-user & global daily page caps) without exposing the API key. Supports open, invite-code, or closed registration (with optional Email field ready for future verification).
+  * **Owner Admin Console (`/admin` or custom `ADMIN_PATH`):** Strictly controlled by server-side `ADMIN_ENABLED=true` + `ADMIN_USERNAME`/`ADMIN_PASSWORD` in `.env` (returns `404` when disabled; `403` for non-admins). Live-edit all guest/member limits, preset LLM credentials (encrypted at rest in SQLite), per-user overrides/toggles, invite codes, and 1C1G storage protection without restarting Docker.
+* **Strict Multi-User Isolation & Shared Queue Mode:** Every job is bound to `owner_id` (logged-in user or signed guest cookie); users can only view, download, or delete their own files. All visitors share a single 1C1G worker queue with live-switchable **Priority** (`Admin > Member > Guest`) or **FIFO** scheduling, per-user concurrent pending caps, anonymous live wait-time display, and automatic quota refund when cancelling queued jobs.
+
+---
+
 ## Optional External Vision LLM Mode (Zero VPS Compute)
 
 For complex bordered forms, nested grids (e.g. character boxes), shaded tables, math formulas (converted to real editable Microsoft Word `<m:oMath>` equations), or difficult scans:
@@ -98,19 +111,23 @@ convert.yourdomain.com {
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `APP_PASSWORD` | *(empty)* | Set a PIN/password for public VPS deployments (30-day HttpOnly cookie + rate limit) |
-| `APP_SECRET_KEY` | *(random)* | Fixed random string to keep logins valid across restarts |
+| `ADMIN_ENABLED` | `false` *(auto `true` if `ADMIN_PASSWORD` set)* | Master switch for the owner-only Admin Console (`false` returns `404`) |
+| `ADMIN_USERNAME` | `admin` | Owner admin username |
+| `ADMIN_PASSWORD` | *(empty)* | Initial owner admin password (min 6 chars) |
+| `ADMIN_PATH` | `/admin` | Optional custom path for the Admin Console (e.g. `/console-9527`) |
+| `APP_SECRET_KEY` | *(auto-persisted)* | Fixed secret for signing cookies & encrypting stored LLM API keys |
+| `DB_PATH` | `./data/db/litebox.db` | SQLite database path (mount `litebox_db:/app/data/db` in Docker) |
 | `PORT` | `8000` | Listen port |
-| `MAX_FILE_SIZE_MB` | `100` | Max single upload size (MB) |
-| `MAX_TEMP_DIR_MB` | `512` | Max total temp folder size (MB) |
-| `MIN_FREE_DISK_MB` | `500` | Minimum free disk safety floor (MB) |
-| `FILE_TTL_MINUTES` | `20` | Auto-delete timeout for un-downloaded files (minutes) |
+| `MAX_FILE_SIZE_MB` | `100` | Default member max single upload size (MB, live-editable in Admin) |
+| `MAX_TEMP_DIR_MB` | `512` | Max total temp folder size (MB, live-editable in Admin) |
+| `MIN_FREE_DISK_MB` | `500` | Minimum free disk safety floor (MB, live-editable in Admin) |
+| `FILE_TTL_MINUTES` | `20` | Auto-delete timeout for un-downloaded files (minutes, live-editable in Admin) |
 | `CLEANUP_INTERVAL_SECONDS` | `60` | Background sweeper interval (seconds) |
-| `JOB_TIMEOUT_SECONDS` | `180` | Max seconds per job before aborting |
-| `MAX_QUEUE_SIZE` | `12` | Max queued tasks |
+| `JOB_TIMEOUT_SECONDS` | `600` | Max seconds per job before aborting (live-editable up to 1800s in Admin) |
+| `MAX_QUEUE_SIZE` | `12` | Max queued tasks (live-editable in Admin) |
 | `LLM_PROVIDER` | `openai` | Optional default LLM protocol: `openai`, `gemini`, or `anthropic` |
 | `LLM_BASE_URL` | *(official)* | Optional custom relay / Ollama endpoint |
-| `LLM_API_KEY` | *(empty)* | Optional server-side API key (never exposed to browser) |
+| `LLM_API_KEY` | *(empty)* | Optional server-side API key (also configurable & encrypted in Admin) |
 | `LLM_MODEL` | *(empty)* | Optional Vision model ID (e.g. `gpt-4.1-mini`, `gemini-2.5-flash`, `claude-opus-4-8`) |
 | `LLM_MAX_PAGES` | `15` | Max PDF pages per Vision LLM job (protects token spend) |
 | `LITEBOX_IMAGE` | — | Image URI for `docker-compose.ghcr.yml` (`ghcr.io/gan12138/litebox:latest`) |

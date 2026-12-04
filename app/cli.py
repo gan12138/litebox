@@ -9,7 +9,7 @@ import time
 import urllib.request
 import webbrowser
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 
 def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:
@@ -28,7 +28,9 @@ def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:
 def _cmd_check() -> int:
     from app.config import settings
     from app.converters import detect_capabilities
+    from app.runtime_config import runtime_config
 
+    rt = runtime_config.get()
     caps = detect_capabilities()
     eng = caps["engines"]
     print(f"輕匣 LiteBox v{__version__} — 系統環境自檢")
@@ -46,10 +48,12 @@ def _cmd_check() -> int:
         status = "就緒" if ok else "未安裝（啟用輕量備援）"
         print(f"  [{'OK' if ok else '--'}] {name:<36} {status}")
     print("-" * 46)
-    print(f"  單檔上限：{settings.max_file_size_mb} MB | 暫存上限：{settings.max_temp_dir_mb} MB | TTL：{settings.file_ttl_minutes} 分鐘")
-    print(f"  存取密碼鎖：{'已啟用' if settings.auth_enabled else '未設定（本機免登入）'}")
-    llm_info = f"{settings.llm_provider} / {settings.llm_model}" if settings.server_llm_configured else "未預設（可於網頁按需填入）"
-    print(f"  外部 Vision LLM：{llm_info}")
+    print(f"  訪客上限：{rt.guest_max_file_size_mb} MB（{rt.guest_daily_jobs} 次/日）| 會員上限：{rt.user_max_file_size_mb} MB（{rt.user_daily_jobs or '不限'} 次/日）")
+    print(f"  暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘 | 資料庫：{settings.db_path}")
+    admin_info = f"已啟用（路徑：{settings.admin_path}）" if settings.admin_enabled else "已關閉（設 ADMIN_ENABLED=true 與 ADMIN_PASSWORD 開啟）"
+    print(f"  專屬管理後台：{admin_info}")
+    llm_info = f"{rt.llm_provider} / {rt.llm_model}" if rt.preset_llm_ready else "未預設（可於管理後台設定）"
+    print(f"  預設 Vision LLM：{llm_info}")
     return 0
 
 

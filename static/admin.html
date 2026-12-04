@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1D4ED8" />
+  <title>管理控制台 — 輕匣 LiteBox</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
+</head>
+<body>
+  <!-- 管理員專屬登入閘道 -->
+  <div id="admin-login-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
+    <form id="admin-login-form" class="auth-card">
+      <div class="auth-head">
+        <img src="/icon.svg" alt="" class="auth-logo" width="40" height="40" />
+        <div>
+          <h1 id="admin-login-title">輕匣管理控制台</h1>
+          <p id="admin-login-sub" class="auth-sub">僅限網站擁有者（管理員）帳號登入與編輯設定</p>
+        </div>
+      </div>
+      <div class="form-field">
+        <label class="field-label" for="admin-login-user">管理員帳號</label>
+        <input id="admin-login-user" type="text" class="text-input" placeholder="admin" autocomplete="username" required />
+      </div>
+      <div class="form-field">
+        <label class="field-label" for="admin-login-pass">管理員密碼</label>
+        <input id="admin-login-pass" type="password" class="text-input" placeholder="輸入管理員密碼" autocomplete="current-password" required />
+      </div>
+      <p id="admin-login-error" class="form-error hidden" role="alert"></p>
+      <button type="submit" id="admin-login-submit" class="btn btn-primary btn-full">驗證進入管理端</button>
+      <a href="/" class="btn btn-ghost btn-full" style="text-decoration:none;">返回主工作台</a>
+    </form>
+  </div>
+
+  <!-- 編輯單一會員個別覆寫限額彈窗 -->
+  <div id="edit-user-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="edit-user-title">
+    <form id="edit-user-form" class="auth-card llm-card">
+      <div class="llm-head">
+        <div>
+          <h2 id="edit-user-title">編輯會員設定與個別限額</h2>
+          <p id="edit-user-sub" class="auth-sub"></p>
+        </div>
+        <button type="button" id="edit-user-close" class="btn btn-ghost btn-icon" title="關閉">✕</button>
+      </div>
+      <input type="hidden" id="eu-id" />
+      <div class="form-grid">
+        <div class="form-field full">
+          <label class="field-label" for="eu-email">電子郵件（選填，留空清除）</label>
+          <input id="eu-email" type="email" class="text-input" placeholder="user@example.com" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="eu-max-mb">個別單檔上限 MB（留空用預設）</label>
+          <input id="eu-max-mb" type="number" min="1" max="500" class="text-input mono" placeholder="跟隨全站會員預設" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="eu-daily-jobs">個別每日次數（0=不限，留空預設）</label>
+          <input id="eu-daily-jobs" type="number" min="0" max="10000" class="text-input mono" placeholder="跟隨全站會員預設" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="eu-llm-jobs">個別每日預設 AI 次數（留空預設）</label>
+          <input id="eu-llm-jobs" type="number" min="0" max="1000" class="text-input mono" placeholder="跟隨全站會員預設" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="eu-llm-pages">個別每日預設 AI 頁數（留空預設）</label>
+          <input id="eu-llm-pages" type="number" min="0" max="5000" class="text-input mono" placeholder="跟隨全站會員預設" />
+        </div>
+        <div class="form-field full">
+          <label class="field-label" for="eu-note">管理員備註</label>
+          <input id="eu-note" type="text" class="text-input" maxlength="200" placeholder="例如：親友帳號 / 團隊成員" />
+        </div>
+      </div>
+      <div class="check-row">
+        <label class="toggle-item">
+          <input type="checkbox" id="eu-active" />
+          <span>帳號啟用中</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="eu-preset-llm" />
+          <span>允許使用伺服器預設大模型</span>
+        </label>
+      </div>
+      <div class="llm-actions">
+        <span></span>
+        <div class="llm-actions-right">
+          <button type="button" id="eu-cancel" class="btn btn-ghost btn-sm">取消</button>
+          <button type="submit" id="eu-save" class="btn btn-primary">儲存會員設定</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- 重設會員密碼彈窗 -->
+  <div id="reset-pw-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rpw-title">
+    <form id="reset-pw-form" class="auth-card">
+      <div class="llm-head">
+        <div>
+          <h2 id="rpw-title">重設會員密碼</h2>
+          <p id="rpw-sub" class="auth-sub"></p>
+        </div>
+        <button type="button" id="rpw-close" class="btn btn-ghost btn-icon" title="關閉">✕</button>
+      </div>
+      <input type="hidden" id="rpw-id" />
+      <div class="form-field">
+        <label class="field-label" for="rpw-pass">新密碼（至少 6 個字元，重設後該帳號舊登入會立刻失效）</label>
+        <input id="rpw-pass" type="password" class="text-input" minlength="6" required />
+      </div>
+      <div class="llm-actions">
+        <span></span>
+        <div class="llm-actions-right">
+          <button type="button" id="rpw-cancel" class="btn btn-ghost btn-sm">取消</button>
+          <button type="submit" class="btn btn-primary">確認重設</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- 頂部導覽列 -->
+  <header class="topbar">
+    <div class="topbar-inner" style="max-width:1080px;">
+      <div class="brand-group">
+        <img src="/icon.svg" alt="LiteBox" class="brand-icon" width="32" height="32" />
+        <div class="brand-text">
+          <span class="brand-name">輕匣管理控制台</span>
+          <span class="brand-code">ADMIN</span>
+        </div>
+        <span id="admin-who-badge" class="badge badge-admin hidden">@admin</span>
+      </div>
+      <div class="storage-group">
+        <a href="/" class="btn btn-ghost btn-sm" style="text-decoration:none;">返回工作台</a>
+        <button type="button" id="admin-refresh-btn" class="btn btn-subtle btn-sm">重新整理</button>
+        <button type="button" id="admin-logout-btn" class="btn btn-ghost btn-sm">登出</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 管理端主體 -->
+  <main id="admin-main" class="admin-shell hidden">
+    <!-- 分頁導覽 -->
+    <nav class="admin-nav" role="tablist" aria-label="管理端功能分頁">
+      <button type="button" class="admin-nav-btn active" data-tab="overview">總覽與系統設定</button>
+      <button type="button" class="admin-nav-btn" data-tab="tiers">訪客與會員限額</button>
+      <button type="button" class="admin-nav-btn" data-tab="llm">預設大模型服務</button>
+      <button type="button" class="admin-nav-btn" data-tab="users">使用者管理</button>
+      <button type="button" class="admin-nav-btn" data-tab="invites">邀請碼管理</button>
+    </nav>
+
+    <!-- 1. 總覽與系統設定 -->
+    <section id="tab-overview" class="file-list">
+      <div id="kpi-grid" class="kpi-grid"></div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>即時共用排隊進程監控（全站單一共享進程）</h3>
+            <span id="ov-queue-pill" class="count-pill mono">佇列閒置</span>
+          </div>
+          <div class="panel-actions">
+            <button type="button" id="ov-queue-refresh-btn" class="btn btn-ghost btn-sm">刷新佇列</button>
+            <button type="button" id="ov-purge-btn" class="btn btn-danger-ghost btn-sm">一鍵清空全站閒置暫存</button>
+          </div>
+        </div>
+        <div id="ov-queue-live" class="admin-queue-list"></div>
+        <div class="divider-line" style="margin:14px 0 12px;"></div>
+        <div id="ov-engines" class="engine-grid"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>共用排隊模式、站內公告與 1C1G 保護參數（修改立即生效）</h3>
+          </div>
+        </div>
+        <form id="system-settings-form" class="form-grid">
+          <div class="form-field full">
+            <label class="field-label" for="cfg-announcement">首頁頂部公告橫幅（留空則隱藏）</label>
+            <input id="cfg-announcement" type="text" class="text-input" maxlength="300" placeholder="例如：本服務架設於 1C1G 個人伺服器，歡迎註冊帳號享受更高檔案上限。" />
+          </div>
+          <div class="form-field full">
+            <label class="field-label" for="cfg-queue-mode">共用排隊排程模式</label>
+            <select id="cfg-queue-mode" class="select-input">
+              <option value="priority">會員優先排隊（管理員 &gt; 註冊會員 &gt; 訪客，同級先到先處理）</option>
+              <option value="fifo">公平排隊 FIFO（所有身分一律依提交先後順序排隊）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-queue-max">全站共用佇列最大等待筆數</label>
+            <input id="cfg-queue-max" type="number" min="1" max="50" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-guest-pending">單一訪客同時最多排隊筆數</label>
+            <input id="cfg-guest-pending" type="number" min="1" max="10" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-user-pending">單一會員同時最多排隊筆數（0 = 不限）</label>
+            <input id="cfg-user-pending" type="number" min="0" max="20" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-ttl">暫存自動清除時限 TTL（分鐘）</label>
+            <input id="cfg-ttl" type="number" min="1" max="1440" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-max-temp">暫存資料夾上限（MB）</label>
+            <input id="cfg-max-temp" type="number" min="64" max="4096" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-min-disk">硬碟最低安全保留空間（MB）</label>
+            <input id="cfg-min-disk" type="number" min="100" max="10240" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-timeout">單筆任務逾時秒數（30–1800，預設 600 秒）</label>
+            <input id="cfg-timeout" type="number" min="30" max="1800" class="text-input mono" required />
+          </div>
+          <div class="form-field full">
+            <label class="toggle-item">
+              <input type="checkbox" id="cfg-queue-public" />
+              <span>於主工作台向所有使用者顯示匿名共用排隊進度與預估等待時間（不洩漏他人檔名與帳號）</span>
+            </label>
+          </div>
+          <div class="form-field full" style="align-items:flex-end;">
+            <button type="submit" class="btn btn-primary">儲存排隊與系統設定</button>
+          </div>
+        </form>
+      </section>
+    </section>
+
+    <!-- 2. 訪客與會員限額 -->
+    <section id="tab-tiers" class="hidden">
+      <form id="tiers-form" class="file-list">
+        <div class="admin-grid-2">
+          <!-- 訪客卡片 -->
+          <section class="panel file-list">
+            <div class="panel-head" style="margin-bottom:4px;">
+              <div class="panel-title-wrap">
+                <h3>未登入訪客（Guest）限制</h3>
+                <span class="badge badge-guest">低限額試用</span>
+              </div>
+            </div>
+            <label class="toggle-item">
+              <input type="checkbox" id="cfg-guest-enabled" />
+              <span><strong>允許未登入訪客使用工作台</strong>（關閉後需先登入才能進入）</span>
+            </label>
+            <div class="form-grid">
+              <div class="form-field">
+                <label class="field-label" for="cfg-guest-mb">訪客單檔大小上限（MB）</label>
+                <input id="cfg-guest-mb" type="number" min="1" max="200" class="text-input mono" required />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="cfg-guest-jobs">每日後端處理次數（0 = 不限）</label>
+                <input id="cfg-guest-jobs" type="number" min="0" max="1000" class="text-input mono" required />
+              </div>
+            </div>
+            <div class="form-field">
+              <span class="field-label">訪客開放的處理分類</span>
+              <div class="check-row">
+                <label class="toggle-item"><input type="checkbox" name="guest_cat" value="image" /><span>照片轉換壓縮</span></label>
+                <label class="toggle-item"><input type="checkbox" name="guest_cat" value="document" /><span>文件互轉壓縮</span></label>
+                <label class="toggle-item"><input type="checkbox" name="guest_cat" value="audio" /><span>語音轉換壓縮</span></label>
+              </div>
+            </div>
+            <div class="check-row">
+              <label class="toggle-item">
+                <input type="checkbox" id="cfg-guest-ocr" />
+                <span>允許訪客使用離線 OCR（耗 CPU/RAM）</span>
+              </label>
+              <label class="toggle-item">
+                <input type="checkbox" id="cfg-guest-byok" />
+                <span>允許訪客自填個人外部 AI Key</span>
+              </label>
+            </div>
+            <p class="field-hint">註：訪客絕無法使用伺服器預設大模型，且常見 JPG/PNG/WebP 瀏覽器本地轉換不佔用 VPS 算力。</p>
+          </section>
+
+          <!-- 註冊會員卡片 -->
+          <section class="panel file-list">
+            <div class="panel-head" style="margin-bottom:4px;">
+              <div class="panel-title-wrap">
+                <h3>註冊會員（User）權限與註冊策略</h3>
+                <span class="badge badge-member">高限額 + AI</span>
+              </div>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="cfg-reg-mode">新帳號註冊方式</label>
+              <select id="cfg-reg-mode" class="select-input">
+                <option value="open">開放自由註冊（任何人皆可註冊）</option>
+                <option value="invite">邀請碼註冊制（推薦：防陌生人刷爆 AI 額度）</option>
+                <option value="closed">暫停公開註冊（僅限你在後台手動開號）</option>
+              </select>
+            </div>
+            <label class="toggle-item">
+              <input type="checkbox" id="cfg-req-email" />
+              <span>註冊時要求填寫 Email（目前僅收錄存檔，預留未來接入郵件驗證）</span>
+            </label>
+            <div class="form-grid">
+              <div class="form-field">
+                <label class="field-label" for="cfg-user-mb">會員單檔大小上限（MB）</label>
+                <input id="cfg-user-mb" type="number" min="1" max="500" class="text-input mono" required />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="cfg-user-jobs">會員每日後端次數（0 = 不限）</label>
+                <input id="cfg-user-jobs" type="number" min="0" max="10000" class="text-input mono" required />
+              </div>
+            </div>
+            <div class="form-field">
+              <span class="field-label">會員開放的處理分類</span>
+              <div class="check-row">
+                <label class="toggle-item"><input type="checkbox" name="user_cat" value="document" /><span>文件</span></label>
+                <label class="toggle-item"><input type="checkbox" name="user_cat" value="image" /><span>照片</span></label>
+                <label class="toggle-item"><input type="checkbox" name="user_cat" value="audio" /><span>語音</span></label>
+              </div>
+            </div>
+            <div class="check-row">
+              <label class="toggle-item">
+                <input type="checkbox" id="cfg-user-ocr" />
+                <span>允許離線 OCR</span>
+              </label>
+              <label class="toggle-item">
+                <input type="checkbox" id="cfg-user-byok" />
+                <span>允許自填個人 AI Key</span>
+              </label>
+              <label class="toggle-item">
+                <input type="checkbox" id="cfg-user-default-llm" />
+                <span><strong>新註冊會員預設開通「預設大模型服務」</strong></span>
+              </label>
+            </div>
+          </section>
+        </div>
+
+        <div class="panel" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <span style="font-size:12.5px; color:var(--ink-secondary);">儲存後立即套用至所有訪客與註冊會員，無須重啟伺服器。</span>
+          <button type="submit" class="btn btn-primary">儲存訪客與會員規則</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 3. 預設大模型服務 -->
+    <section id="tab-llm" class="hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>伺服器預設 Vision LLM 服務（僅供已授權的註冊會員使用）</h3>
+            <span id="adm-llm-ready-badge" class="badge badge-warn">未設定</span>
+          </div>
+        </div>
+        <form id="admin-llm-form" class="form-grid">
+          <div class="form-field full">
+            <label class="toggle-item">
+              <input type="checkbox" id="cfg-llm-enabled" />
+              <span><strong>啟用伺服器預設大模型服務</strong>（關閉後所有一般會員僅能改用本地引擎或自填個人 Key）</span>
+            </label>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-provider">API 協議類型</label>
+            <select id="cfg-llm-provider" class="select-input">
+              <option value="openai">OpenAI 相容（OpenAI / OpenRouter / Qwen / NewAPI / Ollama）</option>
+              <option value="gemini">Google Gemini 原生 API</option>
+              <option value="anthropic">Anthropic Claude 原生 API</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-url">API Base URL（留空使用官方預設位址）</label>
+            <input id="cfg-llm-url" type="url" class="text-input mono" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div class="form-field full">
+            <label class="field-label" for="cfg-llm-model">支援視覺（Vision）的模型名稱</label>
+            <input id="cfg-llm-model" type="text" class="text-input mono" placeholder="例如：gpt-4.1-mini、gemini-2.5-flash、qwen-vl-max" />
+            <div id="adm-llm-chips" class="quick-chips"></div>
+          </div>
+          <div class="form-field full">
+            <label class="field-label" for="cfg-llm-key">伺服器 API Key（以對稱加密存入 SQLite，絕不明文回傳前端）</label>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <input id="cfg-llm-key" type="password" class="text-input mono" style="flex:1; min-width:220px;" placeholder="輸入新金鑰以覆寫；留空則保持目前加密金鑰不變" autocomplete="off" />
+              <button type="button" id="adm-llm-clear-key" class="btn btn-danger-ghost btn-sm">清除已存金鑰</button>
+            </div>
+            <p id="adm-llm-key-status" class="field-hint" style="margin-top:4px;"></p>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-max-pages">單檔最大處理頁數</label>
+            <input id="cfg-llm-max-pages" type="number" min="1" max="100" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-timeout">單頁呼叫逾時秒數</label>
+            <input id="cfg-llm-timeout" type="number" min="15" max="300" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-user-jobs">單一會員每日預設 AI 次數（0 = 不限）</label>
+            <input id="cfg-llm-user-jobs" type="number" min="0" max="1000" class="text-input mono" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-llm-user-pages">單一會員每日預設 AI 頁數（0 = 不限）</label>
+            <input id="cfg-llm-user-pages" type="number" min="0" max="5000" class="text-input mono" required />
+          </div>
+          <div class="form-field full">
+            <label class="field-label" for="cfg-llm-global-pages">全站每日預設 AI 總頁數熔斷上限（0 = 不限，強烈建議設定以防帳單超支）</label>
+            <input id="cfg-llm-global-pages" type="number" min="0" max="20000" class="text-input mono" required />
+          </div>
+          <div class="form-field full">
+            <div id="adm-llm-test-res" class="llm-test-result hidden" role="status"></div>
+          </div>
+          <div class="form-field full">
+            <div class="llm-actions" style="border-top:none; padding-top:0; margin-top:0;">
+              <button type="button" id="adm-llm-test-btn" class="btn btn-subtle">測試連線（驗證目前或已存設定）</button>
+              <button type="submit" class="btn btn-primary">儲存預設大模型設定</button>
+            </div>
+          </div>
+        </form>
+      </section>
+    </section>
+
+    <!-- 4. 使用者管理 -->
+    <section id="tab-users" class="hidden">
+      <section class="panel">
+        <div class="search-toolbar">
+          <div style="display:flex; gap:8px; flex:1; flex-wrap:wrap;">
+            <input id="user-search-input" type="search" class="text-input search-input" placeholder="搜尋帳號、Email 或備註…" />
+            <button type="button" id="user-search-btn" class="btn btn-ghost btn-sm">搜尋</button>
+          </div>
+          <button type="button" id="toggle-add-user-btn" class="btn btn-primary btn-sm">＋ 手動建立帳號</button>
+        </div>
+
+        <!-- 手動建號表單 -->
+        <form id="add-user-form" class="sub-panel hidden">
+          <div class="form-grid">
+            <div class="form-field">
+              <label class="field-label" for="nu-username">帳號名稱</label>
+              <input id="nu-username" type="text" class="text-input" placeholder="3–32 碼英數字" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="nu-password">初始密碼（至少 6 碼）</label>
+              <input id="nu-password" type="password" class="text-input" minlength="6" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="nu-email">電子郵件（選填）</label>
+              <input id="nu-email" type="email" class="text-input" placeholder="選填" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="nu-max-mb">個別單檔上限 MB（留空套用預設）</label>
+              <input id="nu-max-mb" type="number" min="1" max="500" class="text-input mono" placeholder="留空用預設" />
+            </div>
+            <div class="form-field full">
+              <label class="field-label" for="nu-note">備註</label>
+              <input id="nu-note" type="text" class="text-input" maxlength="200" placeholder="例如：親友帳號" />
+            </div>
+            <div class="form-field full" style="flex-direction:row; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <label class="toggle-item">
+                <input type="checkbox" id="nu-preset-llm" checked />
+                <span>開通伺服器預設大模型權限</span>
+              </label>
+              <div class="inline-actions">
+                <button type="button" id="nu-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
+                <button type="submit" class="btn btn-primary btn-sm">建立會員帳號</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>帳號與角色</th>
+                <th>狀態</th>
+                <th>預設大模型</th>
+                <th>今日用量（任務 / AI 頁）</th>
+                <th>個別覆寫限額</th>
+                <th>管理操作</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- 5. 邀請碼管理 -->
+    <section id="tab-invites" class="hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>邀請碼產生與控管</h3>
+            <span class="count-pill">搭配「邀請碼註冊制」使用</span>
+          </div>
+        </div>
+        <form id="create-invite-form" class="sub-panel">
+          <div class="form-grid">
+            <div class="form-field">
+              <label class="field-label" for="inv-code">自訂邀請碼（留空自動隨機產生）</label>
+              <input id="inv-code" type="text" class="text-input mono" placeholder="例如：VIP-2026（留空自動產碼）" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="inv-max-uses">最大可用次數（0 = 無限次）</label>
+              <input id="inv-max-uses" type="number" min="0" max="10000" value="1" class="text-input mono" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="inv-days">有效天數（留空永久有效）</label>
+              <input id="inv-days" type="number" min="1" max="3650" class="text-input mono" placeholder="例如：7" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="inv-note">備註（發給誰用）</label>
+              <input id="inv-note" type="text" class="text-input" maxlength="120" placeholder="例如：給小明註冊用" />
+            </div>
+            <div class="form-field full" style="align-items:flex-end;">
+              <button type="submit" class="btn btn-primary btn-sm">產生邀請碼</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>邀請碼</th>
+                <th>已用 / 上限</th>
+                <th>到期時間</th>
+                <th>備註</th>
+                <th>狀態</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="invites-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/admin.js?v=2"></script>
+</body>
+</html>
