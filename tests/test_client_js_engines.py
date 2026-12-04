@@ -283,3 +283,83 @@ print(JSON.stringify({{
         assert res["qrSvgHasRect"] is True
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_js_text_tools_csv_diff_stats_password_and_color():
+    work_dir = _stage_ascii_js_dir()
+    try:
+        runner = work_dir / "_run_text_tools.mjs"
+        runner.write_text(
+            """
+if (typeof TextEncoder === "undefined") {
+  globalThis.TextEncoder = class {
+    encode(str) {
+      const out = [];
+      for (let i = 0; i < str.length; i++) {
+        let c = str.charCodeAt(i);
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+        else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+      return new Uint8Array(out);
+    }
+  };
+}
+const mod = await import("./text-tools.js");
+
+const csvIn = '\\uFEFF姓名,部門,備註\\r\\n王小明,研發,"1C1G, ""極速"" 穩定"\\r\\n陳小美,設計,繁體中文';
+const c2j = mod.csvToJson(csvIn);
+const j2c = mod.jsonToCsv(c2j.json);
+const reparsed = mod.parseCsv(j2c.csv);
+
+const diff = mod.diffLinesLcs("第一行\\n舊第二行\\n第三行", "第一行\\n新第二行\\n第三行\\n第四行");
+const stats = mod.computeTextStats("輕匣 LiteBox v3.0 測試");
+
+let seed = 42;
+const detRng = (buf) => {
+  for (let i = 0; i < buf.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    buf[i] = (seed >>> 16) & 0xff;
+  }
+};
+const pw = mod.generateSecurePassword(
+  { length: 20, upper: true, lower: true, digits: true, symbols: true, excludeAmbiguous: true },
+  detRng
+);
+const clr = mod.hexToColorFormats("#1D4ED8");
+
+print(JSON.stringify({
+  records: c2j.records,
+  reparsed,
+  diffSummary: { added: diff.added, removed: diff.removed, unchanged: diff.unchanged, ops: diff.ops.length },
+  stats,
+  pw,
+  clr,
+}));
+""",
+            encoding="utf-8",
+        )
+        out = _run_jsc_in_dir(work_dir, "_run_text_tools.mjs", module=True)
+        res = json.loads(out.strip().splitlines()[-1])
+
+        assert len(res["records"]) == 2
+        assert res["records"][0]["姓名"] == "王小明"
+        assert res["records"][0]["備註"] == '1C1G, "極速" 穩定'
+        assert res["reparsed"][1][2] == '1C1G, "極速" 穩定'
+
+        assert res["diffSummary"] == {"added": 2, "removed": 1, "unchanged": 2, "ops": 5}
+        assert res["stats"]["cjkCount"] == 4
+        assert res["stats"]["enWords"] == 3  # LiteBox, v3, 0
+
+        pw = res["pw"]
+        assert len(pw["password"]) == 20
+        assert not any(ch in pw["password"] for ch in "O0Il1|")
+        assert pw["entropyBits"] >= 90
+        assert pw["strength"] == "極強"
+
+        assert res["clr"]["hex"] == "#1D4ED8"
+        assert res["clr"]["rgb"] == "rgb(29, 78, 216)"
+        assert res["clr"]["hsl"].startswith("hsl(224,")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+

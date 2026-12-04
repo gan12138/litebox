@@ -4,11 +4,23 @@ import {
   captureVideoFrameLocally,
   decodeImageBitmapSafe,
   drawWatermarkOnCanvas,
+  encodeCanvasToIco,
+  encodeCanvasToPng8,
+  optimizeSvgText,
   processAudioToWavLocally,
   recordLocalSavings,
   renderImageToCanvas,
+  renderSvgFileToCanvas,
 } from "./local-engines.js?v=3";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
+import {
+  computeTextStats,
+  csvToJson,
+  diffLinesLcs,
+  generateSecurePassword,
+  hexToColorFormats,
+  jsonToCsv,
+} from "./text-tools.js?v=1";
 
 function esc(s) {
   return String(s ?? "")
@@ -122,17 +134,21 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 6 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 10 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
+      <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
+      <button type="button" class="tb-tab" data-tb="svg-lab">SVG 精簡／轉圖</button>
       <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
       <button type="button" class="tb-tab" data-tb="video-frame">影片封面截圖</button>
       <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
+      <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
+      <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
       <button type="button" class="tb-tab" data-tb="qr-dev">QR Code 與編碼</button>
     </div>
 
@@ -153,6 +169,74 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" id="tb-bundle-clear" class="btn btn-ghost btn-sm">清空</button>
       </div>
       <div id="tb-bundle-list" class="tb-mini-list empty-state">尚未選取圖片，可一次選多張並調整先後順序。</div>
+    </div>
+
+    <!-- 1.5 Squoosh-Lite 畫質與體積即時壓縮對比器 -->
+    <div class="tb-pane hidden" data-tb-pane="squoosh">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇圖片即時調校畫質
+          <input type="file" id="tb-sq-input" accept="image/jpeg,image/png,image/webp,image/avif,image/bmp" hidden />
+        </label>
+        <select id="tb-sq-fmt" class="select-input select-sm">
+          <option value="webp">WebP（網頁高壓縮推薦）</option>
+          <option value="jpg">JPG（通用高相容）</option>
+          <option value="png8">PNG8 索引色（保留透明大幅瘦身）</option>
+          <option value="avif">AVIF（極致壓縮・視瀏覽器支援）</option>
+        </select>
+        <select id="tb-sq-maxdim" class="select-input select-sm">
+          <option value="0">維持原解析度</option>
+          <option value="1920">長邊 ≤ 1920px</option>
+          <option value="1280">長邊 ≤ 1280px</option>
+          <option value="800">長邊 ≤ 800px</option>
+        </select>
+        <button type="button" id="tb-sq-dl" class="btn btn-primary btn-sm" disabled>下載壓縮結果</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px;">
+        <label class="field-label" for="tb-sq-q" style="margin:0;">品質／色數：<span id="tb-sq-q-val" class="mono">78%</span></label>
+        <input id="tb-sq-q" type="range" min="15" max="98" value="78" style="flex:1; min-width:140px;" />
+        <span id="tb-sq-stats" class="mono" style="font-size:12px; color:var(--ink-muted);">請選擇圖片開始即時對比</span>
+      </div>
+      <div id="tb-sq-preview" class="tb-compare-grid hidden">
+        <div class="tb-compare-card">
+          <div class="tb-compare-head"><strong>原圖</strong><span id="tb-sq-orig-info" class="mono"></span></div>
+          <img id="tb-sq-orig-img" alt="原圖預覽" />
+        </div>
+        <div class="tb-compare-card">
+          <div class="tb-compare-head"><strong>壓縮預覽</strong><span id="tb-sq-out-info" class="mono"></span></div>
+          <img id="tb-sq-out-img" alt="壓縮後預覽" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 1.8 純本地 SVG 安全精簡與高倍率光柵化 -->
+    <div class="tb-pane hidden" data-tb-pane="svg-lab">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 載入 .SVG 檔案
+          <input type="file" id="tb-svg-input" accept=".svg,image/svg+xml" hidden />
+        </label>
+        <button type="button" id="tb-svg-minify" class="btn btn-subtle btn-sm">安全清理並精簡 SVG</button>
+        <select id="tb-svg-scale" class="select-input select-sm">
+          <option value="1">1x 原尺寸</option>
+          <option value="2" selected>2x Retina 高清</option>
+          <option value="3">3x 超清</option>
+          <option value="4">4x 印刷級</option>
+        </select>
+        <select id="tb-svg-fmt" class="select-input select-sm">
+          <option value="png">匯出 .PNG（透明）</option>
+          <option value="webp">匯出 .WebP</option>
+          <option value="jpg">匯出 .JPG（白底）</option>
+          <option value="ico">匯出多尺寸 .ICO</option>
+          <option value="svg">下載精簡 .SVG</option>
+        </select>
+        <button type="button" id="tb-svg-export" class="btn btn-primary btn-sm">立即匯出</button>
+      </div>
+      <div id="tb-svg-stats" class="mono" style="font-size:12px; color:var(--ink-muted); margin:6px 0;">貼上或上傳 SVG 原始碼，自動剝除 script／事件屬性防 XSS。</div>
+      <textarea id="tb-svg-code" rows="4" class="text-input mono" style="width:100%; resize:vertical;" placeholder='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="24" fill="#1D4ED8"/><circle cx="60" cy="60" r="32" fill="#FFFFFF"/></svg>'></textarea>
+      <div id="tb-svg-preview-box" class="tb-preview-box hidden" style="margin-top:8px;">
+        <img id="tb-svg-preview-img" alt="SVG 安全預覽" style="max-height:200px; max-width:100%;" />
+      </div>
     </div>
 
     <!-- 2. 圖片證件防盜浮水印即時預覽 -->
@@ -280,6 +364,86 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <input id="tb-hx-expect" type="text" class="text-input mono" style="flex:1; min-width:0; width:100%;" placeholder="選填：貼上官方 SHA-256 比對" />
       </div>
       <div id="tb-hx-result" class="tb-result-card hidden"></div>
+    </div>
+
+    <!-- 5.5 CSV ↔ JSON 雙向轉換與文字 LCS 差異比對 -->
+    <div class="tb-pane hidden" data-tb-pane="csv-diff">
+      <div class="sub-panel" style="margin-bottom:12px;">
+        <div class="tb-controls-row" style="margin-bottom:8px;">
+          <strong style="font-size:13px;">CSV ↔ JSON 雙向轉換與即時表格預覽</strong>
+          <label class="btn btn-ghost btn-sm" style="cursor:pointer;">
+            載入 CSV/JSON 檔
+            <input type="file" id="tb-cd-file" accept=".csv,.json,.txt" hidden />
+          </label>
+          <button type="button" id="tb-cd-c2j" class="btn btn-primary btn-sm">CSV → JSON</button>
+          <button type="button" id="tb-cd-j2c" class="btn btn-subtle btn-sm">JSON → CSV</button>
+          <button type="button" id="tb-cd-dl" class="btn btn-ghost btn-sm">下載結果</button>
+        </div>
+        <textarea id="tb-cd-text" rows="4" class="text-input mono" style="width:100%; resize:vertical;" placeholder="姓名,部門,備註&#10;王小明,研發,&quot;1C1G, 穩定&quot;&#10;陳小美,設計,繁體中文"></textarea>
+        <div id="tb-cd-table-wrap" class="tb-table-wrap hidden"></div>
+      </div>
+
+      <div class="sub-panel" style="margin-bottom:0;">
+        <div class="tb-controls-row" style="margin-bottom:8px;">
+          <strong style="font-size:13px;">文字差異比對（LCS Diff）與中英字數統計</strong>
+          <button type="button" id="tb-diff-run" class="btn btn-primary btn-sm">比對兩段差異</button>
+          <button type="button" id="tb-diff-swap" class="btn btn-ghost btn-sm">左右互換</button>
+          <span id="tb-diff-stats" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+        </div>
+        <div class="admin-grid-2">
+          <div class="form-field">
+            <label class="field-label" for="tb-diff-a">原文 A <span id="tb-stat-a" class="mono"></span></label>
+            <textarea id="tb-diff-a" rows="4" class="text-input mono" style="width:100%; resize:vertical;" placeholder="貼上舊版文字…"></textarea>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="tb-diff-b">新版 B <span id="tb-stat-b" class="mono"></span></label>
+            <textarea id="tb-diff-b" rows="4" class="text-input mono" style="width:100%; resize:vertical;" placeholder="貼上新版文字…"></textarea>
+          </div>
+        </div>
+        <div id="tb-diff-out" class="diff-box hidden"></div>
+      </div>
+    </div>
+
+    <!-- 5.8 Web Crypto 密碼產生器・Unix 時間戳・色碼換算 -->
+    <div class="tb-pane hidden" data-tb-pane="quick-util">
+      <div class="admin-grid-2">
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">高強度隨機密碼（Web Crypto 無偏差）</strong>
+          <div class="tb-controls-row" style="margin-top:8px;">
+            <input id="tb-pw-out" type="text" class="text-input mono" readonly style="flex:1; min-width:0; font-weight:600;" />
+            <button type="button" id="tb-pw-gen" class="btn btn-primary btn-sm">重新產生</button>
+            <button type="button" id="tb-pw-copy" class="btn btn-subtle btn-sm">複製</button>
+          </div>
+          <div class="tb-controls-row" style="margin-top:8px;">
+            <label class="field-label" style="margin:0;">長度 <span id="tb-pw-len-val" class="mono">18</span></label>
+            <input id="tb-pw-len" type="range" min="8" max="48" value="18" style="flex:1; min-width:100px;" />
+            <span id="tb-pw-strength" class="badge badge-local">極強</span>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; font-size:12px;">
+            <label class="inline-check"><input type="checkbox" id="tb-pw-upper" checked /><span>大寫</span></label>
+            <label class="inline-check"><input type="checkbox" id="tb-pw-lower" checked /><span>小寫</span></label>
+            <label class="inline-check"><input type="checkbox" id="tb-pw-digits" checked /><span>數字</span></label>
+            <label class="inline-check"><input type="checkbox" id="tb-pw-sym" checked /><span>符號</span></label>
+            <label class="inline-check"><input type="checkbox" id="tb-pw-noamb" checked /><span>避開易混淆字 (0O1lI)</span></label>
+          </div>
+        </div>
+
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">Unix 時間戳 ↔ 臺灣時間 ＆ 色碼換算</strong>
+          <div class="tb-controls-row" style="margin-top:8px;">
+            <input id="tb-ts-input" type="text" class="text-input mono" style="flex:1; min-width:0;" placeholder="Unix 秒/毫秒 或 2026-12-05 10:00:00" />
+            <button type="button" id="tb-ts-now" class="btn btn-subtle btn-sm">現在</button>
+            <button type="button" id="tb-ts-conv" class="btn btn-primary btn-sm">轉換</button>
+          </div>
+          <div id="tb-ts-out" class="mono" style="font-size:12px; color:var(--ink-secondary); margin-top:6px; word-break:break-all;"></div>
+          <div class="divider-line" style="margin:10px 0;"></div>
+          <div class="tb-controls-row">
+            <input id="tb-clr-pick" type="color" value="#1D4ED8" style="width:42px; height:32px; border:1px solid var(--border-crisp); border-radius:6px; cursor:pointer;" />
+            <input id="tb-clr-hex" type="text" class="text-input mono" value="#1D4ED8" style="width:104px;" />
+            <span id="tb-clr-out" class="mono" style="font-size:12px; color:var(--ink-secondary); flex:1; min-width:0; word-break:break-word;"></span>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 6. 離線 QR Code 產生器與 JSON / Base64 -->
@@ -779,4 +943,337 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       showToast("瀏覽器未允許存取剪貼簿", true);
     }
   });
+
+  // === 工具 7：Squoosh-Lite 畫質與體積即時對比器 ===
+  let sqFile = null;
+  let sqOrigUrl = "";
+  let sqOutBlob = null;
+  let sqOutUrl = "";
+  let sqTimer = null;
+
+  async function runSquooshPreview() {
+    if (!sqFile) return;
+    const fmt = container.querySelector("#tb-sq-fmt").value;
+    const maxDim = Number(container.querySelector("#tb-sq-maxdim").value) || 0;
+    const qVal = Number(container.querySelector("#tb-sq-q").value) || 78;
+    const statsEl = container.querySelector("#tb-sq-stats");
+    const qLabel = container.querySelector("#tb-sq-q-val");
+    const dlBtn = container.querySelector("#tb-sq-dl");
+
+    const pngColors = Math.max(16, Math.min(256, Math.round((qVal / 100) * 256)));
+    qLabel.textContent = fmt === "png8" ? `${pngColors} 色` : `${qVal}%`;
+    statsEl.textContent = "即時編碼對比中…";
+
+    try {
+      const rendered = await renderImageToCanvas(sqFile, {
+        maxDimension: maxDim,
+        fillWhite: fmt === "jpg",
+      });
+      let blob = null;
+      if (fmt === "png8") {
+        blob = await encodeCanvasToPng8(rendered.canvas, pngColors);
+        if (!blob) {
+          blob = await new Promise((res) => rendered.canvas.toBlob(res, "image/png"));
+        }
+      } else {
+        const mime = fmt === "webp" ? "image/webp" : fmt === "avif" ? "image/avif" : "image/jpeg";
+        blob = await new Promise((res) => rendered.canvas.toBlob(res, mime, qVal / 100));
+      }
+      if (!blob) throw new Error("此瀏覽器不支援該格式編碼，請改選 WebP 或 JPG。");
+
+      if (sqOutUrl) URL.revokeObjectURL(sqOutUrl);
+      sqOutBlob = blob;
+      sqOutUrl = URL.createObjectURL(blob);
+      const pct = sqFile.size > 0 ? (((blob.size - sqFile.size) / sqFile.size) * 100).toFixed(1) : "0.0";
+      const sign = Number(pct) <= 0 ? "" : "+";
+      container.querySelector("#tb-sq-out-img").src = sqOutUrl;
+      container.querySelector("#tb-sq-out-info").textContent = `${rendered.width}×${rendered.height} · ${fmtBytes(blob.size)} (${sign}${pct}%)`;
+      statsEl.textContent = `原圖 ${fmtBytes(sqFile.size)} → 壓縮後 ${fmtBytes(blob.size)}（${sign}${pct}%・零上傳）`;
+      dlBtn.disabled = false;
+    } catch (err) {
+      statsEl.textContent = err.message || "即時預覽失敗";
+      dlBtn.disabled = true;
+    }
+  }
+
+  function scheduleSquoosh() {
+    clearTimeout(sqTimer);
+    sqTimer = setTimeout(runSquooshPreview, 120);
+  }
+
+  container.querySelector("#tb-sq-input").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    sqFile = f;
+    if (sqOrigUrl) URL.revokeObjectURL(sqOrigUrl);
+    sqOrigUrl = URL.createObjectURL(f);
+    container.querySelector("#tb-sq-orig-img").src = sqOrigUrl;
+    container.querySelector("#tb-sq-orig-info").textContent = fmtBytes(f.size);
+    container.querySelector("#tb-sq-preview").classList.remove("hidden");
+    runSquooshPreview();
+  });
+  ["#tb-sq-fmt", "#tb-sq-maxdim"].forEach((sel) => container.querySelector(sel).addEventListener("change", runSquooshPreview));
+  container.querySelector("#tb-sq-q").addEventListener("input", scheduleSquoosh);
+  container.querySelector("#tb-sq-dl").addEventListener("click", () => {
+    if (!sqOutBlob || !sqFile) return;
+    const fmt = container.querySelector("#tb-sq-fmt").value;
+    const ext = fmt === "png8" ? "png" : fmt;
+    const stem = sqFile.name.replace(/\.[^.]+$/, "");
+    downloadBlob(sqOutBlob, `${stem}_tuned.${ext}`);
+    recordLocalSavings(sqFile.size);
+    onSavingsUpdate?.();
+    showToast("已於本地下載壓縮圖（0% VPS 流量）");
+  });
+
+  // === 工具 8：SVG 精簡與高倍率光柵化 ===
+  let svgFilename = "vector";
+  let svgPreviewUrl = "";
+  const svgCodeEl = container.querySelector("#tb-svg-code");
+  const svgStatsEl = container.querySelector("#tb-svg-stats");
+
+  function refreshSvgPreview() {
+    const raw = svgCodeEl.value.trim();
+    const box = container.querySelector("#tb-svg-preview-box");
+    if (!raw || !raw.includes("<svg")) {
+      box.classList.add("hidden");
+      return;
+    }
+    const clean = optimizeSvgText(raw);
+    if (svgPreviewUrl) URL.revokeObjectURL(svgPreviewUrl);
+    svgPreviewUrl = URL.createObjectURL(new Blob([clean], { type: "image/svg+xml;charset=utf-8" }));
+    container.querySelector("#tb-svg-preview-img").src = svgPreviewUrl;
+    box.classList.remove("hidden");
+  }
+
+  container.querySelector("#tb-svg-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    svgFilename = f.name.replace(/\.[^.]+$/, "");
+    svgCodeEl.value = await f.text();
+    svgStatsEl.textContent = `已載入 ${f.name}（${fmtBytes(f.size)}）`;
+    refreshSvgPreview();
+  });
+  svgCodeEl.addEventListener("input", refreshSvgPreview);
+
+  container.querySelector("#tb-svg-minify").addEventListener("click", () => {
+    const raw = svgCodeEl.value.trim();
+    if (!raw) return showToast("請先貼上或載入 SVG 內容", true);
+    const before = new TextEncoder().encode(raw).length;
+    const cleaned = optimizeSvgText(raw);
+    const after = new TextEncoder().encode(cleaned).length;
+    svgCodeEl.value = cleaned;
+    const saved = before > 0 ? (((before - after) / before) * 100).toFixed(1) : "0.0";
+    svgStatsEl.textContent = `已安全清理並精簡：${fmtBytes(before)} → ${fmtBytes(after)}（減少 ${saved}%）`;
+    refreshSvgPreview();
+    showToast("已完成 SVG 安全清理與精簡");
+  });
+
+  container.querySelector("#tb-svg-export").addEventListener("click", async () => {
+    const raw = svgCodeEl.value.trim();
+    if (!raw || !raw.includes("<svg")) return showToast("請先貼上或載入有效的 SVG", true);
+    const fmt = container.querySelector("#tb-svg-fmt").value;
+    const scale = Number(container.querySelector("#tb-svg-scale").value) || 2;
+    try {
+      const clean = optimizeSvgText(raw);
+      const svgBlob = new Blob([clean], { type: "image/svg+xml;charset=utf-8" });
+      if (fmt === "svg") {
+        downloadBlob(svgBlob, `${svgFilename}_clean.svg`);
+        recordLocalSavings(svgBlob.size);
+        onSavingsUpdate?.();
+        return showToast("已下載精簡安全版 .SVG");
+      }
+      const rendered = await renderSvgFileToCanvas(svgBlob, {
+        scale,
+        fillWhite: fmt === "jpg",
+      });
+      let outBlob = null;
+      if (fmt === "ico") {
+        outBlob = await encodeCanvasToIco(rendered.canvas);
+      } else {
+        const mime = fmt === "webp" ? "image/webp" : fmt === "jpg" ? "image/jpeg" : "image/png";
+        outBlob = await new Promise((res) => rendered.canvas.toBlob(res, mime, 0.92));
+      }
+      if (!outBlob) throw new Error("匯出失敗，請換選 PNG 格式");
+      downloadBlob(outBlob, `${svgFilename}_${rendered.width}x${rendered.height}.${fmt}`);
+      recordLocalSavings(svgBlob.size);
+      onSavingsUpdate?.();
+      showToast(`已於本地匯出 ${rendered.width}×${rendered.height} .${fmt.toUpperCase()}`);
+    } catch (err) {
+      showToast(err.message || "SVG 匯出失敗", true);
+    }
+  });
+
+  // === 工具 9：CSV ↔ JSON 轉換與文字 LCS Diff ===
+  let lastCdExt = "json";
+  const cdText = container.querySelector("#tb-cd-text");
+  const cdWrap = container.querySelector("#tb-cd-table-wrap");
+
+  function renderMiniTable(headers, rows) {
+    if (!headers || headers.length === 0) {
+      cdWrap.classList.add("hidden");
+      return;
+    }
+    const previewRows = rows.slice(0, 20);
+    const ths = headers.map((h) => `<th>${esc(h)}</th>`).join("");
+    const trs = previewRows
+      .map((r) => `<tr>${headers.map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`)
+      .join("");
+    cdWrap.innerHTML = `
+      <table class="data-table">
+        <thead><tr>${ths}</tr></thead>
+        <tbody>${trs}</tbody>
+      </table>
+      ${rows.length > 20 ? `<div style="font-size:11px; color:var(--ink-muted); padding:6px;">僅預覽前 20 列（共 ${rows.length} 列）</div>` : ""}
+    `;
+    cdWrap.classList.remove("hidden");
+  }
+
+  container.querySelector("#tb-cd-file").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    cdText.value = await f.text();
+    showToast(`已載入 ${f.name}`);
+  });
+  container.querySelector("#tb-cd-c2j").addEventListener("click", () => {
+    try {
+      const res = csvToJson(cdText.value);
+      cdText.value = res.json;
+      lastCdExt = "json";
+      renderMiniTable(res.headers, res.rows);
+      showToast(`已轉換 ${res.records.length} 筆資料為 JSON`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  container.querySelector("#tb-cd-j2c").addEventListener("click", () => {
+    try {
+      const res = jsonToCsv(cdText.value);
+      cdText.value = res.csv;
+      lastCdExt = "csv";
+      renderMiniTable(res.headers, res.rows);
+      showToast(`已轉換 ${res.rows.length} 列資料為 CSV`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  container.querySelector("#tb-cd-dl").addEventListener("click", () => {
+    const val = cdText.value;
+    if (!val.trim()) return showToast("目前沒有可下載的內容", true);
+    const prefix = lastCdExt === "csv" ? "\uFEFF" : "";
+    const mime = lastCdExt === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8";
+    downloadBlob(new Blob([prefix + val], { type: mime }), `litebox_converted.${lastCdExt}`);
+  });
+
+  const diffA = container.querySelector("#tb-diff-a");
+  const diffB = container.querySelector("#tb-diff-b");
+  const diffOut = container.querySelector("#tb-diff-out");
+
+  function refreshTextStats() {
+    const sa = computeTextStats(diffA.value);
+    const sb = computeTextStats(diffB.value);
+    container.querySelector("#tb-stat-a").textContent = sa.chars ? `（${sa.chars} 字・${sa.lines} 行・${fmtBytes(sa.utf8Bytes)}）` : "";
+    container.querySelector("#tb-stat-b").textContent = sb.chars ? `（${sb.chars} 字・${sb.lines} 行・${fmtBytes(sb.utf8Bytes)}）` : "";
+  }
+  diffA.addEventListener("input", refreshTextStats);
+  diffB.addEventListener("input", refreshTextStats);
+
+  container.querySelector("#tb-diff-swap").addEventListener("click", () => {
+    [diffA.value, diffB.value] = [diffB.value, diffA.value];
+    refreshTextStats();
+  });
+
+  container.querySelector("#tb-diff-run").addEventListener("click", () => {
+    const res = diffLinesLcs(diffA.value, diffB.value);
+    container.querySelector("#tb-diff-stats").textContent =
+      `+${res.added} 新增 · -${res.removed} 刪除 · ${res.unchanged} 相同${res.truncated ? "（僅比對前 600 行）" : ""}`;
+    if (res.ops.length === 0) {
+      diffOut.classList.add("hidden");
+      return showToast("請在左右輸入框貼上要比較的文字");
+    }
+    diffOut.innerHTML = res.ops
+      .map((op) => {
+        const mark = op.type === "add" ? "+" : op.type === "del" ? "-" : " ";
+        const ln = op.type === "add" ? ` ${op.newLine}` : op.type === "del" ? `${op.oldLine} ` : `${op.oldLine}`;
+        return `<div class="diff-line ${op.type}"><span class="diff-ln">${ln}</span><span class="diff-mark">${mark}</span><span class="diff-txt">${esc(op.text)}</span></div>`;
+      })
+      .join("");
+    diffOut.classList.remove("hidden");
+  });
+
+  // === 工具 10：Web Crypto 密碼・時間戳・色碼 ===
+  function refreshPassword() {
+    const len = Number(container.querySelector("#tb-pw-len").value) || 18;
+    container.querySelector("#tb-pw-len-val").textContent = String(len);
+    const res = generateSecurePassword({
+      length: len,
+      upper: container.querySelector("#tb-pw-upper").checked,
+      lower: container.querySelector("#tb-pw-lower").checked,
+      digits: container.querySelector("#tb-pw-digits").checked,
+      symbols: container.querySelector("#tb-pw-sym").checked,
+      excludeAmbiguous: container.querySelector("#tb-pw-noamb").checked,
+    });
+    container.querySelector("#tb-pw-out").value = res.password;
+    const badge = container.querySelector("#tb-pw-strength");
+    badge.textContent = `${res.strength}（${res.entropyBits} bits）`;
+    badge.className = `badge ${res.entropyBits >= 65 ? "badge-local" : "badge-warn"}`;
+  }
+  container.querySelector("#tb-pw-gen").addEventListener("click", refreshPassword);
+  container.querySelector("#tb-pw-len").addEventListener("input", refreshPassword);
+  ["#tb-pw-upper", "#tb-pw-lower", "#tb-pw-digits", "#tb-pw-sym", "#tb-pw-noamb"].forEach((s) =>
+    container.querySelector(s).addEventListener("change", refreshPassword)
+  );
+  container.querySelector("#tb-pw-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(container.querySelector("#tb-pw-out").value);
+      showToast("已複製隨機密碼到剪貼簿");
+    } catch {
+      showToast("瀏覽器未允許存取剪貼簿", true);
+    }
+  });
+  refreshPassword();
+
+  function renderTimestamp(raw) {
+    const out = container.querySelector("#tb-ts-out");
+    const txt = String(raw || "").trim();
+    if (!txt) return;
+    let dateObj;
+    if (/^-?\d{9,14}$/.test(txt)) {
+      const n = Number(txt);
+      dateObj = new Date(Math.abs(n) < 1e12 ? n * 1000 : n);
+    } else {
+      dateObj = new Date(txt.replace(" ", "T"));
+    }
+    if (Number.isNaN(dateObj.getTime())) {
+      out.textContent = "無法解析時間格式，請輸入 Unix 秒數或 YYYY-MM-DD HH:mm:ss";
+      return;
+    }
+    const sec = Math.floor(dateObj.getTime() / 1000);
+    const ms = dateObj.getTime();
+    const tw = dateObj.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+    out.textContent = `秒：${sec} ｜ 毫秒：${ms} ｜ 臺北：${tw} ｜ ISO：${dateObj.toISOString()}`;
+  }
+  container.querySelector("#tb-ts-now").addEventListener("click", () => {
+    const nowSec = String(Math.floor(Date.now() / 1000));
+    container.querySelector("#tb-ts-input").value = nowSec;
+    renderTimestamp(nowSec);
+  });
+  container.querySelector("#tb-ts-conv").addEventListener("click", () => renderTimestamp(container.querySelector("#tb-ts-input").value));
+  container.querySelector("#tb-ts-now").click();
+
+  function refreshColor(raw) {
+    try {
+      const c = hexToColorFormats(raw);
+      container.querySelector("#tb-clr-pick").value = c.hex;
+      container.querySelector("#tb-clr-hex").value = c.hex;
+      container.querySelector("#tb-clr-out").textContent = `${c.hex} · ${c.rgb} · ${c.hsl}`;
+    } catch {
+      container.querySelector("#tb-clr-out").textContent = "請輸入 6 碼 HEX 色碼";
+    }
+  }
+  container.querySelector("#tb-clr-pick").addEventListener("input", (e) => refreshColor(e.target.value));
+  container.querySelector("#tb-clr-hex").addEventListener("change", (e) => refreshColor(e.target.value));
+  refreshColor("#1D4ED8");
 }

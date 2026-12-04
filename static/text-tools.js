@@ -1,0 +1,316 @@
+// 輕匣 LiteBox — 純前端零依賴文字、資料與開發者工具引擎（0% VPS CPU / RAM）
+// 100% 無 DOM 依賴，可由瀏覽器與 JavaScriptCore 離線單元測試直接執行
+
+/** 解析符合 RFC 4180 的 CSV 字串為二維陣列（支援引號內逗號、換行、跳脫 "" 與 UTF-8 BOM）。 */
+export function parseCsv(rawText) {
+  const text = String(rawText ?? "").replace(/^\uFEFF/, "");
+  if (!text.trim()) return [];
+
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"' && field === "") {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.length > 1 || (r.length === 1 && r[0].trim() !== ""));
+}
+
+/** 將二維陣列序列化為符合 RFC 4180 的 CSV 字串。 */
+export function toCsv(rows) {
+  const escCell = (val) => {
+    const s = val == null ? "" : typeof val === "object" ? JSON.stringify(val) : String(val);
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  return rows.map((r) => r.map(escCell).join(",")).join("\n");
+}
+
+/** CSV 字串轉 JSON 物件陣列（首列為欄位鍵名）。 */
+export function csvToJson(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length === 0) throw new Error("CSV 內容為空，無法轉換。");
+  const headers = rows[0].map((h, idx) => {
+    const clean = String(h || "").trim();
+    return clean || `col_${idx + 1}`;
+  });
+  const records = [];
+  for (let r = 1; r < rows.length; r++) {
+    const obj = {};
+    for (let c = 0; c < headers.length; c++) {
+      obj[headers[c]] = rows[r][c] ?? "";
+    }
+    records.push(obj);
+  }
+  return { headers, rows: rows.slice(1), records, json: JSON.stringify(records, null, 2) };
+}
+
+/** JSON 物件陣列（或二維陣列）轉 CSV 字串。 */
+export function jsonToCsv(jsonText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(jsonText || ""));
+  } catch (err) {
+    throw new Error(`JSON 語法錯誤：${err.message}`);
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error("請輸入非空的 JSON 陣列（例如 [{\"name\":\"輕匣\",\"cpu\":\"1C1G\"}]）。");
+  }
+  if (Array.isArray(parsed[0])) {
+    const csv = toCsv(parsed);
+    return { headers: parsed[0].map(String), rows: parsed.slice(1), csv };
+  }
+  const keySet = [];
+  const seen = new Set();
+  for (const item of parsed) {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      for (const k of Object.keys(item)) {
+        if (!seen.has(k)) {
+          seen.add(k);
+          keySet.push(k);
+        }
+      }
+    }
+  }
+  if (keySet.length === 0) throw new Error("JSON 陣列內沒有可轉換的欄位物件。");
+  const bodyRows = parsed.map((item) => keySet.map((k) => (item && typeof item === "object" ? item[k] ?? "" : "")));
+  const csv = toCsv([keySet, ...bodyRows]);
+  return { headers: keySet, rows: bodyRows, csv };
+}
+
+/** LCS 逐行文字差異比對器（超過上限時自動保護避免單頁卡頓）。 */
+export function diffLinesLcs(oldText, newText, maxLines = 600) {
+  const a = String(oldText ?? "").replace(/\r\n/g, "\n").split("\n");
+  const b = String(newText ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (a.length === 1 && a[0] === "" && b.length === 1 && b[0] === "") {
+    return { ops: [], added: 0, removed: 0, unchanged: 0, truncated: false };
+  }
+
+  const truncated = a.length > maxLines || b.length > maxLines;
+  const la = truncated ? a.slice(0, maxLines) : a;
+  const lb = truncated ? b.slice(0, maxLines) : b;
+
+  // 先剝離首尾完全相同的行，大幅減少 DP 表尺寸與記憶體
+  let start = 0;
+  while (start < la.length && start < lb.length && la[start] === lb[start]) start++;
+  let endA = la.length - 1;
+  let endB = lb.length - 1;
+  while (endA >= start && endB >= start && la[endA] === lb[endB]) {
+    endA--;
+    endB--;
+  }
+
+  const ops = [];
+  let added = 0;
+  let removed = 0;
+  let unchanged = 0;
+
+  for (let i = 0; i < start; i++) {
+    ops.push({ type: "eq", oldLine: i + 1, newLine: i + 1, text: la[i] });
+    unchanged++;
+  }
+
+  const m = endA - start + 1;
+  const n = endB - start + 1;
+
+  if (m > 0 || n > 0) {
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (la[start + i] === lb[start + j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (la[start + i] === lb[start + j]) {
+        ops.push({ type: "eq", oldLine: start + i + 1, newLine: start + j + 1, text: la[start + i] });
+        unchanged++;
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: "del", oldLine: start + i + 1, newLine: null, text: la[start + i] });
+        removed++;
+        i++;
+      } else {
+        ops.push({ type: "add", oldLine: null, newLine: start + j + 1, text: lb[start + j] });
+        added++;
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "del", oldLine: start + i + 1, newLine: null, text: la[start + i] });
+      removed++;
+      i++;
+    }
+    while (j < n) {
+      ops.push({ type: "add", oldLine: null, newLine: start + j + 1, text: lb[start + j] });
+      added++;
+      j++;
+    }
+  }
+
+  const tailCount = la.length - 1 - endA;
+  for (let k = 0; k < tailCount; k++) {
+    const oi = endA + 1 + k;
+    const ni = endB + 1 + k;
+    ops.push({ type: "eq", oldLine: oi + 1, newLine: ni + 1, text: la[oi] });
+    unchanged++;
+  }
+
+  return { ops, added, removed, unchanged, truncated };
+}
+
+/** 計算中英文字數、行數、UTF-8 位元組數與預估閱讀秒數。 */
+export function computeTextStats(text) {
+  const s = String(text ?? "");
+  const chars = [...s].length;
+  const noSpaceChars = [...s.replace(/\s/g, "")].length;
+  const cjkMatches = s.match(/[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/g);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const enMatches = s.match(/[A-Za-z0-9_]+/g);
+  const enWords = enMatches ? enMatches.length : 0;
+  const lines = s === "" ? 0 : s.replace(/\r\n/g, "\n").split("\n").length;
+  const utf8Bytes = new TextEncoder().encode(s).length;
+  const readSec = Math.max(0, Math.ceil((cjkCount / 380 + enWords / 220) * 60));
+  return { chars, noSpaceChars, cjkCount, enWords, lines, utf8Bytes, readSec };
+}
+
+/** 無取模偏差的密碼學安全隨機密碼產生器（支援 Web Crypto getRandomValues）。 */
+export function generateSecurePassword(options = {}, randomBytesProvider = null) {
+  const length = Math.max(8, Math.min(64, Number(options.length) || 16));
+  const useUpper = options.upper !== false;
+  const useLower = options.lower !== false;
+  const useDigits = options.digits !== false;
+  const useSymbols = Boolean(options.symbols);
+  const excludeAmbiguous = Boolean(options.excludeAmbiguous);
+
+  const filterAmbig = (str) => (excludeAmbiguous ? str.replace(/[O0Il1|]/g, "") : str);
+  const groups = [];
+  if (useUpper) groups.push(filterAmbig("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+  if (useLower) groups.push(filterAmbig("abcdefghijklmnopqrstuvwxyz"));
+  if (useDigits) groups.push(filterAmbig("0123456789"));
+  if (useSymbols) groups.push("!@#$%^&*()-_=+[]{}:;,.?");
+
+  const activeGroups = groups.filter((g) => g.length > 0);
+  if (activeGroups.length === 0) activeGroups.push("abcdefghijklmnopqrstuvwxyz0123456789");
+  const pool = activeGroups.join("");
+
+  const fillRandom = (buf) => {
+    if (typeof randomBytesProvider === "function") {
+      randomBytesProvider(buf);
+    } else if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+      crypto.getRandomValues(buf);
+    } else {
+      for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
+    }
+  };
+
+  const pickChar = (charset) => {
+    const maxUnbiased = Math.floor(256 / charset.length) * charset.length;
+    const tmp = new Uint8Array(4);
+    while (true) {
+      fillRandom(tmp);
+      for (let i = 0; i < tmp.length; i++) {
+        if (tmp[i] < maxUnbiased) return charset[tmp[i] % charset.length];
+      }
+    }
+  };
+
+  // 先確保每個勾選字元群組至少出現一次，再補滿長度並使用 Fisher-Yates 洗牌
+  const chars = activeGroups.map((g) => pickChar(g));
+  while (chars.length < length) chars.push(pickChar(pool));
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const tmp = new Uint8Array(1);
+    const maxU = Math.floor(256 / (i + 1)) * (i + 1);
+    let r = 0;
+    while (true) {
+      fillRandom(tmp);
+      if (tmp[0] < maxU) {
+        r = tmp[0] % (i + 1);
+        break;
+      }
+    }
+    [chars[i], chars[r]] = [chars[r], chars[i]];
+  }
+
+  const password = chars.join("");
+  const entropyBits = Math.round(length * Math.log2(pool.length));
+  const strength =
+    entropyBits >= 90 ? "極強" : entropyBits >= 65 ? "強" : entropyBits >= 45 ? "中等" : "偏弱";
+  return { password, entropyBits, strength, poolSize: pool.length };
+}
+
+/** 顏色格式雙向換算（HEX → RGB / HSL）。 */
+export function hexToColorFormats(rawHex) {
+  let clean = String(rawHex || "").trim().replace(/^#/, "");
+  if (clean.length === 3) clean = clean.split("").map((c) => c + c).join("");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) throw new Error("請輸入有效的 6 碼 HEX 色碼（如 #1D4ED8）。");
+
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (d !== 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    if (max === rn) h = 60 * (((gn - bn) / d) % 6);
+    else if (max === gn) h = 60 * ((bn - rn) / d + 2);
+    else h = 60 * ((rn - gn) / d + 4);
+    if (h < 0) h += 360;
+  }
+
+  const hex = `#${clean.toUpperCase()}`;
+  return {
+    hex,
+    rgb: `rgb(${r}, ${g}, ${b})`,
+    hsl: `hsl(${Math.round(h)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`,
+    r,
+    g,
+    b,
+  };
+}

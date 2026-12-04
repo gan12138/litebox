@@ -199,6 +199,23 @@
   3. **快取版本同步與自動化測試（`tests/test_stage11_pdf_v2.py`）**：同步更新 `app.js?v=13` 與 `litebox-shell-v15`，完整驗證 5 項新工具與惡意路徑穿越 DOCX 防護。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **39/39 通過**。
 
+---
+
+## Stage 12：0% VPS CPU 本地百寶箱 v2（6 項擴增至 10 項離線實用工具）
+
+- **時間**：2026-12-05 03:40 (+08:00)
+- **備份分支**：`backup/stage-12-toolbox-v2`
+- **目標**：零伺服器算力成本擴充日常超高頻開發與辦公工具，讓輕匣成為可離線使用的全能網頁工具台。
+- **核心變更**：
+  1. **純 JS 無 DOM 資料與文字引擎（`static/text-tools.js`）**：實作 RFC 4180 CSV 解析與序列化（支援 UTF-8 BOM、引號逗號、跳脫 `""`）、CSV ↔ JSON 雙向轉換、LCS 逐行文字差異比對器（前後相同行預剝離加速）、中英文字數／UTF-8 位元組統計、Web Crypto 拒絕取樣無偏差高強度密碼產生器與 HEX/RGB/HSL 色碼換算。
+  2. **本地百寶箱擴充至 10 大離線工具（`static/toolbox.js`, `static/styles.css`）**：
+     - **畫質即時對比（Squoosh-Lite）**：支援 WebP / JPG / AVIF / PNG8 調色盤即時調品質、尺寸與並排比較體積瘦身比例並一鍵下載。
+     - **SVG 精簡與高倍率光柵化**：自動剝除 `<script>` / `on*` 並精簡體積，支援 1x–4x 輸出 PNG / WebP / JPG / 多尺寸 ICO。
+     - **CSV ↔ JSON 與文字 Diff**：內建前 20 列即時表格預覽與綠／紅行級差異視圖。
+     - **密碼・Unix 時間戳・色碼速查**：支援秒／毫秒 ↔ 臺北時間雙向轉換與即時密碼熵值強度徽章。
+  3. **JSC 單元測試與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：新增 `test_js_text_tools_csv_diff_stats_password_and_color` 驗證全部純 JS 演算法，並同步靜態資源版本至 `litebox-shell-v16`。
+- **驗證結果**：JSC 跨語言與靜態測試全數通過（0.59s），所有 JS 模組語法零錯誤。
+
 
 
 
