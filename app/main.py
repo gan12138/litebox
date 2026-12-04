@@ -1847,10 +1847,12 @@ async def admin_list_users(
 @app.post("/api/admin/users", status_code=201)
 async def admin_create_user(
     payload: AdminCreateUserPayload,
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
-        user = db.create_user(
+        user = await asyncio.to_thread(
+            db.create_user,
             payload.username,
             payload.password,
             email=payload.email or None,
@@ -1866,6 +1868,12 @@ async def admin_create_user(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "user_created",
+        f"建立會員 @{user['username']} (id={user['id']})",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "user": user}
 
 
@@ -1873,7 +1881,8 @@ async def admin_create_user(
 async def admin_update_user(
     user_id: int,
     payload: AdminUpdateUserPayload,
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if payload.is_active is not None:
@@ -1909,6 +1918,12 @@ async def admin_update_user(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "user_updated",
+        f"更新會員 @{updated['username']} (id={user_id}, 欄位={','.join(sorted(kwargs.keys())) or 'none'})",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "user": updated}
 
 
@@ -1916,29 +1931,45 @@ async def admin_update_user(
 async def admin_reset_password(
     user_id: int,
     payload: AdminResetPasswordPayload,
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
-        updated = db.reset_user_password(user_id, payload.new_password)
+        updated = await asyncio.to_thread(db.reset_user_password, user_id, payload.new_password)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "user_password_reset",
+        f"管理員重設 @{updated['username']} (id={user_id}) 密碼並強制登出舊工作階段",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "user": updated}
 
 
 @app.delete("/api/admin/users/{user_id}")
 async def admin_delete_user(
     user_id: int,
+    request: Request,
     actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     assert actor.user is not None
+    target_user = db.get_user_by_id(user_id)
     try:
         deleted = db.delete_user(user_id, acting_admin_id=actor.user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not deleted:
         raise HTTPException(status_code=404, detail="找不到指定的使用者帳號。")
+    uname = target_user["username"] if target_user else f"id={user_id}"
+    db.log_audit(
+        f"@{actor.user['username']}",
+        "user_deleted",
+        f"刪除會員 @{uname} (id={user_id})",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True}
 
 
@@ -1950,6 +1981,7 @@ async def admin_list_invites(_: Actor = Depends(require_admin)) -> dict[str, Any
 @app.post("/api/admin/invites", status_code=201)
 async def admin_create_invite(
     payload: AdminCreateInvitePayload,
+    request: Request,
     actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     assert actor.user is not None
@@ -1963,6 +1995,12 @@ async def admin_create_invite(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}",
+        "invite_created",
+        f"建立邀請碼 {inv['code']}（可用 {inv['max_uses']} 次）",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "invite": inv}
 
 
@@ -1970,23 +2008,37 @@ async def admin_create_invite(
 async def admin_toggle_invite(
     code: str,
     payload: AdminToggleInvitePayload,
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
         inv = db.toggle_invite_code(code, payload.is_active)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "invite_toggled",
+        f"{'啟用' if payload.is_active else '停用'}邀請碼 {inv['code']}",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "invite": inv}
 
 
 @app.delete("/api/admin/invites/{code}")
 async def admin_delete_invite(
     code: str,
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     ok = db.delete_invite_code(code)
     if not ok:
         raise HTTPException(status_code=404, detail="找不到指定的邀請碼。")
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "invite_deleted",
+        f"刪除邀請碼 {code[:32]}",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True}
 
 
@@ -2145,9 +2197,12 @@ async def admin_reset_settings_defaults(
 
 
 def _csv_safe_cell(value: Any) -> str:
-    """防 Excel / LibreOffice CSV 公式注入（首字元為 = + - @ 或控制字元時加上前置單引號）。"""
+    """防 Excel / LibreOffice CSV 公式注入（含前導空白／換行夾帶 = + - @ 之 OWASP 防護）。"""
     text = "" if value is None else str(value)
-    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+    if not text:
+        return ""
+    stripped = text.lstrip(" \t\r\n")
+    if text[0] in ("=", "+", "-", "@", "\t", "\r", "\n") or (stripped and stripped[0] in ("=", "+", "-", "@")):
         return f"'{text}"
     return text
 

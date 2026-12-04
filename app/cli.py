@@ -332,6 +332,52 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
     return 0 if fail_count == 0 else 1
 
 
+def _cmd_stats(*, days: int = 7, as_json: bool = False) -> int:
+    """極輕量 VPS 終端運維摘要：輸出會員數、近 N 日後端任務／AI 用量趨勢與最新 5 筆安全審計事件。"""
+    from app.runtime_config import db
+
+    n_days = max(1, min(30, int(days or 7)))
+    users_summary = db.count_users()
+    invites = db.list_invite_codes(limit=200)
+    active_invites = sum(1 for inv in invites if inv.get("is_active"))
+    trend = db.get_usage_trend(days=n_days)
+    recent_audits = db.list_audit_logs(limit=5)
+    total_jobs = sum(int(d.get("server_jobs", 0)) for d in trend)
+    total_llm_pages = sum(int(d.get("llm_pages", 0)) for d in trend)
+    total_upload_mb = round(sum(int(d.get("bytes_uploaded", 0)) for d in trend) / (1024 * 1024), 2)
+
+    payload = {
+        "version": __version__,
+        "days": n_days,
+        "users": users_summary,
+        "invites_total": len(invites),
+        "invites_active": active_invites,
+        "totals": {
+            "server_jobs": total_jobs,
+            "llm_pages": total_llm_pages,
+            "upload_mb": total_upload_mb,
+        },
+        "trend": trend,
+        "recent_audits": recent_audits,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"輕匣 LiteBox v{__version__} — 近 {n_days} 日營運與安全摘要 (stats)")
+    print("-" * 58)
+    print(f"  帳號概況：總計 {users_summary.get('total', 0)}（啟用 {users_summary.get('active', 0)} / 管理員 {users_summary.get('admins', 0)}）")
+    print(f"  邀請碼數：總計 {len(invites)}（有效啟用 {active_invites}）")
+    print(f"  近 {n_days} 日累計：後端任務 {total_jobs} 筆 | 預設 AI {total_llm_pages} 頁 | 上傳流量 {total_upload_mb} MB")
+    if recent_audits:
+        print("-" * 58)
+        print("  最新安全／管理事件：")
+        for row in recent_audits:
+            ts = datetime.datetime.fromtimestamp(row["created_at"]).strftime("%m-%d %H:%M")
+            print(f"    [{ts}] {row['actor']} · {row['action']} · {row['detail'][:60]}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="litebox",
@@ -342,14 +388,15 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="serve",
-        choices=["serve", "check", "doctor", "db-backup", "db-optimize"],
-        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；db-backup：熱備份資料庫；db-optimize：資料庫壓實與 WAL 截斷",
+        choices=["serve", "check", "doctor", "stats", "db-backup", "db-optimize"],
+        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；stats：近 N 日用量與安全摘要；db-backup：熱備份資料庫；db-optimize：資料庫壓實與 WAL 截斷",
     )
     parser.add_argument("--host", default=None, help="監聽位址（預設 127.0.0.1，部署 VPS 可設 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None, help="監聽埠號（預設讀 .env PORT 或 8000）")
     parser.add_argument("--no-open", action="store_true", help="啟動後不自動開啟瀏覽器")
     parser.add_argument("--reload", action="store_true", help="開發模式自動重載")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / db-backup / db-optimize）")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / stats / db-backup / db-optimize）")
+    parser.add_argument("--days", type=int, default=7, help="stats 統計天數（1–30，預設 7）")
     parser.add_argument("--out", default=None, help="db-backup 輸出路徑（省略時自動寫入 data/backups/ 並自動輪替）")
     parser.add_argument("--keep", type=int, default=7, help="db-backup 使用預設目錄時保留最新份數（預設 7，設 0 不刪舊檔）")
     return parser
@@ -361,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_check(as_json=args.as_json)
     if args.command == "doctor":
         return _cmd_doctor(as_json=args.as_json)
+    if args.command == "stats":
+        return _cmd_stats(days=args.days, as_json=args.as_json)
     if args.command == "db-backup":
         return _cmd_db_backup(out_path=args.out, keep=args.keep, as_json=args.as_json)
     if args.command == "db-optimize":

@@ -1013,25 +1013,6 @@
 
 ---
 
-## Stage 72：瀏覽器短片本地轉動態 GIF 零算力分流＋全站 70 項工具「最近使用快捷列」
-
-- **時間**：2026-12-05 06:36 (+08:00)
-- **備份分支**：`backup/stage-72-local-gif-offload-and-recent-tools`
-- **目標**：進一步把高耗能的短片轉 GIF 任務直接下放客戶端瀏覽器執行（0% VPS CPU／零上傳），並在全站達 70 項工具規模後提供「最近使用」一秒直達捷徑。
-- **核心變更**：
-  1. **瀏覽器短片轉動態 GIF 零算力引擎（`static/local-engines.js`, `static/app.js`）**：
-     - 新增純函式 `parseClientTimecodeSec()`、`computeVideoGifSchedule()` 與 `createVideoGifLocally()`；
-     - 主工作台對 `≤ 12 秒` 且 `≤ 40 MB` 的 MP4/MOV/WebM 轉 `.GIF`（支援剪輯區間與倍速）自動改由瀏覽器抽幀＋純 JS LZW `gif-encoder.js` 本機合成，免去 VPS 雙通道 FFmpeg `palettegen`/`paletteuse` 算力消耗，且解碼失敗時自動無縫退回伺服器。
-  2. **全站 70 項工具「最近使用（LRU）」快捷列與 `⌘K` 置頂（`static/text-tools.js`, `static/app.js`, `static/toolbox.js`）**：
-     - 新增 `recordRecentToolEntry()` 與 `prioritizeRecentCommands()`，於 `localStorage` 記錄最近 6 項常用 PDF 與本地百寶箱工具；
-     - 開啟 `⌘K` 空搜尋時常用工具自動浮現最頂端（標記「最近使用」），本地百寶箱頂部同步呈現 `#tb-recent-bar` 一鍵直達列（使用安全物件比對免除選擇器注入）。
-  3. **快取版本同步（`static/sw.js`, `static/index.html`）**：升級至 `litebox-shell-v54`（`app.js?v=51`, `local-engines.js?v=19`, `toolbox.js?v=31`, `text-tools.js?v=15`）。
-  4. **自動化驗證（`tests/test_stage72_local_gif_offload_and_recent_tools.py`）**：於 JSC 實測時間碼解析、剪輯＋2x 倍速 GIF 影格排程與上限夾緊、LRU 去重淘汰與 `⌘K` 置頂排序。
-- **驗證結果**：23/23 測試通過（1.44s）。
-
-
----
-
 ## Stage 64：多使用者併發佇列、原子防重複退額、取消期機密抹除與 SQLite WAL 壓測
 
 - **時間**：2026-12-05 06:18 (+08:00)
@@ -1177,6 +1158,23 @@
   3. **快取版本同步（`static/sw.js`, `static/index.html`）**：升級至 `litebox-shell-v54`（`app.js?v=51`, `local-engines.js?v=19`, `toolbox.js?v=31`, `text-tools.js?v=15`）。
   4. **自動化驗證（`tests/test_stage72_local_gif_offload_and_recent_tools.py`）**：於 JSC 實測時間碼解析、剪輯＋2x 倍速 GIF 影格排程與上限夾緊、LRU 去重淘汰與 `⌘K` 置頂排序。
 - **驗證結果**：23/23 測試通過（1.44s）。
+
+---
+
+## Stage 73：管理後台全量安全審計軌跡、OWASP CSV 公式注入防禦與 `litebox stats` CLI
+
+- **時間**：2026-12-05 06:37 (+08:00)
+- **備份分支**：`backup/stage-73-admin-audit-and-cli-stats`
+- **目標**：消除管理端帳號／邀請碼高權限操作的審計盲區、收緊 CSV 匯出公式注入防線，並為 1C1G VPS 站長提供免開瀏覽器的 SSH 用量與安全事件速查指令。
+- **核心變更**：
+  1. **補齊 7 項高權限管理端操作審計日誌與非阻塞密碼雜湊（`app/main.py`）**：
+     - `admin_create_user`（`user_created`）、`admin_update_user`（`user_updated`）、`admin_reset_password`（`user_password_reset`）、`admin_delete_user`（`user_deleted`）、`admin_create_invite`（`invite_created`）、`admin_toggle_invite`（`invite_toggled`）與 `admin_delete_invite`（`invite_deleted`）全數寫入 `audit_logs`；
+     - 將 `admin_create_user` 與 `admin_reset_password` 的 PBKDF2 26 萬次運算移入 `asyncio.to_thread()` 避免阻塞單一事件迴圈。
+  2. **OWASP CSV 公式注入縱深防禦（`app/main.py`）**：強化 `_csv_safe_cell()` 同步攔截前導空白／換行後夾帶 `= + - @`（如 `"  =1+1"`、`"\n+SUM(...)"`）的惡意儲存格。
+  3. **輕量終端營運摘要 `litebox stats [--days N] [--json]`（`app/cli.py`）**：純標準庫＋SQLite 輸出帳號數、邀請碼數、近 N 日後端任務／AI 頁數／上傳流量與最新 5 筆安全審計事件，支援文字與 JSON 雙模式。
+  4. **自動化驗證（`tests/test_stage73_admin_audit_and_cli_stats.py`）**：實測 7 類帳號／邀請碼異動全數留痕、前導空白公式注入攔截與 `litebox stats --days 7 --json` 正常輸出。
+- **驗證結果**：13/13 測試通過（1.48s）。
+
 
 
 
