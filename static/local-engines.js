@@ -2504,6 +2504,135 @@ export async function createVideoStoryboardLocally(file, options = {}) {
   }
 }
 
+export function parseClientTimecodeSec(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const m = /^(?:(\d{1,2}):)?(?:(\d{1,2}):)?(\d+(?:\.\d+)?)$/.exec(s);
+  if (!m) return null;
+  let sec = 0;
+  if (m[1] !== undefined && m[2] !== undefined) sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  else if (m[1] !== undefined) sec = Number(m[1]) * 60 + Number(m[3]);
+  else sec = Number(m[3]);
+  return Number.isFinite(sec) && sec >= 0 ? sec : null;
+}
+
+export function computeVideoGifSchedule(duration, options = {}) {
+  const dur = Math.max(0.2, Number(duration) || 0);
+  const speed = Math.max(0.5, Math.min(2.0, Number(options.speed) || 1));
+  const startRaw = options.startSec != null ? Number(options.startSec) : 0;
+  const start = Math.max(0, Math.min(Math.max(0, dur - 0.1), Number.isFinite(startRaw) ? startRaw : 0));
+  const endRaw = options.endSec != null && Number(options.endSec) > 0 ? Number(options.endSec) : dur;
+  const end = Math.max(start + 0.1, Math.min(dur, Number.isFinite(endRaw) ? endRaw : dur));
+  const span = Math.max(0.1, end - start);
+  const outSpan = span / speed;
+  const reqFps = Math.max(5, Math.min(15, Math.round(Number(options.fps) || 10)));
+  const maxFrames = Math.max(4, Math.min(120, Math.round(Number(options.maxFrames) || 96)));
+  const count = Math.max(4, Math.min(maxFrames, Math.round(outSpan * reqFps)));
+  const effFps = count / outSpan;
+  const delayMs = Math.max(40, Math.min(1000, Math.round(1000 / effFps)));
+  const timestamps = [];
+  for (let i = 0; i < count; i++) {
+    const t = start + (span * i) / Math.max(1, count);
+    timestamps.push(Number(Math.min(end - 0.02, Math.max(start, t)).toFixed(3)));
+  }
+  return { start, end, span, outSpan, fps: Number(effFps.toFixed(2)), delayMs, timestamps };
+}
+
+/** 瀏覽器零上傳短片轉動態 GIF（≤ 12 秒，搭配純 JS LZW 編碼器，0% VPS CPU）。 */
+export async function createVideoGifLocally(file, options = {}) {
+  const encodeFn = options.encodeFramesToGifBlob;
+  if (typeof encodeFn !== "function") throw new Error("缺少本地 GIF 編碼器。");
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  let canvas = null;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("影片載入逾時")), 12000);
+      video.onloadedmetadata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("瀏覽器不支援此影片編碼"));
+      };
+      video.src = url;
+    });
+
+    const vw = video.videoWidth || 0;
+    const vh = video.videoHeight || 0;
+    const dur = Number(video.duration) || 0;
+    if (vw < 16 || vh < 16 || !Number.isFinite(dur) || dur <= 0) {
+      throw new Error("無法讀取影片影像軌");
+    }
+
+    const sched = computeVideoGifSchedule(dur, {
+      startSec: options.startSec,
+      endSec: options.endSec,
+      speed: options.speed,
+      fps: options.fps || 10,
+      maxFrames: options.maxFrames || 90,
+    });
+    if (sched.span > 12.5) {
+      throw new Error("片段超過本地極速轉 GIF 上限（12 秒），改交伺服器處理");
+    }
+
+    const maxW = Math.max(180, Math.min(540, Number(options.maxWidth) || 400));
+    const scale = Math.min(1, maxW / vw);
+    const outDim = clampCanvasDimensions(Math.max(16, Math.round(vw * scale)), Math.max(16, Math.round(vh * scale)));
+
+    canvas = document.createElement("canvas");
+    canvas.width = outDim.width;
+    canvas.height = outDim.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const frames = [];
+    for (const ts of sched.timestamps) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
+        video.onseeked = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        video.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("抽幀解碼失敗"));
+        };
+        video.currentTime = ts;
+      });
+      ctx.drawImage(video, 0, 0, outDim.width, outDim.height);
+      const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, outDim.width, outDim.height).data);
+      frames.push({ rgba, delayMs: sched.delayMs });
+    }
+
+    const blob = encodeFn(frames, {
+      width: outDim.width,
+      height: outDim.height,
+      delayMs: sched.delayMs,
+      loop: 0,
+      dither: true,
+    });
+    recordLocalSavings(file.size);
+    return {
+      blob,
+      width: outDim.width,
+      height: outDim.height,
+      frameCount: frames.length,
+      fps: sched.fps,
+      duration: sched.outSpan,
+    };
+  } finally {
+    releaseCanvas(canvas);
+    video.removeAttribute("src");
+    video.load?.();
+    URL.revokeObjectURL(url);
+  }
+}
+
 // === 純瀏覽器端對端 AES-256-GCM 檔案加密保險箱（LBXV1 格式，PBKDF2-SHA256 200,000 次迭代 + Header AAD） ===
 export const VAULT_MAGIC_BYTES = new Uint8Array([0x4c, 0x42, 0x58, 0x56, 0x31]); // "LBXV1"
 export const VAULT_HEADER_LEN = 34; // 5B magic + 1B flags + 16B salt + 12B iv

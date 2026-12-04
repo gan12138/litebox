@@ -2173,3 +2173,45 @@ export function formatZhTypeset(rawText, opts = {}) {
     stats: { spacesAdded, punctFixed, mdStripped, chars: text.length },
   };
 }
+
+// === 全站 70 項工具「最近使用（LRU）」紀錄與 ⌘K 優先置頂引擎（0% VPS） ===
+export function recordRecentToolEntry(existingList, entry, maxItems = 6) {
+  const kind = String(entry?.kind || "").trim();
+  const target = String(entry?.target || "").trim();
+  if (!kind || !target) return Array.isArray(existingList) ? existingList.slice(0, maxItems) : [];
+  const key = `${kind}:${target}`;
+  const clean = Array.isArray(existingList)
+    ? existingList.filter((it) => it && `${it.kind}:${it.target}` !== key)
+    : [];
+  const next = [
+    { kind, target, title: String(entry.title || target).slice(0, 48), ts: Number(entry.ts) || Date.now() },
+    ...clean,
+  ];
+  return next.slice(0, Math.max(1, Math.min(12, maxItems)));
+}
+
+export function prioritizeRecentCommands(catalog, recentList, query, limit = 18) {
+  const q = String(query || "").trim();
+  if (q) return searchCommandItems(catalog, q, limit);
+  const recent = Array.isArray(recentList) ? recentList : [];
+  const byKey = new Map();
+  for (const item of catalog || []) {
+    byKey.set(`${item.kind}:${item.target}`, item);
+  }
+  const pinned = [];
+  const seen = new Set();
+  for (const r of recent) {
+    const k = `${r.kind}:${r.target}`;
+    const found = byKey.get(k);
+    if (found && !seen.has(k)) {
+      seen.add(k);
+      pinned.push({ ...found, cat: "最近使用" });
+    }
+  }
+  const rest = [];
+  for (const item of catalog || []) {
+    const k = `${item.kind}:${item.target}`;
+    if (!seen.has(k)) rest.push(item);
+  }
+  return [...pinned, ...rest].slice(0, limit);
+}

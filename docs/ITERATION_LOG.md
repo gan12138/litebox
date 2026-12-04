@@ -1013,6 +1013,25 @@
 
 ---
 
+## Stage 72：瀏覽器短片本地轉動態 GIF 零算力分流＋全站 70 項工具「最近使用快捷列」
+
+- **時間**：2026-12-05 06:36 (+08:00)
+- **備份分支**：`backup/stage-72-local-gif-offload-and-recent-tools`
+- **目標**：進一步把高耗能的短片轉 GIF 任務直接下放客戶端瀏覽器執行（0% VPS CPU／零上傳），並在全站達 70 項工具規模後提供「最近使用」一秒直達捷徑。
+- **核心變更**：
+  1. **瀏覽器短片轉動態 GIF 零算力引擎（`static/local-engines.js`, `static/app.js`）**：
+     - 新增純函式 `parseClientTimecodeSec()`、`computeVideoGifSchedule()` 與 `createVideoGifLocally()`；
+     - 主工作台對 `≤ 12 秒` 且 `≤ 40 MB` 的 MP4/MOV/WebM 轉 `.GIF`（支援剪輯區間與倍速）自動改由瀏覽器抽幀＋純 JS LZW `gif-encoder.js` 本機合成，免去 VPS 雙通道 FFmpeg `palettegen`/`paletteuse` 算力消耗，且解碼失敗時自動無縫退回伺服器。
+  2. **全站 70 項工具「最近使用（LRU）」快捷列與 `⌘K` 置頂（`static/text-tools.js`, `static/app.js`, `static/toolbox.js`）**：
+     - 新增 `recordRecentToolEntry()` 與 `prioritizeRecentCommands()`，於 `localStorage` 記錄最近 6 項常用 PDF 與本地百寶箱工具；
+     - 開啟 `⌘K` 空搜尋時常用工具自動浮現最頂端（標記「最近使用」），本地百寶箱頂部同步呈現 `#tb-recent-bar` 一鍵直達列（使用安全物件比對免除選擇器注入）。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`）**：升級至 `litebox-shell-v54`（`app.js?v=51`, `local-engines.js?v=19`, `toolbox.js?v=31`, `text-tools.js?v=15`）。
+  4. **自動化驗證（`tests/test_stage72_local_gif_offload_and_recent_tools.py`）**：於 JSC 實測時間碼解析、剪輯＋2x 倍速 GIF 影格排程與上限夾緊、LRU 去重淘汰與 `⌘K` 置頂排序。
+- **驗證結果**：23/23 測試通過（1.44s）。
+
+
+---
+
 ## Stage 64：多使用者併發佇列、原子防重複退額、取消期機密抹除與 SQLite WAL 壓測
 
 - **時間**：2026-12-05 06:18 (+08:00)
@@ -1140,6 +1159,25 @@
   3. **⌘K 指令清單與快取版本同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 40 項，升級至 `litebox-shell-v53`（`app.js?v=50`, `local-engines.js?v=18`, `toolbox.js?v=30`, `text-tools.js?v=14`）。
   4. **自動化驗證（`tests/test_stage71_zh_typeset_and_ab_compare.py`）**：於 JSC 實測盤古空白、URL／時間／小數保護、AI Markdown 淨化與重複執行冪等性，並以測試即時發現與補齊中英混排逗號與右括號後標點規則；驗證 `30 + 40 = 70` 工具完整同步。
 - **驗證結果**：24/24 測試通過（1.46s）。
+
+---
+
+## Stage 72：瀏覽器短片本地轉動態 GIF 零算力分流＋全站 70 項工具「最近使用快捷列」
+
+- **時間**：2026-12-05 06:36 (+08:00)
+- **備份分支**：`backup/stage-72-local-gif-offload-and-recent-tools`
+- **目標**：進一步把高耗能的短片轉 GIF 任務直接下放客戶端瀏覽器執行（0% VPS CPU／零上傳），並在全站達 70 項工具規模後提供「最近使用」一秒直達捷徑。
+- **核心變更**：
+  1. **瀏覽器短片轉動態 GIF 零算力引擎（`static/local-engines.js`, `static/app.js`）**：
+     - 新增純函式 `parseClientTimecodeSec()`、`computeVideoGifSchedule()` 與 `createVideoGifLocally()`；
+     - 主工作台對 `≤ 12 秒` 且 `≤ 40 MB` 的 MP4/MOV/WebM 轉 `.GIF`（支援剪輯區間與倍速）自動改由瀏覽器抽幀＋純 JS LZW `gif-encoder.js` 本機合成，免去 VPS 雙通道 FFmpeg `palettegen`/`paletteuse` 算力消耗，且解碼失敗時自動無縫退回伺服器。
+  2. **全站 70 項工具「最近使用（LRU）」快捷列與 `⌘K` 置頂（`static/text-tools.js`, `static/app.js`, `static/toolbox.js`）**：
+     - 新增 `recordRecentToolEntry()` 與 `prioritizeRecentCommands()`，於 `localStorage` 記錄最近 6 項常用 PDF 與本地百寶箱工具；
+     - 開啟 `⌘K` 空搜尋時常用工具自動浮現最頂端（標記「最近使用」），本地百寶箱頂部同步呈現 `#tb-recent-bar` 一鍵直達列（使用安全物件比對免除選擇器注入）。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`）**：升級至 `litebox-shell-v54`（`app.js?v=51`, `local-engines.js?v=19`, `toolbox.js?v=31`, `text-tools.js?v=15`）。
+  4. **自動化驗證（`tests/test_stage72_local_gif_offload_and_recent_tools.py`）**：於 JSC 實測時間碼解析、剪輯＋2x 倍速 GIF 影格排程與上限夾緊、LRU 去重淘汰與 `⌘K` 置頂排序。
+- **驗證結果**：23/23 測試通過（1.44s）。
+
 
 
 

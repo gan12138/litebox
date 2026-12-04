@@ -4,23 +4,27 @@ import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
   compressVideoLocallyWebm,
+  createVideoGifLocally,
   createVideoStoryboardLocally,
   detectClientCapabilities,
   getLocalSavings,
+  parseClientTimecodeSec,
   probeMediaInBrowser,
   processAudioJobLocally,
   processImageLocally as runLocalImageEngine,
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=18";
+} from "./local-engines.js?v=19";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
   getQuickScenarioPresets,
+  prioritizeRecentCommands,
+  recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=14";
+} from "./text-tools.js?v=15";
 
 const FORMAT_CATALOG = {
   document: {
@@ -355,6 +359,21 @@ function canRunInBrowser(item) {
       Number(item.videoSpeed || 1) === 1
     ) {
       return true;
+    }
+    // 2.5) 短片（≤ 12 秒、≤ 40 MB）→ 動態 GIF：瀏覽器抽幀＋純 JS LZW 直接合成，省下 100% FFmpeg 算力！
+    if (item.action === "convert" && tgt === "gif" && !hasSpatialEdits && item.file.size <= 40 * 1024 * 1024) {
+      const tStart = parseClientTimecodeSec(item.trimStart) || 0;
+      const tEnd = parseClientTimecodeSec(item.trimEnd);
+      const probedDur = Number(item.mediaMeta?.duration || 0);
+      const span =
+        tEnd !== null && tEnd > tStart
+          ? tEnd - tStart
+          : probedDur > 0
+          ? Math.max(0, probedDur - tStart)
+          : 0;
+      if (span > 0 && span <= 12.2) {
+        return true;
+      }
     }
     // 3) 選配瀏覽器本地靜音 WebM 壓縮
     if (!item.localVideoWebm) return false;
@@ -1128,7 +1147,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=30");
+        const mod = await import("./toolbox.js?v=31");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1880,6 +1899,43 @@ async function processItemLocally(item) {
       const res = await processAudioJobLocally(item);
       if (res) updateLocalSavingsBadge();
       return res;
+    }
+    if (item.action === "convert" && tgt === "gif") {
+      const widthMap = { high: 480, balanced: 400, small: 340, tiny: 280, remux: 400 };
+      const fpsMap = { high: 12, balanced: 10, small: 8, tiny: 7, remux: 10 };
+      const res = await createVideoGifLocally(item.file, {
+        encodeFramesToGifBlob,
+        startSec: parseClientTimecodeSec(item.trimStart) || 0,
+        endSec: parseClientTimecodeSec(item.trimEnd) || 0,
+        speed: Number(item.videoSpeed || 1),
+        fps: fpsMap[item.preset] || 10,
+        maxWidth: Math.min(540, item.maxHeight ? Math.round(item.maxHeight * 1.1) : widthMap[item.preset] || 400),
+      });
+      const stem = item.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}.gif`;
+      const blobUrl = URL.createObjectURL(res.blob);
+      const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      updateLocalSavingsBadge();
+      return {
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "video",
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: "gif",
+        original_size: item.file.size,
+        output_filename: outName,
+        output_size: res.blob.size,
+        delta_pct: deltaPct,
+        engine_used: "瀏覽器 LZW 短片轉 GIF（本地零上傳）",
+        note: `${res.width}×${res.height} · ${res.frameCount} 幀（${res.fps} fps）· 零上傳不扣額度`,
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: res.blob,
+        previewType: "image",
+      };
     }
     if (item.localVideoWebm) {
       const maxHMap = { high: 720, balanced: 480, small: 360, tiny: 360, remux: 480 };
@@ -2822,6 +2878,7 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
     state.pdfFiles = state.pdfFiles.slice(0, 1);
   }
   state.pdfTool = nextTool;
+  recordRecentTool("pdf", nextTool, btn.querySelector("strong")?.textContent?.trim() || nextTool);
   document.querySelectorAll("[data-pdf-tool]").forEach((b) => {
     const on = b === btn;
     b.classList.toggle("active", on);
@@ -3156,6 +3213,29 @@ const CMDK_LOCAL_TOOLS = [
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 
+const RECENT_TOOLS_KEY = "litebox_recent_tools_v1";
+
+function loadRecentTools() {
+  try {
+    const raw = localStorage.getItem(RECENT_TOOLS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentTool(kind, target, title = "") {
+  try {
+    const next = recordRecentToolEntry(loadRecentTools(), { kind, target, title }, 6);
+    localStorage.setItem(RECENT_TOOLS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+window.__liteboxRecordRecent = recordRecentTool;
+
 const cmdkState = { open: false, matches: [], activeIdx: 0 };
 
 function buildCommandCatalog() {
@@ -3205,7 +3285,7 @@ function renderCmdkResults() {
   const countEl = $("#cmdk-count");
   if (!listEl) return;
   const q = $("#cmdk-input")?.value || "";
-  cmdkState.matches = searchCommandItems(buildCommandCatalog(), q, 18);
+  cmdkState.matches = prioritizeRecentCommands(buildCommandCatalog(), loadRecentTools(), q, 18);
   if (cmdkState.activeIdx >= cmdkState.matches.length) cmdkState.activeIdx = 0;
   if (countEl) countEl.textContent = `${cmdkState.matches.length} 項結果`;
   if (cmdkState.matches.length === 0) {
@@ -3259,6 +3339,9 @@ async function jumpToToolboxTool(toolId) {
 async function executeCmdkItem(it) {
   if (!it) return;
   toggleCmdkModal(false);
+  if (it.kind === "pdf" || it.kind === "toolbox") {
+    recordRecentTool(it.kind, it.target, it.title);
+  }
   if (it.kind === "mode") {
     document.querySelector(`.mode-tab[data-mode="${it.target}"]`)?.click();
   } else if (it.kind === "pdf") {

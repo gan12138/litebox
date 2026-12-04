@@ -35,7 +35,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=18";
+} from "./local-engines.js?v=19";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -74,7 +74,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=14";
+} from "./text-tools.js?v=15";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -204,6 +204,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" class="chip-btn" data-tb-filter="dev" aria-pressed="false">開發與隱私</button>
       </div>
     </div>
+
+    <div id="tb-recent-bar" class="scenario-row hidden" role="group" aria-label="最近使用的本地工具" style="margin-bottom:8px;"></div>
 
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle" data-tb-cat="image" data-tb-kw="pdf 長圖 拼接 合併 照片">多圖合 PDF / 長圖</button>
@@ -1402,6 +1404,43 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     });
   });
 
+  const tbRecentBar = container.querySelector("#tb-recent-bar");
+  const renderTbRecentBar = () => {
+    if (!tbRecentBar) return;
+    let items = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem("litebox_recent_tools_v1") || "[]");
+      if (Array.isArray(raw)) items = raw.filter((r) => r && r.kind === "toolbox").slice(0, 6);
+    } catch {
+      items = [];
+    }
+    if (!items.length) {
+      tbRecentBar.classList.add("hidden");
+      return;
+    }
+    tbRecentBar.classList.remove("hidden");
+    tbRecentBar.innerHTML =
+      '<span class="scenario-label">最近使用</span>' +
+      items
+        .map(
+          (r) =>
+            `<button type="button" class="scenario-chip" data-tb-jump="${esc(r.target)}">${esc(r.title || r.target)}</button>`
+        )
+        .join("");
+  };
+  tbRecentBar?.addEventListener("click", (e) => {
+    const jBtn = e.target.closest("[data-tb-jump]");
+    if (!jBtn) return;
+    const tabBtn = tbTabsAll.find((b) => b.dataset.tb === jBtn.dataset.tbJump);
+    if (tabBtn) {
+      if (tbSearchIn) tbSearchIn.value = "";
+      activeTbCat = "all";
+      applyTbFilter();
+      tabBtn.click();
+    }
+  });
+  renderTbRecentBar();
+
   tbTabsAll.forEach((btn) => {
     btn.setAttribute("role", "tab");
     btn.setAttribute("aria-selected", String(btn.classList.contains("active")));
@@ -1413,6 +1452,10 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         b.setAttribute("aria-selected", String(on));
       });
       container.querySelectorAll(".tb-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.tbPane !== target));
+      if (typeof window.__liteboxRecordRecent === "function") {
+        window.__liteboxRecordRecent("toolbox", target, btn.textContent.trim());
+        renderTbRecentBar();
+      }
     });
   });
 
