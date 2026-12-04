@@ -11,7 +11,7 @@ const LLM_PROVIDER_DEFAULTS = {
   },
   anthropic: {
     baseUrl: "https://api.anthropic.com",
-    models: ["claude-opus-4-8", "claude-sonnet-4-6"],
+    models: ["claude-sonnet-4-6", "claude-opus-4-6"],
   },
 };
 
@@ -32,7 +32,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function formatBytes(bytes) {
@@ -95,7 +96,9 @@ function hideAdminLoginGate() {
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".admin-nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tab);
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
   });
   ["overview", "tiers", "llm", "users", "invites", "audit"].forEach((name) => {
     $(`#tab-${name}`)?.classList.toggle("hidden", name !== tab);
@@ -475,6 +478,30 @@ $("#ov-diag-copy-btn")?.addEventListener("click", async () => {
     showToast(err.message, true);
   } finally {
     btn.disabled = false;
+  }
+});
+
+$("#ov-cfg-import-input")?.addEventListener("change", async (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = "";
+  if (!f) return;
+  if (f.size > 512 * 1024) {
+    showToast("設定快照檔過大（上限 512 KB）。", true);
+    return;
+  }
+  try {
+    const parsed = JSON.parse(await f.text());
+    if (!confirm(`確定要從「${f.name}」還原系統設定嗎？（既有加密 AI API Key 會自動保留不受影響）`)) return;
+    const res = await apiFetch("/api/admin/settings/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(parsed),
+    });
+    populateSettingsForms(res.settings);
+    showToast(`已安全匯入 ${res.imported_fields} 項系統設定（既有加密 AI 金鑰已保留）`);
+    await loadOverview();
+  } catch (err) {
+    showToast(err.message || "匯入設定 JSON 失敗，請確認檔案格式", true);
   }
 });
 

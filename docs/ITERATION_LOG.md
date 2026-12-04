@@ -875,6 +875,25 @@
   3. **自動化驗證（`tests/test_stage55_llm_ssrf_and_oom_guard.py`）**：實測封鎖 `::ffff:100.100.100.200`、`::ffff:169.254.169.254`、`2002:a9fe:a9fe::1`、CGNAT、URL 內嵌憑證、`file://`，以及 302 重導向、HTML 200 與 6 MB 惡意串流截斷。
 - **驗證結果**：9/9 相關整合與安全測試通過（2.54s）。
 
+---
+
+## Stage 56：管理後台一鍵設定安全匯入遷移＋精確主機比對與非阻塞熱備份
+
+- **時間**：2026-12-05 05:38 (+08:00)
+- **備份分支**：`backup/stage-56-admin-settings-import`
+- **目標**：補齊管理端「匯出設定 (.json) ↔ 匯入還原設定 (.json)」換機遷移閉環，並收緊管理端 `llm_base_url` 儲存檢核與非阻塞熱備份。
+- **核心變更**：
+  1. **設定快照安全匯入（`app/main.py`, `static/admin.html`, `static/admin.js`）**：
+     - 新增 `POST /api/admin/settings/import`（受 `require_admin` 保護），嚴格過濾 `llm_api_key`／`clear_llm_api_key` 等機密欄位確保既有機密金鑰永不被覆蓋或清空，所有欄位皆經由 `runtime_config.update()` 邊界檢核並寫入 `settings_imported` 稽核日誌；
+     - 管理控制台概覽區補上「匯入設定 (.json)」按鈕（前端限 ≤ 512 KB 並附確認對話框），同時修正 `admin.js` 的單引號 HTML 跳脫、`aria-selected` 分頁狀態與 Anthropic 預設模型名稱。
+  2. **精確本機主機檢查與儲存期 SSRF 防呆（`app/runtime_config.py`, `app/main.py`）**：
+     - 修正 `_is_local_llm_url()` 改用 `urlparse().hostname` 精確比對（防 `evil-localhost.com` 誤判並支援 IPv6 `::1`）；
+     - 儲存 `llm_base_url` 時延遲呼叫 `validate_llm_base_url(..., allow_private_hosts=True)`，即刻封殺雲端中繼資料位址同時維持 47.5 MB 閒置冷啟動 RSS；
+     - 將 `GET /api/admin/db/backup` 的 `db.backup_to_path()` 移入 `asyncio.to_thread` 避免阻塞事件迴圈。
+  3. **自動化驗證（`tests/test_stage56_admin_settings_import_and_bounds.py`）**：實測 `_is_local_llm_url`、管理端拒絕雲端中繼資料 URL、完整匯出→竄改密鑰欄位→匯入還原（既有加密金鑰零變動）與未授權攔截。
+- **驗證結果**：18/18 測試通過（2.19s）。
+
+
 
 
 

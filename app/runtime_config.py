@@ -7,6 +7,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from app.config import Settings, settings as default_settings
 from app.db import Database, mask_secret
@@ -48,8 +49,8 @@ def _clean_categories(val: Any, default: tuple[str, ...]) -> list[str]:
 
 
 def _is_local_llm_url(url: str) -> bool:
-    low = (url or "").lower()
-    return any(h in low for h in ("127.0.0.1", "localhost", "host.docker.internal"))
+    host = (urlparse((url or "").strip()).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1", "host.docker.internal")
 
 
 @dataclass
@@ -383,8 +384,10 @@ class RuntimeConfigManager:
 
             if "llm_base_url" in payload and payload["llm_base_url"] is not None:
                 burl = str(payload["llm_base_url"]).strip()
-                if burl and not burl.startswith(("http://", "https://")):
-                    raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
+                if burl:
+                    from app.converters.llm_vision import validate_llm_base_url
+
+                    validate_llm_base_url(burl, allow_private_hosts=True)
                 updates["llm_base_url"] = burl
 
             if "llm_model" in payload and payload["llm_model"] is not None:

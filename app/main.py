@@ -1963,7 +1963,7 @@ async def admin_db_backup(
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        db.backup_to_path(tmp_path)
+        await asyncio.to_thread(db.backup_to_path, tmp_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -2011,6 +2011,43 @@ async def admin_export_settings(
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.post("/api/admin/settings/import")
+async def admin_import_settings(
+    payload: dict[str, Any],
+    request: Request,
+    actor: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    """從先前匯出的設定快照 JSON 安全還原動態系統設定（永不覆蓋或清空既有加密 LLM API Key）。"""
+    raw_settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+    if not isinstance(raw_settings, dict) or not raw_settings:
+        raise HTTPException(status_code=400, detail="無效的設定快照 JSON，請確認檔案格式。")
+
+    forbidden_keys = {
+        "llm_api_key",
+        "llm_api_key_masked",
+        "has_llm_api_key",
+        "preset_llm_ready",
+        "clear_llm_api_key",
+    }
+    safe_subset = {k: v for k, v in raw_settings.items() if k not in forbidden_keys}
+    if not safe_subset:
+        raise HTTPException(status_code=400, detail="快照中未包含任何可還原的系統設定欄位。")
+
+    try:
+        updated = runtime_config.update(safe_subset)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    job_queue.reorder_pending()
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "settings_imported",
+        f"安全匯入系統設定快照（{len(safe_subset)} 欄，已保留既有加密 AI 金鑰）",
+        auth_manager.client_ip(request),
+    )
+    return {"ok": True, "imported_fields": len(safe_subset), "settings": updated.to_admin_dict()}
 
 
 @app.post("/api/admin/settings/reset-defaults")
