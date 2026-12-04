@@ -37,10 +37,12 @@ jobs:
       - name: Sync Python 3.12 dependencies
         run: uv sync --extra dev --python 3.12
 
-      - name: Run CLI health check & pytest
+      - name: Run CLI health & doctor check + full pytest
         run: |
           uv run litebox --version
           uv run litebox check
+          uv run litebox check --json > /dev/null
+          uv run litebox doctor
           uv run pytest -v tests/
 
   docker:

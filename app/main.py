@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-import pymupdf
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -946,10 +945,12 @@ async def create_job(
             on_expired=job_queue.mark_expired,
         )
 
-        # 4. 若使用伺服器預設 LLM，於入隊前快速讀取實際頁數並精準扣減頁數配額
+        # 4. 若使用伺服器預設 LLM，於入隊前快速讀取實際頁數並精準扣減頁數配額（延遲載入 PyMuPDF 維持極低冷啟動記憶體）
         if use_server_llm:
             if source_ext == "pdf":
-                pdf_probe = pymupdf.open(str(input_path))
+                from app.converters.pdf_tools import _safe_open_pdf
+
+                pdf_probe = _safe_open_pdf(input_path)
                 try:
                     llm_pages_charged = len(pdf_probe)
                 finally:

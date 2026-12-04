@@ -753,6 +753,20 @@
   4. **自動化驗證（`tests/test_stage47_client_memory_and_safari_guard.py`）**：透過 JSC 實測 48MP 照片與 `2000×40000` 超長拼接縮放精準度、`releaseCanvas` 歸零行為，並新增全站 10 份 JS 模組永久語法防呆檢查。
 - **驗證結果**：17/17 測試通過（1.45s）。
 
+---
+
+## Stage 48：FastAPI 冷啟動記憶體直降 37.7%（76.2 → 47.5 MB）＋永久閒置 RSS 回歸守衛與 CI 強化
+
+- **時間**：2026-12-05 05:18 (+08:00)
+- **備份分支**：`backup/stage-48-idle-rss-and-ci`
+- **目標**：清查後端冷啟動重型模組載入與檔案控點關閉守則，鎖定極致 1C1G VPS 閒置記憶體紅線，並同步強化 GitHub Actions CI。
+- **核心變更**：
+  1. **解除 `app/main.py` 頂層 `import pymupdf` 瓶頸（`app/main.py`）**：將全檔僅在預設 LLM 探測 PDF 頁數時使用的 `pymupdf` 改為延遲載入並套用 `_safe_open_pdf()`（一併消除路徑外洩風險），使獨立子行程冷啟動 `import app.main` 之主行程 RSS 由 **76.2 MB 直降為 47.5 MB**（省下 **28.7 MB / -37.7%**），冷啟動時間由 234 ms 降至 189 ms，開機零載入 PyMuPDF／Pillow／docx／pptx／ONNX／NumPy！
+  2. **永久閒置 RSS 與重型匯入隔離回歸測試（`tests/test_stage48_rss_and_isolation.py`）**：每次 pytest 均啟動乾淨獨立 Python 子行程驗證 `import app.main` 符合 `ocr_isolated == True`、`heavy_loaded == []`、且 `process_rss_mb < 75.0 MB`，同時驗證 `python -m app check --json` 與 `doctor --json` 維持極輕量。
+  3. **CI 流水線強化（`.github/workflows/ci-and-docker.yml`）**：於自動化測試階段補入 `litebox check --json` 與 `litebox doctor` 健檢關卡。
+- **驗證結果**：9/9 測試通過（1.07s），實測 FastAPI 冷啟動 RSS 47.5 MB。
+
+
 
 
 
