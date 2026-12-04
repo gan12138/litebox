@@ -430,6 +430,10 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="page_numbers"><strong>自動加頁碼</strong><span>底部自訂格式與起號</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="nup"><strong>多頁合一縮印</strong><span>2合1／4合1 講義排版</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="remove_blank"><strong>移除空白頁</strong><span>自動清除掃描全白頁</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="crop_margins"><strong>自動裁切白邊</strong><span>無損放大閱讀區域</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="grayscale"><strong>灰階省墨列印</strong><span>彩色 PDF 轉黑白省墨</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
@@ -487,6 +491,14 @@
             </select>
             <input id="pt-pagenum-start" type="number" min="1" max="9999" value="1" class="text-input mono" style="width:90px;" title="起始頁碼" />
           </div>
+        </div>
+        <div id="pt-opt-nup" class="form-field hidden">
+          <label class="field-label" for="pt-nup-layout">多頁合一縮印版型（純向量高清晰）</label>
+          <select id="pt-nup-layout" class="select-input">
+            <option value="2up" selected>2 合 1（A4 橫向並排，最適合簡報／文件）</option>
+            <option value="4up">4 合 1（A4 直向 2×2 四格講義）</option>
+            <option value="6up">6 合 1（A4 橫向 3×2 精簡講義）</option>
+          </select>
         </div>
         <div id="pt-opt-pass" class="form-field hidden">
           <label class="field-label" for="pt-password" id="pt-pass-label">PDF 密碼（處理完立刻從伺服器記憶體銷毀）</label>
@@ -573,6 +585,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=17"></script>
+  <script type="module" src="/static/app.js?v=18"></script>
 </body>
 </html>

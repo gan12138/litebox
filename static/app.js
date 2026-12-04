@@ -2463,12 +2463,24 @@ function syncPdfToolUi() {
 
   $("#pt-opt-range").classList.toggle(
     "hidden",
-    !["split", "rotate", "watermark", "page_numbers", "to_image", "to_images_zip", "extract_images"].includes(tool)
+    ![
+      "split",
+      "rotate",
+      "watermark",
+      "page_numbers",
+      "nup",
+      "crop_margins",
+      "grayscale",
+      "to_image",
+      "to_images_zip",
+      "extract_images",
+    ].includes(tool)
   );
   $("#pt-opt-angle").classList.toggle("hidden", tool !== "rotate");
   $("#pt-opt-wm-text").classList.toggle("hidden", tool !== "watermark");
   $("#pt-opt-wm-op").classList.toggle("hidden", tool !== "watermark");
   $("#pt-opt-pagenum")?.classList.toggle("hidden", tool !== "page_numbers");
+  $("#pt-opt-nup")?.classList.toggle("hidden", tool !== "nup");
   $("#pt-opt-pass").classList.toggle("hidden", !["encrypt", "decrypt"].includes(tool));
   $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
 
@@ -2643,6 +2655,7 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   fd.append("page_num_pos", $("#pt-pagenum-pos")?.value || "bottom-center");
   fd.append("page_num_format", $("#pt-pagenum-fmt")?.value || "slash");
   fd.append("page_num_start", $("#pt-pagenum-start")?.value || "1");
+  fd.append("nup_layout", $("#pt-nup-layout")?.value || "2up");
   fd.append("pdf_password", $("#pt-password")?.value || "");
   fd.append("image_format", $("#pt-img-format")?.value || "jpg");
   fd.append("image_dpi", $("#pt-img-dpi")?.value || "144");

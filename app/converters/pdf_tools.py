@@ -33,6 +33,10 @@ VALID_PDF_TOOLS = (
     "rotate",
     "watermark",
     "page_numbers",
+    "nup",
+    "remove_blank",
+    "crop_margins",
+    "grayscale",
     "encrypt",
     "decrypt",
     "to_image",
@@ -46,6 +50,7 @@ VALID_PDF_TOOLS = (
 MAX_STITCH_PAGES = 15
 MAX_STITCH_HEIGHT_PX = 24000
 MAX_ZIP_PAGES = 40
+MAX_GRAYSCALE_PAGES = 60
 MAX_EXTRACT_IMAGES = 120
 MAX_EXTRACT_TOTAL_BYTES = 80 * 1024 * 1024
 
@@ -667,6 +672,220 @@ def _tool_extract_office_media(src_path: Path, output_path: Path, job: JobRecord
     return "OOXML 零耗能原圖提取引擎", f"已自文件無損提取 {extracted} 個原始嵌入媒體檔"
 
 
+def _tool_nup(
+    src_path: Path,
+    output_path: Path,
+    layout: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純向量多頁合一縮印講義（2合1 / 4合1 / 6合1），使用 show_pdf_page 保持 100% 向量清晰度。"""
+    layouts: dict[str, tuple[int, int, float, float, str]] = {
+        "2up": (2, 1, 841.89, 595.28, "2 合 1（A4 橫向並排）"),
+        "4up": (2, 2, 595.28, 841.89, "4 合 1（A4 直向 2×2）"),
+        "6up": (3, 2, 841.89, 595.28, "6 合 1（A4 橫向 3×2）"),
+    }
+    key = (layout or "2up").lower().strip()
+    cols, rows, sheet_w, sheet_h, label = layouts.get(key, layouts["2up"])
+    per_sheet = cols * rows
+    margin = 20.0
+    gap = 10.0
+
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        indices = parse_page_spec(page_range, len(src))
+        cell_w = (sheet_w - margin * 2 - gap * (cols - 1)) / cols
+        cell_h = (sheet_h - margin * 2 - gap * (rows - 1)) / rows
+        total_sheets = max(1, math.ceil(len(indices) / per_sheet))
+
+        for s_idx in range(total_sheets):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            sheet = out.new_page(width=sheet_w, height=sheet_h)
+            chunk = indices[s_idx * per_sheet : (s_idx + 1) * per_sheet]
+            for pos, pno in enumerate(chunk):
+                r = pos // cols
+                c = pos % cols
+                x0 = margin + c * (cell_w + gap)
+                y0 = margin + r * (cell_h + gap)
+                cell = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+                sheet.show_pdf_page(cell, src, pno, keep_proportion=True)
+                sheet.draw_rect(cell, color=(0.82, 0.85, 0.90), width=0.5)
+            job.progress_pct = min(95, max(5, int(((s_idx + 1) / total_sheets) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 向量講義縮印引擎", f"已將 {len(indices)} 頁縮印為 {total_sheets} 張 {label}"
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_remove_blank(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """超低耗能自動偵測並移除掃描件全白頁（先檢文字，再以 36 DPI 灰階抽樣判別非白像素比例）。"""
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        kept: list[int] = []
+        removed_pages: list[int] = []
+        low_mat = fitz.Matrix(0.5, 0.5)  # 36 DPI，單頁灰階僅約 10 KB
+
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = src[pno]
+            text = (page.get_text("text") or "").strip()
+            if len(text) >= 4:
+                kept.append(pno)
+            else:
+                pix = page.get_pixmap(matrix=low_mat, colorspace=fitz.csGRAY, alpha=False)
+                samples = pix.samples
+                n_pix = max(1, len(samples))
+                # 計算明顯非白色（灰階值 < 245）的像素比例
+                dark = sum(1 for b in samples if b < 245)
+                pix = None
+                if (dark / n_pix) >= 0.004:
+                    kept.append(pno)
+                else:
+                    removed_pages.append(pno + 1)
+            job.progress_pct = min(92, max(5, int(((pno + 1) / max(1, total)) * 92)))
+
+        if not kept:
+            raise ValueError("所有頁面皆判定為空白頁，已中止處理以避免產出空檔案。")
+
+        for pno in kept:
+            out.insert_pdf(src, from_page=pno, to_page=pno)
+        out.save(str(output_path), garbage=4, deflate=True)
+        if not removed_pages:
+            return "PyMuPDF 空白頁偵測引擎", f"掃描全部 {total} 頁皆含有效內容，未移除任何頁面"
+        sample_list = ", ".join(str(p) for p in removed_pages[:8])
+        more = "…" if len(removed_pages) > 8 else ""
+        return (
+            "PyMuPDF 空白頁偵測引擎",
+            f"原 {total} 頁 → 已自動移除 {len(removed_pages)} 張空白頁（第 {sample_list}{more} 頁），保留 {len(kept)} 頁",
+        )
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_crop_margins(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """向量無損自動裁切 PDF 四周過寬白邊（調整 CropBox，不重編碼、畫質零損）。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = sorted(set(parse_page_spec(page_range, total)))
+        cropped_cnt = 0
+        padding = 14.0
+
+        for i, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            media = page.mediabox
+            union: fitz.Rect | None = None
+
+            def _expand(r: fitz.Rect) -> None:
+                nonlocal union
+                if r.is_empty or r.is_infinite:
+                    return
+                clipped = r & media
+                if clipped.is_empty:
+                    return
+                union = clipped if union is None else (union | clipped)
+
+            for blk in page.get_text("blocks"):
+                if len(blk) >= 5 and str(blk[4]).strip():
+                    _expand(fitz.Rect(blk[0], blk[1], blk[2], blk[3]))
+            for img in page.get_images(full=True):
+                try:
+                    for bbox in page.get_image_rects(img[0]):
+                        _expand(bbox)
+                except Exception:
+                    pass
+            for drw in page.get_drawings():
+                r = drw.get("rect")
+                if r:
+                    # 忽略滿版背景外框以免抵銷裁切
+                    if r.width < media.width * 0.96 or r.height < media.height * 0.96:
+                        _expand(r)
+
+            if union is not None and union.width >= 36 and union.height >= 36:
+                target = fitz.Rect(
+                    max(media.x0, union.x0 - padding),
+                    max(media.y0, union.y0 - padding),
+                    min(media.x1, union.x1 + padding),
+                    min(media.y1, union.y1 + padding),
+                )
+                if target.width >= 48 and target.height >= 48:
+                    page.set_cropbox(target)
+                    cropped_cnt += 1
+            job.progress_pct = min(95, max(5, int(((i + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 向量無損切邊引擎", f"已自動裁切 {cropped_cnt} / {len(indices)} 頁的四周多餘白邊"
+    finally:
+        doc.close()
+
+
+def _tool_grayscale(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    dpi: int,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """將彩色 PDF 轉為清晰純灰階省墨列印版（逐頁釋放 Pixmap，維持 1C1G 低記憶體）。"""
+    eff_dpi = max(96, min(180, int(dpi or 144)))
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        indices = parse_page_spec(page_range, len(src))
+        if len(indices) > MAX_GRAYSCALE_PAGES:
+            raise ValueError(
+                f"為保護 1C1G 伺服器效能，PDF 灰階化單次上限為 {MAX_GRAYSCALE_PAGES} 頁（目前 {len(indices)} 頁），請指定頁碼範圍。"
+            )
+        zoom = eff_dpi / 72.0
+        matrix = fitz.Matrix(zoom, zoom)
+
+        for idx, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            src_page = src[pno]
+            rect = src_page.rect
+            pix = src_page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+            im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            pix = None
+            buf = io.BytesIO()
+            try:
+                im.save(buf, format="JPEG", quality=82, optimize=True)
+            finally:
+                im.close()
+            new_page = out.new_page(width=rect.width, height=rect.height)
+            new_page.insert_image(new_page.rect, stream=buf.getvalue())
+            job.progress_pct = min(95, max(5, int(((idx + 1) / len(indices)) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 灰階省墨列印引擎", f"已將 {len(indices)} 頁轉為純灰階省墨 PDF（{eff_dpi} DPI）"
+    finally:
+        out.close()
+        src.close()
+
+
 def _tool_images_to_pdf(input_paths: list[Path], output_path: Path, job: JobRecord) -> tuple[str, str]:
     if not input_paths:
         raise ValueError("請至少上傳 1 張圖片。")
@@ -724,6 +943,10 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "rotate": "_rotated",
         "watermark": "_watermarked",
         "page_numbers": "_numbered",
+        "nup": "_nup",
+        "remove_blank": "_noblank",
+        "crop_margins": "_cropped",
+        "grayscale": "_gray",
         "encrypt": "_protected",
         "decrypt": "_unlocked",
         "to_image": "_pages",
@@ -773,6 +996,28 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             str(opts.get("page_num_pos") or "bottom-center"),
             str(opts.get("page_num_format") or "slash"),
             int(opts.get("page_num_start") or 1),
+            password,
+            job,
+        )
+    elif tool == "nup":
+        eng, note = _tool_nup(
+            job.input_path,
+            output_path,
+            str(opts.get("nup_layout") or "2up"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "remove_blank":
+        eng, note = _tool_remove_blank(job.input_path, output_path, password, job)
+    elif tool == "crop_margins":
+        eng, note = _tool_crop_margins(job.input_path, output_path, page_range, password, job)
+    elif tool == "grayscale":
+        eng, note = _tool_grayscale(
+            job.input_path,
+            output_path,
+            page_range,
+            int(opts.get("image_dpi") or 144),
             password,
             job,
         )

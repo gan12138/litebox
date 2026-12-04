@@ -283,6 +283,22 @@
   3. **JSC 自動化實測與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：新增 `test_js_stage16_mosaic_crop_and_palette_extractor` 驗證像素平均精準度、遮條與裁切座標，並同步靜態資源版本至 `litebox-shell-v19`。
 - **驗證結果**：7/7 測試通過（1.19s），所有 JS 模組語法零錯誤。
 
+---
+
+## Stage 17：PDF 瑞士刀工具箱 v3（多頁合一向量講義縮印、自動移除空白頁、無損切白邊與灰階省墨列印）
+
+- **時間**：2026-12-05 03:51 (+08:00)
+- **備份分支**：`backup/stage-17-pdf-toolkit-v3`
+- **目標**：零額外依賴擴充至 17 項 PDF／Office 工具，滿足學生講義縮印、掃描檔自動去白頁、平板切邊閱讀與省墨黑白列印需求。
+- **核心變更**：
+  1. **4 項純 PyMuPDF 低載新工具（`app/converters/pdf_tools.py`, `app/main.py`）**：
+     - `nup`：透過 `show_pdf_page` 向量縮印 2合1（A4 橫向）、4合1（A4 直向 2×2）與 6合1（A4 橫向 3×2），畫質 100% 無損清晰。
+     - `remove_blank`：先檢文字再以 36 DPI 灰階抽樣（單頁僅 ~10 KB 記憶體）偵測非白像素低於 0.4% 的全白掃描頁並自動刪除（全白檔案友善攔截）。
+     - `crop_margins`：彙整文字區塊、圖片外框與非背景向量繪圖計算緊密外框並無損調整 `CropBox`。
+     - `grayscale`：逐頁渲染 `csGRAY` 並即刻釋放 Pixmap，產出黑白省墨 PDF（上限 60 頁保護 1C1G）。
+  2. **前後端整合與實測（`static/index.html`, `static/app.js`, `static/sw.js`, `tests/test_stage17_pdf_v3.py`）**：補齊工具卡片與版型選單，同步快取至 `litebox-shell-v20`，並以 PyMuPDF＋Pillow 實測驗證向量保留、頁數減少、CropBox 縮小與像素純灰階。
+- **驗證結果**：8/8 測試通過（1.75s）。
+
 
 
 
