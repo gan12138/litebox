@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 from pathlib import Path
 from typing import Any
 
@@ -8,12 +9,15 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSeq
 import pillow_heif
 
 from app.converters import IMAGE_OUTPUT_EXTS, normalize_ext
-from app.queue_manager import JobRecord
+from app.queue_manager import JobCancelledError, JobRecord
 
 # 註冊 Apple HEIC/HEIF 讀寫支援，並設定像素上限以保護 1C1G 記憶體免受解壓炸彈攻擊
 pillow_heif.register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 80_000_000
 MAX_ANIM_FRAMES = 180
+# 動態圖多幀 RGBA 駐留記憶體預算（80 MB），防止 1080p×180 幀動畫在 1C1G VPS 觸發 OOM
+MAX_ANIM_RGBA_BYTES = 80 * 1024 * 1024
+OCR_MAX_IMAGE_DIM = 2800
 
 QUALITY_PRESETS = {
     "high": 88,
@@ -28,8 +32,20 @@ def _normalize_high_bit_depth(img: Image.Image) -> Image.Image:
         return img.point(lambda p: p * (1.0 / 256.0)).convert("L")
     if img.mode == "F":
         lo, hi = img.getextrema()
-        span = max(1e-6, float(hi) - float(lo))
-        return img.point(lambda p: (p - float(lo)) * (255.0 / span)).convert("L")
+        lo_f, hi_f = float(lo), float(hi)
+        if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
+            raw = list(img.getdata())
+            finite = [v for v in raw if math.isfinite(v)]
+            lo_f = min(finite) if finite else 0.0
+            hi_f = max(finite) if finite else 255.0
+            span = max(1e-6, hi_f - lo_f)
+            scaled = bytes(
+                0 if not math.isfinite(v) else max(0, min(255, int((v - lo_f) * (255.0 / span))))
+                for v in raw
+            )
+            return Image.frombytes("L", img.size, scaled)
+        span = max(1e-6, hi_f - lo_f)
+        return img.point(lambda p: (p - lo_f) * (255.0 / span)).convert("L")
     return img
 
 
@@ -222,6 +238,41 @@ def _enhance_document_scan(img: Image.Image) -> Image.Image:
     return gray.convert("RGB")
 
 
+def _compute_anim_safe_max_dim(
+    width: int,
+    height: int,
+    kept_frames: int,
+    requested_max_dim: int,
+    target_ext: str,
+    *,
+    max_rgba_bytes: int = MAX_ANIM_RGBA_BYTES,
+) -> tuple[int, bool]:
+    """依保留幀數與 1C1G 記憶體預算計算安全單幀最大邊長，避免多幀高解析動畫撐爆 RAM。"""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    frames = max(1, int(kept_frames))
+    eff_max = requested_max_dim if requested_max_dim > 0 else 0
+    if target_ext == "webp":
+        eff_max = min(eff_max, 16383) if eff_max > 0 else 16383
+
+    # 先套用使用者指定或格式規範的最大邊長計算實際尺寸
+    cur_w, cur_h = w, h
+    if eff_max > 0 and max(cur_w, cur_h) > eff_max:
+        ratio = eff_max / max(cur_w, cur_h)
+        cur_w = max(1, int(cur_w * ratio))
+        cur_h = max(1, int(cur_h * ratio))
+
+    total_rgba_bytes = frames * cur_w * cur_h * 4
+    budget_clamped = False
+    if total_rgba_bytes > max_rgba_bytes:
+        scale = math.sqrt(max_rgba_bytes / float(total_rgba_bytes))
+        safe_longest = max(64, int(max(cur_w, cur_h) * scale))
+        eff_max = min(eff_max, safe_longest) if eff_max > 0 else safe_longest
+        budget_clamped = True
+
+    return eff_max, budget_clamped
+
+
 def _save_animated_sequence(
     src_img: Image.Image,
     output_path: Path,
@@ -230,31 +281,50 @@ def _save_animated_sequence(
     quality: int,
     max_dim: int,
     rotate_deg: int,
-) -> tuple[int, tuple[int, int]]:
-    """逐幀保留動態 GIF / 動態 WebP 的動畫、延遲與循環設定，並限制總幀數保護 1C1G 記憶體。"""
+    job: JobRecord | None = None,
+    max_rgba_bytes: int = MAX_ANIM_RGBA_BYTES,
+) -> tuple[int, tuple[int, int], bool]:
+    """逐幀保留動態 GIF / 動態 WebP 的動畫、延遲與循環設定，並限制總幀數與總像素保護 1C1G 記憶體。"""
     total_frames = max(1, int(getattr(src_img, "n_frames", 1) or 1))
     step = max(1, (total_frames + MAX_ANIM_FRAMES - 1) // MAX_ANIM_FRAMES)
+    kept_est = max(1, (total_frames + step - 1) // step)
     loop = int(src_img.info.get("loop", 0) or 0)
+
+    src_w, src_h = src_img.size
+    if rotate_deg in (90, 270):
+        src_w, src_h = src_h, src_w
+    eff_max_dim, budget_clamped = _compute_anim_safe_max_dim(
+        src_w,
+        src_h,
+        kept_est,
+        max_dim,
+        target_ext,
+        max_rgba_bytes=max_rgba_bytes,
+    )
 
     frames: list[Image.Image] = []
     durations: list[int] = []
-    for idx, raw_frame in enumerate(ImageSequence.Iterator(src_img)):
-        if idx % step != 0:
-            continue
-        frame = raw_frame.convert("RGBA")
-        if rotate_deg in (90, 180, 270):
-            frame = frame.rotate(-rotate_deg, expand=True)
-        if max_dim > 0 and max(frame.size) > max_dim:
-            frame.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-        dur = int(raw_frame.info.get("duration", src_img.info.get("duration", 100)) or 100)
-        durations.append(max(20, min(5000, dur * step)))
-        frames.append(frame)
-
-    if not frames:
-        raise ValueError("無法解析動態圖片影格。")
-
-    out_size = frames[0].size
     try:
+        for idx, raw_frame in enumerate(ImageSequence.Iterator(src_img)):
+            if job is not None and job.is_cancelled():
+                raise JobCancelledError("任務已被使用者手動取消。")
+            if idx % step != 0:
+                continue
+            frame = raw_frame.convert("RGBA")
+            if rotate_deg in (90, 180, 270):
+                rotated = frame.rotate(-rotate_deg, expand=True)
+                frame.close()
+                frame = rotated
+            if eff_max_dim > 0 and max(frame.size) > eff_max_dim:
+                frame.thumbnail((eff_max_dim, eff_max_dim), Image.Resampling.LANCZOS)
+            dur = int(raw_frame.info.get("duration", src_img.info.get("duration", 100)) or 100)
+            durations.append(max(20, min(5000, dur * step)))
+            frames.append(frame)
+
+        if not frames:
+            raise ValueError("無法解析動態圖片影格。")
+
+        out_size = frames[0].size
         if target_ext == "webp":
             frames[0].save(
                 output_path,
@@ -286,21 +356,29 @@ def _save_animated_sequence(
         for fr in frames:
             fr.close()
 
-    return len(durations), out_size
+    return len(durations), out_size, budget_clamped
 
 
 def process_image(job: JobRecord) -> dict[str, Any]:
     opts = job.options or {}
     preset = str(opts.get("preset") or "balanced").lower()
+    def _safe_int(val: Any, default: int = 0) -> int:
+        if isinstance(val, bool) or val is None or str(val).strip() == "":
+            return default
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return default
+
     raw_quality = opts.get("quality")
-    if raw_quality is not None and str(raw_quality).strip() != "":
-        quality = max(10, min(95, int(raw_quality)))
+    if not isinstance(raw_quality, bool) and raw_quality is not None and str(raw_quality).strip() != "":
+        quality = max(10, min(95, _safe_int(raw_quality, QUALITY_PRESETS.get(preset, 75))))
     else:
         quality = QUALITY_PRESETS.get(preset, 75)
 
-    max_dim = max(0, int(opts.get("max_dimension") or 0))
-    target_kb = max(0, min(20_480, int(opts.get("target_kb") or 0)))
-    rotate_deg = int(opts.get("rotate_deg") or 0) % 360
+    max_dim = max(0, min(16384, _safe_int(opts.get("max_dimension"), 0)))
+    target_kb = max(0, min(20_480, _safe_int(opts.get("target_kb"), 0)))
+    rotate_deg = _safe_int(opts.get("rotate_deg"), 0) % 360
     auto_trim = bool(opts.get("auto_trim", False))
     doc_enhance = bool(opts.get("doc_enhance", False))
     strip_exif = bool(opts.get("strip_exif", True))
@@ -350,6 +428,9 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                 with Image.open(job.input_path) as src_img:
                     src_img.load()
                     transposed = _flatten_to_rgb(ImageOps.exif_transpose(src_img))
+                    if max(transposed.size) > OCR_MAX_IMAGE_DIM:
+                        transposed = transposed.copy()
+                        transposed.thumbnail((OCR_MAX_IMAGE_DIM, OCR_MAX_IMAGE_DIM), Image.Resampling.LANCZOS)
                     buf = io.BytesIO()
                     transposed.save(buf, format="PNG")
                     w, h = transposed.size
@@ -359,10 +440,12 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                 raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
             tmp_pdf = work_dir / "img_page.pdf"
             pdoc = pymupdf.open()
-            page = pdoc.new_page(width=max(200.0, w * 72.0 / 150.0), height=max(200.0, h * 72.0 / 150.0))
-            page.insert_image(page.rect, stream=buf.getvalue())
-            pdoc.save(str(tmp_pdf))
-            pdoc.close()
+            try:
+                page = pdoc.new_page(width=max(200.0, w * 72.0 / 150.0), height=max(200.0, h * 72.0 / 150.0))
+                page.insert_image(page.rect, stream=buf.getvalue())
+                pdoc.save(str(tmp_pdf))
+            finally:
+                pdoc.close()
             eng, note = convert_pdf_to_docx(tmp_pdf, output_path, work_dir, pdf_mode="ocr", job=job)
             return {
                 "output_path": output_path,
@@ -389,15 +472,18 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             # 若來源為動態 GIF / 動態 WebP 且目標同樣支援動畫（WebP / GIF），完整保留多幀動畫與延遲！
             is_animated = bool(getattr(src_img, "is_animated", False) and getattr(src_img, "n_frames", 1) > 1)
             if is_animated and target_ext in ("webp", "gif") and not auto_trim and not doc_enhance:
-                frame_cnt, (aw, ah) = _save_animated_sequence(
+                frame_cnt, (aw, ah), budget_clamped = _save_animated_sequence(
                     src_img,
                     output_path,
                     target_ext,
                     quality=quality,
                     max_dim=max_dim,
                     rotate_deg=rotate_deg,
+                    job=job,
                 )
                 note_parts.append(f"完整保留 {frame_cnt} 幀動畫（{aw}×{ah}）")
+                if budget_clamped:
+                    note_parts.append("已自動啟動 1C1G 記憶體保護微縮")
                 if is_compress and target_ext == normalize_ext(job.source_ext) and max_dim == 0 and rotate_deg == 0:
                     if output_path.stat().st_size >= job.input_path.stat().st_size:
                         import shutil
@@ -515,8 +601,12 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                 note_parts.append(png_note)
 
         elif target_ext == "gif":
-            pal = _preserve_alpha_mode(img).convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
-            pal.save(output_path, format="GIF", optimize=True)
+            # 靜態圖先合成至白底 RGB 再建構自適應 256 色調色盤，避免透明 PNG 轉 GIF 出現黑底光暈
+            pal = _flatten_to_rgb(img).convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
+            try:
+                pal.save(output_path, format="GIF", optimize=True)
+            finally:
+                pal.close()
 
         elif target_ext == "bmp":
             _flatten_to_rgb(img).save(output_path, format="BMP")

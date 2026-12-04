@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def test_stage14_gzip_cache_headers_and_oom_memory_guard(monkeypatch):
         r_root = client.get("/")
         assert r_root.status_code == 200
         assert "no-cache" in (r_root.headers.get("cache-control") or "")
-        assert "/static/theme.js?v=1" in r_root.text
+        assert re.search(r"/static/theme\.js\?v=\d+", r_root.text)
 
         # 3. 模擬 1C1G 容器記憶體達 97%（僅剩 25 MB），驗證主動 OOM 守衛回 503
         monkeypatch.setattr(

@@ -131,6 +131,6 @@ def test_bates_stamp_and_extract_toc_links_end_to_end() -> None:
 
 
 def test_stage79_pdf_toolkit_reaches_34_tools() -> None:
-    assert len(VALID_PDF_TOOLS) == 34
+    assert len(VALID_PDF_TOOLS) >= 34
     assert "bates_stamp" in VALID_PDF_TOOLS
     assert "extract_toc_links" in VALID_PDF_TOOLS

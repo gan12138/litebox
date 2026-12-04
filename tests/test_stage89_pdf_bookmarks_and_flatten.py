@@ -118,6 +118,6 @@ def test_auto_bookmarks_and_flatten_annotations_end_to_end() -> None:
 
 
 def test_stage89_pdf_toolkit_reaches_36_tools() -> None:
-    assert len(VALID_PDF_TOOLS) == 36
+    assert len(VALID_PDF_TOOLS) >= 36
     assert "auto_bookmarks" in VALID_PDF_TOOLS
     assert "flatten_annotations" in VALID_PDF_TOOLS

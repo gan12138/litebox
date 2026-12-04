@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import select
@@ -114,34 +115,61 @@ def _probe_audio_duration(ffmpeg_bin: str, src: Path) -> float | None:
     return None
 
 
+def _clamp_sample_rate(raw_rate: Any, default: int = 44100) -> int:
+    """安全驗證並限制音訊取樣率於 8000–48000 Hz 內，防止異常參數造成 FFmpeg 失敗。"""
+    if isinstance(raw_rate, bool) or raw_rate is None or str(raw_rate).strip() == "":
+        return default
+    try:
+        val = int(float(raw_rate))
+    except (TypeError, ValueError):
+        return default
+    if val <= 0:
+        return default
+    return max(8000, min(48000, val))
+
+
 def _clamp_audio_speed(raw_speed: Any) -> float:
+    if isinstance(raw_speed, bool):
+        return 1.0
     try:
         val = float(raw_speed if raw_speed not in (None, "") else 1.0)
     except (TypeError, ValueError):
         return 1.0
-    if val < 0.5 or val > 2.0:
+    if not math.isfinite(val) or val < 0.5 or val > 2.0:
         raise ValueError("語音倍速僅支援 0.5x 至 2.0x 之間。")
     return round(val, 2)
 
 
 def _clamp_audio_fade(raw_fade: Any) -> float:
+    if isinstance(raw_fade, bool):
+        return 0.0
     try:
         val = float(raw_fade if raw_fade not in (None, "") else 0.0)
     except (TypeError, ValueError):
         return 0.0
-    if val < 0.0 or val > 10.0:
+    if not math.isfinite(val) or val < 0.0 or val > 10.0:
         raise ValueError("音訊淡入淡出秒數須介於 0 至 10 秒之間。")
     return round(val, 2)
 
 
 def _clamp_audio_gain_db(raw_gain: Any) -> float:
+    if isinstance(raw_gain, bool):
+        return 0.0
     try:
         val = float(raw_gain if raw_gain not in (None, "") else 0.0)
     except (TypeError, ValueError):
         return 0.0
-    if val < -20.0 or val > 20.0:
+    if not math.isfinite(val) or val < -20.0 or val > 20.0:
         raise ValueError("音量增益須介於 -20 dB 至 +20 dB 之間。")
     return round(val, 1)
+
+
+def _sanitize_ffmpeg_reason(stderr_text: str) -> str:
+    """萃取 FFmpeg 最後錯誤行並清除伺服器本機檔案路徑，避免洩漏暫存目錄資訊。"""
+    err_tail = (stderr_text or "").strip().splitlines()
+    raw = err_tail[-1] if err_tail else "FFmpeg 轉檔失敗"
+    cleaned = re.sub(r"(?:/[\w.\-\u4e00-\u9fff]+)+", "<file>", raw)
+    return cleaned[:240]
 
 
 def _build_ffmpeg_args(
@@ -422,7 +450,7 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     preset = AUDIO_PRESETS.get(preset_key, AUDIO_PRESETS["balanced"])
 
     bitrate = str(opts.get("bitrate") or preset["bitrate"]).strip()
-    sample_rate = int(opts.get("sample_rate") or preset["sample_rate"])
+    sample_rate = _clamp_sample_rate(opts.get("sample_rate"), int(preset["sample_rate"]))
     mono = bool(opts.get("mono")) if opts.get("mono") is not None else bool(preset["mono"])
     is_compress = job.action == "compress"
 
@@ -538,6 +566,8 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
 
     # 若在 macOS 上遇到極少見的 Apple 專屬編碼 CAF/M4A 導致 FFmpeg 無法直接解碼，自動嘗試 afconvert 中繼轉 WAV
     if returncode != 0 and shutil.which("afconvert"):
+        if job.is_cancelled():
+            raise JobCancelledError("任務已被使用者手動取消。")
         intermediate_wav = job.job_dir / "_afconvert_bridge.wav"
         af_timeout = _effective_audio_timeout()
         af_proc = subprocess.run(
@@ -579,9 +609,9 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         low = (stderr_text or "").lower()
         if "invalid data found" in low or "moov atom not found" in low:
             raise ValueError("音訊檔案可能已損毀或格式不完整，無法解碼處理。")
-        err_tail = (stderr_text or "").strip().splitlines()
-        reason = err_tail[-1] if err_tail else "FFmpeg 轉檔失敗"
-        raise RuntimeError(f"語音處理失敗：{reason}")
+        if "does not contain any stream" in low or "matches no streams" in low or "no audio" in low:
+            raise ValueError("此檔案不含有效的音訊軌，無法轉換。")
+        raise RuntimeError(f"語音處理失敗：{_sanitize_ffmpeg_reason(stderr_text)}")
 
     # 若為單純同格式壓縮（無剪輯／變速／增益／淡入淡出／響度調整）且輸出反大於原檔，自動保留原檔避免越壓越大
     no_audio_edits = (

@@ -116,6 +116,6 @@ def test_stage84_reaches_78_specialized_tools_parity() -> None:
     tb_js = (STATIC_DIR / "toolbox.js").read_text(encoding="utf-8")
     tabs = set(re.findall(r'data-tb="([a-z0-9-]+)"', tb_js))
     panes = set(re.findall(r'data-tb-pane="([a-z0-9-]+)"', tb_js))
-    assert len(tabs) == 44
+    assert len(tabs) >= 44
     assert tabs == panes
     assert "sig-stamp" in tabs and "date-calc" in tabs

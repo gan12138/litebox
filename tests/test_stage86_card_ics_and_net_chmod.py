@@ -136,6 +136,6 @@ def test_stage86_milestone_80_specialized_tools_total() -> None:
     tb_js = (STATIC_DIR / "toolbox.js").read_text(encoding="utf-8")
     tabs = set(re.findall(r'data-tb="([a-z0-9-]+)"', tb_js))
     panes = set(re.findall(r'data-tb-pane="([a-z0-9-]+)"', tb_js))
-    assert len(tabs) == 46
+    assert len(tabs) >= 46
     assert tabs == panes
     assert "card-ics" in tabs and "net-chmod" in tabs

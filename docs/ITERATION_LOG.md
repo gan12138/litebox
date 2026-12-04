@@ -1455,33 +1455,27 @@
   4. **自動化驗證（`tests/test_stage89_pdf_bookmarks_and_flatten.py`）**：透過真實 `TestClient` 端到端驗證 3 頁文件精準產出 4 項兩層目錄書籤，以及表單欄位＋螢光筆扁平化後 `widgets == 0`、`annots == 0` 且填寫文字永久保留；並於測試階段即時修正 `_open_pdf_unlocked` 函式名稱。
 - **驗證結果**：18/18 測試通過（1.75s）。
 
+---
 
+## Stage 90：影像與音訊後端 1C1G 記憶體／邊界防護加固＋全套 242 項回歸檢查點
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+- **時間**：2026-12-05 07:26 (+08:00)
+- **備份分支**：`backup/stage-90-image-audio-hardening`
+- **目標**：針對 `image_conv.py` 與 `audio_conv.py` 執行 1C1G 記憶體與參數邊界深度稽核，封堵高解析動態圖 OOM、透明 PNG 轉靜態 GIF 黑底、NaN 浮點影像與極端取樣率／無音軌錯誤外洩等缺陷，並完成全系統回歸與健康檢查點。
+- **核心變更**：
+  1. **動態多幀圖片 1C1G 記憶體預算與即時取消防護（`app/converters/image_conv.py`）**：
+     - 新增 `_compute_anim_safe_max_dim()` 以 80 MB RGBA 總預算限制動態 GIF/WebP 展開尺寸（防止 1920×1080×180 幀直接配置 ~1.5 GB RAM 撐爆 1C1G），同步落實 WebP `16383 px` 上限；
+     - `_save_animated_sequence()` 逐幀檢查 `job.is_cancelled()` 立即中斷並正確釋放旋轉後影格與調色盤記憶體。
+  2. **靜態透明 PNG 轉 GIF 白底無黑邊、浮點 NaN 防護與 OCR 資源收口（`app/converters/image_conv.py`）**：
+     - 靜態圖轉 `.gif` 改先 `_flatten_to_rgb()` 再建立自適應調色盤並於 `finally` 釋放，消除透明 PNG 轉 GIF 出現黑底光暈；
+     - `_normalize_high_bit_depth()` 針對含 `NaN`/`Inf` 的 32-bit `F` 模式 TIFF 改以安全濾除歸一化（修正 Pillow `F` 模式 `ImagePointTransform` 無法呼叫 `math.isfinite` 的實戰陷阱）；
+     - 照片離線 OCR 轉 Word 預先將超大照片限縮至 `≤ 2800 px` 並把暫存 `pymupdf` `pdoc.close()` 移入 `finally`。
+  3. **音訊取樣率夾緊、浮點 `NaN`/`bool` 攔截與錯誤路徑去識別化（`app/converters/audio_conv.py`）**：
+     - 新增 `_clamp_sample_rate()` 限制取樣率於 `8000–48000 Hz`，並對 `_clamp_audio_speed`/`_clamp_audio_fade`/`_clamp_audio_gain_db` 補上 `math.isfinite()` 與 `bool` 守衛；
+     - macOS `afconvert` 備援路徑補上取消檢查；無音軌檔案翻譯為友善繁中「此檔案不含有效的音訊軌，無法轉換」，一般 FFmpeg 失敗經 `_sanitize_ffmpeg_reason()` 清洗本機路徑防資訊外洩。
+  4. **自動化驗證與全套回歸檢查點（`tests/test_stage90_image_audio_oom_and_bounds.py` + 修正 6 項舊測試前向相容斷言）**：
+     - 全套 **242/242 測試通過**（41.57s，含真實 Pillow 與真實 FFmpeg 端到端測試）；
+     - `litebox check` 正常、`litebox doctor` **0 fail / 0 warn**，冷啟動主行程 RSS **44.5 MB**、`ocr_isolated: true`。
+- **驗證結果**：242/242 全套測試通過（41.57s）。
 
 
