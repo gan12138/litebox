@@ -872,7 +872,41 @@ export async function renderImageToCanvas(file, options = {}) {
       drawWatermarkOnCanvas(ctx, w, h, options.watermarkText, options.watermarkOpts);
     }
 
-    return { canvas, width: w, height: h, origWidth: bitmap.width, origHeight: bitmap.height };
+    let finalCanvas = canvas;
+    let finalW = w;
+    let finalH = h;
+    let trimmed = false;
+
+    if (options.autoTrim && finalW >= 16 && finalH >= 16) {
+      const imgData = finalCanvas.getContext("2d").getImageData(0, 0, finalW, finalH);
+      const b = computeAutoTrimBounds(imgData.data, finalW, finalH, 18);
+      if (b.trimmed) {
+        const tc = document.createElement("canvas");
+        tc.width = b.w;
+        tc.height = b.h;
+        tc.getContext("2d").drawImage(finalCanvas, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+        finalCanvas = tc;
+        finalW = b.w;
+        finalH = b.h;
+        trimmed = true;
+      }
+    }
+
+    if (options.docEnhance) {
+      const ectx = finalCanvas.getContext("2d");
+      const imgData = ectx.getImageData(0, 0, finalW, finalH);
+      enhanceDocumentScanRgba(imgData.data, finalW, finalH);
+      ectx.putImageData(imgData, 0, 0);
+    }
+
+    return {
+      canvas: finalCanvas,
+      width: finalW,
+      height: finalH,
+      origWidth: bitmap.width,
+      origHeight: bitmap.height,
+      trimmed,
+    };
   } finally {
     bitmap.close();
   }
@@ -925,11 +959,13 @@ export async function processImageLocally(item, caps, helpers = {}) {
     maxDim: item.maxDim || 0,
     rotateDeg: item.rotateDeg || 0,
     svgScale: item.preset === "high" ? 3 : item.preset === "small" ? 1 : 2,
-    fillWhite: needsWhite,
+    fillWhite: needsWhite || Boolean(item.docEnhance),
+    autoTrim: Boolean(item.autoTrim),
+    docEnhance: Boolean(item.docEnhance),
     watermarkText: item.watermarkText || "",
   });
 
-  const { canvas, width: w, height: h } = rendered;
+  const { canvas, width: w, height: h, trimmed: wasTrimmed } = rendered;
   let blob = null;
   let engineLabel = "瀏覽器 Canvas（本地零上傳）";
   const notes = [];
@@ -1012,13 +1048,15 @@ export async function processImageLocally(item, caps, helpers = {}) {
     return null;
   }
 
-  // 若為單純壓縮且無旋轉／縮放／浮水印／目標 KB 限制，結果反而大於原檔則直接保留原檔
+  // 若為單純壓縮且無旋轉／縮放／浮水印／去白邊／掃描增強／目標 KB 限制，結果反而大於原檔則直接保留原檔
   if (
     item.action === "compress" &&
     targetExt === item.normExt &&
     !item.maxDim &&
     !item.rotateDeg &&
     !item.watermarkText &&
+    !item.autoTrim &&
+    !item.docEnhance &&
     !targetKb &&
     blob.size >= item.file.size
   ) {
@@ -1026,6 +1064,8 @@ export async function processImageLocally(item, caps, helpers = {}) {
     notes.push("原圖已相當精簡，保留最小版本");
   }
 
+  if (wasTrimmed) notes.push(`本地已自動去白邊 (${w}×${h})`);
+  if (item.docEnhance) notes.push("本地已套用掃描增強");
   if (item.maxDim > 0) notes.push(`尺寸 ${w}×${h}`);
   if (item.rotateDeg) notes.push(`已旋轉 ${item.rotateDeg}°`);
   if (item.watermarkText) notes.push("已加浮水印");
@@ -1830,4 +1870,113 @@ export function findNonSilentRange(channelArrays, sampleRate, opts = {}) {
     trimmedLeadSec: Number(((outStart - startBound) / sr).toFixed(3)),
     trimmedTailSec: Number(((endBound - outEnd) / sr).toFixed(3)),
   };
+}
+
+// === 純 JS 圖片自動去白邊（Auto-Trim）與文件掃描高對比增強（0% VPS CPU，零 DOM，可測試） ===
+
+/** 掃描 RGBA 影像邊緣純色／白邊並回傳裁切框（精準對應後端 Pillow _auto_trim_borders）。 */
+export function computeAutoTrimBounds(rgba, width, height, tolerance = 18) {
+  const w = Math.floor(Number(width) || 0);
+  const h = Math.floor(Number(height) || 0);
+  if (w < 16 || h < 16 || !rgba || rgba.length < w * h * 4) {
+    return { x: 0, y: 0, w, h, trimmed: false };
+  }
+  // 以左上角像素合成純白背景作為基準背景色
+  const a0 = rgba[3] / 255;
+  const bgR = Math.round(rgba[0] * a0 + 255 * (1 - a0));
+  const bgG = Math.round(rgba[1] * a0 + 255 * (1 - a0));
+  const bgB = Math.round(rgba[2] * a0 + 255 * (1 - a0));
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const i = row + x * 4;
+      const a = rgba[i + 3] / 255;
+      const r = rgba[i] * a + 255 * (1 - a);
+      const g = rgba[i + 1] * a + 255 * (1 - a);
+      const b = rgba[i + 2] * a + 255 * (1 - a);
+      const diff = 0.299 * Math.abs(r - bgR) + 0.587 * Math.abs(g - bgG) + 0.114 * Math.abs(b - bgB);
+      if (diff > tolerance) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) {
+    return { x: 0, y: 0, w, h, trimmed: false };
+  }
+
+  const left = Math.max(0, minX - 2);
+  const top = Math.max(0, minY - 2);
+  const right = Math.min(w, maxX + 3);
+  const bottom = Math.min(h, maxY + 3);
+  const nw = right - left;
+  const nh = bottom - top;
+
+  if (nw < 16 || nh < 16 || nw * nh < w * h * 0.02 || (nw >= w - 4 && nh >= h - 4)) {
+    return { x: 0, y: 0, w, h, trimmed: false };
+  }
+  return { x: left, y: top, w: nw, h: nh, trimmed: true };
+}
+
+/** 純 JS 文件掃描增強：轉灰階、2%–98% 自動色階拉伸去暗角＋1.28x 對比增強（就地改寫 RGBA）。 */
+export function enhanceDocumentScanRgba(rgba, width, height) {
+  const n = Math.floor(Number(width) || 0) * Math.floor(Number(height) || 0);
+  if (n <= 0 || !rgba || rgba.length < n * 4) return rgba;
+
+  const gray = new Uint8Array(n);
+  const hist = new Uint32Array(256);
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    const a = rgba[i + 3] / 255;
+    const r = rgba[i] * a + 255 * (1 - a);
+    const g = rgba[i + 1] * a + 255 * (1 - a);
+    const b = rgba[i + 2] * a + 255 * (1 - a);
+    const luma = Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+    gray[p] = luma;
+    hist[luma]++;
+  }
+
+  // 計算 2% / 98% 分位點執行自動色階拉伸
+  const cut = Math.floor(n * 0.02);
+  let acc = 0;
+  let lo = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc > cut) {
+      lo = v;
+      break;
+    }
+  }
+  acc = 0;
+  let hi = 255;
+  for (let v = 255; v >= 0; v--) {
+    acc += hist[v];
+    if (acc > cut) {
+      hi = v;
+      break;
+    }
+  }
+  const span = Math.max(1, hi - lo);
+  const contrast = 1.28;
+
+  for (let p = 0; p < n; p++) {
+    let v = ((gray[p] - lo) * 255) / span;
+    v = (v - 128) * contrast + 128;
+    const clamped = v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
+    const i = p * 4;
+    rgba[i] = clamped;
+    rgba[i + 1] = clamped;
+    rgba[i + 2] = clamped;
+    rgba[i + 3] = 255;
+  }
+  return rgba;
 }

@@ -551,6 +551,22 @@
   4. **自動化驗證（`tests/test_stage34_cancel_and_llm_retry.py`）**：實測子行程 `< 2s` 即時殺除、429 恢復／401 不重試與多頁 PDF 中止後嚴格停止後續頁面呼叫。
 - **驗證結果**：全套 78/78 測試通過（31.46s）。
 
+---
+
+## Stage 35：圖片去白邊與掃描增強全面下放瀏覽器零算力＋16-bit PNG 全白修復＋百寶箱 24 項（調色濾鏡・改尺寸）
+
+- **時間**：2026-12-05 04:38 (+08:00)
+- **備份分支**：`backup/stage-35-client-image-dsp-16bit`
+- **目標**：再將原需上傳 VPS 的「自動去白邊」與「掃描增強」徹底下放瀏覽器端零耗能執行，修復 16-bit 灰階 PNG 轉換全白 Bug，並擴充本地百寶箱至 24 項。
+- **核心變更**：
+  1. **16-bit 灰階 PNG 全白截斷修復（`app/converters/image_conv.py`）**：新增 `_normalize_high_bit_depth()` 以仿射縮放 `p * (1/256)` 還原 `I;16` / `I` / `F` 高位元深影像，避免 `convert("RGB")` 直接截斷成純白 `(255,255,255)`。
+  2. **去白邊與掃描增強 100% 下放瀏覽器端（`static/local-engines.js`, `static/app.js`）**：實作純 JS 無 DOM 像素演算法 `computeAutoTrimBounds`（含純色防呆與 2px 呼吸邊距）與 `enhanceDocumentScanRgba`（2%–98% 直方圖自動色階＋1.28× 對比增強），解除 `canRunInBrowser` 對 `autoTrim`/`docEnhance` 的後端分流限制，進一步降低 1C1G VPS 負擔。
+  3. **本地百寶箱第 24 項「調色濾鏡・精準改尺寸」（`static/toolbox.js`, `static/manifest.json`）**：即時調整亮度／對比／飽和度／復古／黑白／反相、鎖定比例精準輸入像素寬高，並可一鍵套用去白邊與掃描增強（0% VPS CPU）。
+  4. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v32`（`app.js?v=30`, `local-engines.js?v=10`, `toolbox.js?v=14`）。
+  5. **自動化驗證（`tests/test_stage35_client_image_dsp.py`）**：實測 `I;16` 中灰 `32768` 正確轉為 `~128`，並於 JSC 驗證去白邊座標精準度、純色不誤裁與掃描增強高對比拉伸。
+- **驗證結果**：13/13 測試通過（1.42s）。
+
+
 
 
 

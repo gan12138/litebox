@@ -5,6 +5,7 @@ import {
   buildZipStoredBlob,
   captureVideoFrameLocally,
   computeAspectCropRect,
+  computeAutoTrimBounds,
   computeCollageLayout,
   computeIdPhotoSheetLayout,
   computeMockupFrameLayout,
@@ -13,6 +14,7 @@ import {
   encodeAudioBufferToWav,
   encodeCanvasToIco,
   encodeCanvasToPng8,
+  enhanceDocumentScanRgba,
   extractDominantPaletteFromRgba,
   optimizeSvgText,
   pixelateRgbaRect,
@@ -20,7 +22,7 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=9";
+} from "./local-engines.js?v=10";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -154,15 +156,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 23 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 24 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 23 項工具（例：GIF、馬賽克、Favicon、JWT、字幕）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 24 項工具（例：GIF、調色、馬賽克、Favicon、JWT、字幕）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (23)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (24)</button>
         <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
@@ -178,6 +180,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="id-photo" data-tb-cat="image" data-tb-kw="證件照 護照 大頭照 4x6 沖印 2吋 1吋">證件照 4×6 排版</button>
       <button type="button" class="tb-tab" data-tb="gif-maker" data-tb-cat="image" data-tb-kw="gif 動圖 動畫 lzw 影格">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh" data-tb-cat="image" data-tb-kw="畫質 對比 壓縮 squoosh webp jpg">畫質即時對比</button>
+      <button type="button" class="tb-tab" data-tb="photo-studio" data-tb-cat="image" data-tb-kw="調色 濾鏡 亮度 對比 飽和度 尺寸 寬高 resize 復古 灰階">調色濾鏡・改尺寸</button>
       <button type="button" class="tb-tab" data-tb="mosaic" data-tb-cat="image" data-tb-kw="馬賽克 打碼 遮蔽 隱私 黑條 模糊">隱私馬賽克打碼</button>
       <button type="button" class="tb-tab" data-tb="crop-grid" data-tb-cat="image" data-tb-kw="裁切 九宮格 ig 色卡 配色 調色盤">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab" data-tb-cat="image" data-tb-kw="svg 精簡 向量 png 轉圖">SVG 精簡／轉圖</button>
@@ -922,6 +925,40 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <canvas id="tb-fav-c32" width="32" height="32" style="border-radius:6px; border:1px solid var(--border);"></canvas>
         <canvas id="tb-fav-c16" width="16" height="16" style="border-radius:3px; border:1px solid var(--border);"></canvas>
         <pre id="tb-fav-snippet" class="mono" style="margin:0; font-size:11px; color:var(--text-muted); white-space:pre-wrap;"></pre>
+      </div>
+    </div>
+
+    <!-- 24. 相片調色・濾鏡・精準改尺寸工作坊（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="photo-studio">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇相片（JPG / PNG / WebP）
+          <input type="file" id="tb-ps-input" accept="image/jpeg,image/png,image/webp,image/bmp" hidden />
+        </label>
+        <label style="font-size:12px;">寬 <input id="tb-ps-w" type="number" min="16" max="6000" class="text-input mono" style="width:76px;" placeholder="寬 px" /></label>
+        <label style="font-size:12px;">高 <input id="tb-ps-h" type="number" min="16" max="6000" class="text-input mono" style="width:76px;" placeholder="高 px" /></label>
+        <label class="inline-check"><input type="checkbox" id="tb-ps-lock" checked /><span>鎖定比例</span></label>
+        <select id="tb-ps-fmt" class="select-input select-sm" aria-label="輸出格式">
+          <option value="jpg">JPG (90%)</option>
+          <option value="webp">WebP (88%)</option>
+          <option value="png">無損 PNG</option>
+        </select>
+        <button type="button" id="tb-ps-reset" class="btn btn-ghost btn-sm">重設參數</button>
+        <button type="button" id="tb-ps-dl" class="btn btn-primary btn-sm" disabled>下載成果</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px;">
+        <label style="font-size:12px; color:var(--text-muted);">亮度 <span id="tb-ps-b-val" class="mono">100</span>% <input type="range" id="tb-ps-bright" min="50" max="160" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--text-muted);">對比 <span id="tb-ps-c-val" class="mono">100</span>% <input type="range" id="tb-ps-contrast" min="50" max="180" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--text-muted);">飽和 <span id="tb-ps-s-val" class="mono">100</span>% <input type="range" id="tb-ps-sat" min="0" max="200" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--text-muted);">復古 <span id="tb-ps-sep-val" class="mono">0</span>% <input type="range" id="tb-ps-sepia" min="0" max="100" value="0" style="vertical-align:middle;" /></label>
+        <label class="inline-check"><input type="checkbox" id="tb-ps-gray" /><span>黑白</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-ps-invert" /><span>反相</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-ps-trim" /><span>去白邊</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-ps-scan" /><span>掃描增強</span></label>
+      </div>
+      <div id="tb-ps-status" class="tb-hint">本機即時渲染調色與精準像素縮放（0% VPS CPU）。</div>
+      <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
+        <canvas id="tb-ps-canvas" class="hidden" style="max-width:100%; max-height:400px; border-radius:8px; border:1px solid var(--border);"></canvas>
       </div>
     </div>
   `;
@@ -3078,5 +3115,149 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     } finally {
       favBuildBtn.disabled = false;
     }
+  });
+
+  // === 工具 24：相片調色・濾鏡・精準改尺寸（0% VPS CPU） ===
+  let psBitmap = null;
+  let psName = "photo";
+  let psBytes = 0;
+  let psAspect = 1;
+  const psInput = container.querySelector("#tb-ps-input");
+  const psWIn = container.querySelector("#tb-ps-w");
+  const psHIn = container.querySelector("#tb-ps-h");
+  const psLockChk = container.querySelector("#tb-ps-lock");
+  const psFmtSel = container.querySelector("#tb-ps-fmt");
+  const psBrightIn = container.querySelector("#tb-ps-bright");
+  const psContrastIn = container.querySelector("#tb-ps-contrast");
+  const psSatIn = container.querySelector("#tb-ps-sat");
+  const psSepiaIn = container.querySelector("#tb-ps-sepia");
+  const psGrayChk = container.querySelector("#tb-ps-gray");
+  const psInvertChk = container.querySelector("#tb-ps-invert");
+  const psTrimChk = container.querySelector("#tb-ps-trim");
+  const psScanChk = container.querySelector("#tb-ps-scan");
+  const psCanvas = container.querySelector("#tb-ps-canvas");
+  const psDlBtn = container.querySelector("#tb-ps-dl");
+  const psStatusEl = container.querySelector("#tb-ps-status");
+
+  function renderPhotoStudio() {
+    container.querySelector("#tb-ps-b-val").textContent = psBrightIn.value;
+    container.querySelector("#tb-ps-c-val").textContent = psContrastIn.value;
+    container.querySelector("#tb-ps-s-val").textContent = psSatIn.value;
+    container.querySelector("#tb-ps-sep-val").textContent = psSepiaIn.value;
+    if (!psBitmap) return;
+
+    const tw = Math.max(16, Math.min(6000, Number(psWIn.value) || psBitmap.width));
+    const th = Math.max(16, Math.min(6000, Number(psHIn.value) || psBitmap.height));
+
+    const work = document.createElement("canvas");
+    work.width = tw;
+    work.height = th;
+    const wctx = work.getContext("2d");
+    wctx.imageSmoothingEnabled = true;
+    wctx.imageSmoothingQuality = "high";
+    const filters = [
+      `brightness(${psBrightIn.value}%)`,
+      `contrast(${psContrastIn.value}%)`,
+      `saturate(${psSatIn.value}%)`,
+    ];
+    if (Number(psSepiaIn.value) > 0) filters.push(`sepia(${psSepiaIn.value}%)`);
+    if (psGrayChk.checked) filters.push("grayscale(100%)");
+    if (psInvertChk.checked) filters.push("invert(100%)");
+    wctx.filter = filters.join(" ");
+    wctx.drawImage(psBitmap, 0, 0, tw, th);
+    wctx.filter = "none";
+
+    let outCvs = work;
+    if (psTrimChk.checked && tw >= 16 && th >= 16) {
+      const idata = work.getContext("2d").getImageData(0, 0, tw, th);
+      const b = computeAutoTrimBounds(idata.data, tw, th, 18);
+      if (b.trimmed) {
+        const tc = document.createElement("canvas");
+        tc.width = b.w;
+        tc.height = b.h;
+        tc.getContext("2d").drawImage(work, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+        outCvs = tc;
+      }
+    }
+    if (psScanChk.checked) {
+      const sctx = outCvs.getContext("2d");
+      const idata = sctx.getImageData(0, 0, outCvs.width, outCvs.height);
+      enhanceDocumentScanRgba(idata.data, outCvs.width, outCvs.height);
+      sctx.putImageData(idata, 0, 0);
+    }
+
+    psCanvas.width = outCvs.width;
+    psCanvas.height = outCvs.height;
+    psCanvas.getContext("2d").drawImage(outCvs, 0, 0);
+    psCanvas.classList.remove("hidden");
+    psDlBtn.disabled = false;
+    psStatusEl.textContent = `即時預覽：${psCanvas.width}×${psCanvas.height} px（原圖 ${psBitmap.width}×${psBitmap.height} · 0% VPS）`;
+  }
+
+  psInput.addEventListener("change", async () => {
+    const f = psInput.files?.[0];
+    if (!f) return;
+    try {
+      if (psBitmap) psBitmap.close();
+      psBitmap = await decodeImageBitmapSafe(f);
+      psName = f.name.replace(/\.[^.]+$/, "");
+      psBytes = f.size;
+      psAspect = psBitmap.width / Math.max(1, psBitmap.height);
+      psWIn.value = String(psBitmap.width);
+      psHIn.value = String(psBitmap.height);
+      renderPhotoStudio();
+    } catch (err) {
+      showToast(err.message || "無法載入相片", true);
+    }
+    psInput.value = "";
+  });
+
+  psWIn.addEventListener("input", () => {
+    if (psLockChk.checked && psBitmap) {
+      const w = Number(psWIn.value) || 0;
+      if (w > 0) psHIn.value = String(Math.max(16, Math.round(w / psAspect)));
+    }
+    renderPhotoStudio();
+  });
+  psHIn.addEventListener("input", () => {
+    if (psLockChk.checked && psBitmap) {
+      const h = Number(psHIn.value) || 0;
+      if (h > 0) psWIn.value = String(Math.max(16, Math.round(h * psAspect)));
+    }
+    renderPhotoStudio();
+  });
+
+  [psBrightIn, psContrastIn, psSatIn, psSepiaIn, psGrayChk, psInvertChk, psTrimChk, psScanChk].forEach((el) => {
+    el.addEventListener("input", renderPhotoStudio);
+    el.addEventListener("change", renderPhotoStudio);
+  });
+
+  container.querySelector("#tb-ps-reset").addEventListener("click", () => {
+    psBrightIn.value = "100";
+    psContrastIn.value = "100";
+    psSatIn.value = "100";
+    psSepiaIn.value = "0";
+    psGrayChk.checked = false;
+    psInvertChk.checked = false;
+    psTrimChk.checked = false;
+    psScanChk.checked = false;
+    if (psBitmap) {
+      psWIn.value = String(psBitmap.width);
+      psHIn.value = String(psBitmap.height);
+    }
+    renderPhotoStudio();
+  });
+
+  psDlBtn.addEventListener("click", async () => {
+    if (!psBitmap) return;
+    const fmt = psFmtSel.value;
+    const mime = fmt === "png" ? "image/png" : fmt === "webp" ? "image/webp" : "image/jpeg";
+    const q = fmt === "webp" ? 0.88 : 0.9;
+    const blob = await new Promise((resolve) => psCanvas.toBlob(resolve, mime, q));
+    if (!blob) return;
+    recordLocalSavings(psBytes);
+    onSavingsUpdate?.();
+    downloadBlob(blob, `${psName}_edited.${fmt}`);
+    showToast(`已於本地匯出調色成品（${psCanvas.width}×${psCanvas.height} · ${fmtBytes(blob.size)}）`);
   });
 }

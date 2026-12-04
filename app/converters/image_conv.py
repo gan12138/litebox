@@ -22,8 +22,20 @@ QUALITY_PRESETS = {
 }
 
 
+def _normalize_high_bit_depth(img: Image.Image) -> Image.Image:
+    """正確縮放 16-bit 灰階 PNG（I;16 / I）至 8-bit 灰階，防止 Pillow 直接 convert('RGB') 截斷成全白。"""
+    if img.mode.startswith("I;16") or img.mode == "I":
+        return img.point(lambda p: p * (1.0 / 256.0)).convert("L")
+    if img.mode == "F":
+        lo, hi = img.getextrema()
+        span = max(1e-6, float(hi) - float(lo))
+        return img.point(lambda p: (p - float(lo)) * (255.0 / span)).convert("L")
+    return img
+
+
 def _flatten_to_rgb(img: Image.Image) -> Image.Image:
     """將透明圖層合成至純白背景並轉為 RGB，避免輸出 JPG/BMP 出現黑底。"""
+    img = _normalize_high_bit_depth(img)
     if img.mode in ("RGBA", "LA", "PA"):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -40,6 +52,7 @@ def _flatten_to_rgb(img: Image.Image) -> Image.Image:
 
 
 def _preserve_alpha_mode(img: Image.Image) -> Image.Image:
+    img = _normalize_high_bit_depth(img)
     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
         return img.convert("RGBA")
     if img.mode != "RGB":

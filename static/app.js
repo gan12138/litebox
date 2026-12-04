@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=9";
+} from "./local-engines.js?v=10";
 
 const FORMAT_CATALOG = {
   document: {
@@ -282,8 +282,8 @@ function canRunInBrowser(item) {
       const tgt = item.action === "compress" ? "svg" : item.target;
       return ["svg", "png", "jpg", "webp", "avif", "bmp", "gif", "ico", "pdf"].includes(tgt);
     }
-    // 若使用者要求保留 EXIF、自動去白邊或文件掃描高對比增強，交給伺服器 Pillow 處理
-    if (item.stripExif === false || item.autoTrim || item.docEnhance) return false;
+    // 去白邊（autoTrim）與掃描增強（docEnhance）已全數實作純 JS 本地像素引擎，僅「保留 EXIF」才須交由伺服器 Pillow 處理
+    if (item.stripExif === false) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
     // 動態 GIF 轉 WebP 或壓縮 GIF 交由伺服器 Pillow 逐幀保留完整動畫（瀏覽器 Canvas 僅能繪製第 1 幀）
     if (item.normExt === "gif" && (tgt === "webp" || tgt === "gif")) return false;
@@ -1096,7 +1096,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=13");
+        const mod = await import("./toolbox.js?v=14");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
