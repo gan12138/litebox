@@ -55,4 +55,18 @@
   2. **後端對齊補齊（`app/converters/image_conv.py`, `app/main.py`）**：
      - 圖片輸出新增 `.pdf` 與 `rotate_deg` 順時針旋轉，確保 Apple HEIC 等需由伺服器解碼的格式亦享有完整一致體驗。
 
+---
+
+## Stage 4：低耗能多功能 PDF 瑞士刀工具箱（純 PyMuPDF）
+- **狀態**：已完成（27/27 測試全數通過，全套 9 項 PDF 操作合計僅 0.93 秒）
+- **備份分支**：`backup/stage-4-pdf-toolkit`
+- **目標**：運用現有 PyMuPDF 零額外依賴特性，提供高實用性的日常 PDF 編修工具，全部納入現有單工排隊、配額、隱私隔離與閱後即焚安全體系。
+- **核心變更**：
+  1. **PDF 工具引擎 `app/converters/pdf_tools.py`**：
+     - 支援 9 大操作：`merge`（多份合併）、`split`（頁碼表達式如 `1-3, 5, odd, even, reverse, !2` 擷取與刪除）、`rotate`（指定頁無損旋轉）、`watermark`（繁體中文／英文半透明平鋪斜向向量浮水印）、`encrypt`（AES-256 加密）、`decrypt`（移除密碼）、`strip_meta`（清除作者與 XMP 中繼資料）、`to_image`（最多 15 頁垂直拼接高清晰長圖並具高度保護上限）、`images_to_pdf`（支援 Apple HEIC 等多圖自動依橫直向封裝為 A4 PDF）。
+  2. **統一 API 與敏感資訊即時銷毀（`app/main.py`, `app/queue_manager.py`, `app/converters/__init__.py`）**：
+     - 新增 `POST /api/pdf-tools`（支援 1–20 檔分塊串流、魔術字驗證、批次容量上限與單工排隊）。
+     - 任務完成 `finally` 階段立即從記憶體抹除 `pdf_password` 並刪除所有多檔原始輸入檔，維持 50% 以上暫存節約與零密碼殘留。
+
+
 

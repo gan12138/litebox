@@ -955,6 +955,224 @@ async def create_job(
         raise HTTPException(status_code=500, detail=f"接收檔案失敗：{exc}")
 
 
+@app.post("/api/pdf-tools", status_code=202)
+async def create_pdf_tool_job(
+    response: Response,
+    files: list[UploadFile] = File(...),
+    tool: str = Form(...),
+    page_range: str = Form(""),
+    rotate_angle: int = Form(90),
+    watermark_text: str = Form(""),
+    watermark_opacity: float = Form(0.22),
+    pdf_password: str = Form(""),
+    image_format: str = Form("jpg"),
+    image_dpi: int = Form(144),
+    actor: Actor = Depends(require_portal_access),
+) -> JSONResponse:
+    """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、加解密、長圖匯出、清中繼資料與多圖合 PDF。"""
+    from app.converters import IMAGE_INPUT_EXTS
+    from app.converters.pdf_tools import VALID_PDF_TOOLS
+
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    clean_tool = (tool or "").lower().strip()
+
+    async def _close_all() -> None:
+        for uf in files:
+            try:
+                await uf.close()
+            except Exception:
+                pass
+
+    if clean_tool not in VALID_PDF_TOOLS:
+        await _close_all()
+        raise HTTPException(status_code=400, detail=f"不支援的 PDF 工具操作：{clean_tool}")
+
+    if not files or len(files) > 20:
+        await _close_all()
+        raise HTTPException(status_code=400, detail="單次請上傳 1 至 20 個檔案。")
+
+    if clean_tool == "merge" and len(files) < 2:
+        await _close_all()
+        raise HTTPException(status_code=400, detail="PDF 合併至少需要上傳 2 份 PDF 檔案。")
+
+    required_cat = "image" if clean_tool == "images_to_pdf" else "document"
+    if required_cat not in policy["allowed_categories"]:
+        await _close_all()
+        raise HTTPException(
+            status_code=403,
+            detail=f"目前身分未開放「{_category_label(required_cat)}」處理，請先登入或註冊帳號。",
+        )
+
+    # 預檢檔名副檔名
+    expected_exts = set(IMAGE_INPUT_EXTS) if clean_tool == "images_to_pdf" else {"pdf"}
+    safe_names: list[str] = []
+    norm_exts: list[str] = []
+    for idx, uf in enumerate(files):
+        sname = sanitize_filename(uf.filename or f"file_{idx + 1}")
+        raw_ext = Path(sname).suffix.lstrip(".").lower()
+        if raw_ext not in expected_exts:
+            await _close_all()
+            expected_label = "圖片格式" if clean_tool == "images_to_pdf" else "PDF"
+            raise HTTPException(status_code=400, detail=f"檔案「{sname}」不是支援的 {expected_label}。")
+        safe_names.append(sname)
+        norm_exts.append(normalize_ext(raw_ext))
+
+    # 檢查個人排隊上限、全站佇列上限與磁碟水位
+    max_own_pending = int(policy.get("max_pending_jobs", 0) or 0)
+    if max_own_pending > 0 and actor.role != "admin":
+        if job_queue.count_owner_active_jobs(actor.owner_id) >= max_own_pending:
+            await _close_all()
+            raise HTTPException(
+                status_code=429,
+                detail=f"你目前在共用佇列中的任務已達個人上限（{max_own_pending} 筆），請等待部分完成後再提交。",
+            )
+    if actor.role != "admin" and job_queue.get_queue_stats()["queued_count"] >= rt.max_queue_size:
+        await _close_all()
+        raise HTTPException(status_code=429, detail=f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候再試。")
+
+    try:
+        storage_manager.check_capacity(
+            incoming_bytes=0,
+            active_job_ids=job_queue.active_job_ids(),
+            on_expired=job_queue.mark_expired,
+        )
+    except StorageFullError as exc:
+        await _close_all()
+        raise HTTPException(status_code=507, detail=str(exc))
+
+    job_id = job_queue.new_job_id()
+    job_dir = storage_manager.create_job_dir(job_id)
+    quota_consumed = False
+    saved_paths: list[Path] = []
+    total_written = 0
+    max_single_bytes = policy["max_file_size_mb"] * 1024 * 1024
+    max_batch_bytes = max_single_bytes if actor.role == "guest" else min(max_single_bytes * 2, 200 * 1024 * 1024)
+
+    try:
+        for idx, (uf, sname, next_ext) in enumerate(zip(files, safe_names, norm_exts)):
+            dest_p = job_dir / f"in_{idx:02d}_{sname}"
+            remaining_budget = max_batch_bytes - total_written
+            if remaining_budget <= 0:
+                raise FileTooLargeError(f"多檔合計大小超過批次上限（{round(max_batch_bytes / 1048576)} MB）。")
+            w = await storage_manager.save_upload_streaming(
+                uf, dest_p, max_bytes=min(max_single_bytes, remaining_budget)
+            )
+            validate_file_magic(dest_p, next_ext)
+            saved_paths.append(dest_p)
+            total_written += w
+
+        storage_manager.check_capacity(
+            incoming_bytes=0,
+            active_job_ids=job_queue.active_job_ids(),
+            on_expired=job_queue.mark_expired,
+        )
+
+        ok_quota, quota_msg = db.try_consume_quota(
+            actor.quota_key,
+            daily_jobs_limit=policy["daily_jobs_limit"],
+            use_preset_llm=False,
+            llm_pages=0,
+            daily_llm_jobs_limit=0,
+            daily_llm_pages_limit=0,
+            global_daily_llm_pages_limit=0,
+            bytes_uploaded=total_written,
+            is_guest=(actor.role == "guest"),
+        )
+        if not ok_quota:
+            storage_manager.delete_job_dir(job_id)
+            raise HTTPException(status_code=429, detail=quota_msg)
+        quota_consumed = True
+
+        out_ext = image_format.lower().strip() if clean_tool == "to_image" else "pdf"
+        if clean_tool == "to_image" and out_ext not in ("jpg", "png", "webp"):
+            out_ext = "jpg"
+
+        display_name = (
+            f"{Path(safe_names[0]).stem}_等{len(safe_names)}檔.pdf"
+            if len(safe_names) > 1
+            else safe_names[0]
+        )
+        record = JobRecord(
+            id=job_id,
+            category="document",
+            action="pdf_tool",
+            original_filename=display_name,
+            source_ext="img" if clean_tool == "images_to_pdf" else "pdf",
+            target_ext=out_ext,
+            original_size=total_written,
+            job_dir=job_dir,
+            input_path=saved_paths[0],
+            owner_id=actor.owner_id,
+            owner_role=actor.role,
+            owner_label=f"@{actor.user['username']}" if actor.user else "訪客",
+            quota_key=actor.quota_key,
+            quota_charge={"server_jobs": 1, "llm_jobs": 0, "llm_pages": 0},
+            quota_day=today_str(),
+            options={
+                "tool": clean_tool,
+                "extra_input_paths": [str(p) for p in saved_paths[1:]],
+                "page_range": page_range.strip(),
+                "rotate_angle": int(rotate_angle or 90),
+                "watermark_text": watermark_text.strip()[:80],
+                "watermark_opacity": float(watermark_opacity or 0.22),
+                "pdf_password": pdf_password,
+                "image_format": out_ext,
+                "image_dpi": int(image_dpi or 144),
+            },
+        )
+        job_queue.enqueue(record, max_owner_pending=max_own_pending)
+
+        out_resp = JSONResponse(
+            status_code=202,
+            content={
+                "job": record.to_dict(
+                    queue_position=job_queue.get_queue_position(job_id),
+                    estimated_wait_seconds=job_queue.estimate_wait_for_job(job_id),
+                ),
+                "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
+                "queue": job_queue.get_queue_stats(),
+                "shared_queue": job_queue.get_shared_queue_snapshot(
+                    viewer_owner_id=actor.owner_id,
+                    viewer_role=actor.role,
+                    include_private=actor.is_admin,
+                    max_owner_pending=max_own_pending,
+                ),
+                "usage": _build_usage_summary(actor, policy),
+            },
+        )
+        for k, v in response.raw_headers:
+            if k.lower() == b"set-cookie":
+                out_resp.raw_headers.append((k, v))
+        return out_resp
+    except HTTPException:
+        if quota_consumed:
+            db.refund_usage(actor.quota_key, server_jobs=1)
+        storage_manager.delete_job_dir(job_id)
+        raise
+    except FileTooLargeError as exc:
+        storage_manager.delete_job_dir(job_id)
+        raise HTTPException(status_code=413, detail=str(exc))
+    except StorageFullError as exc:
+        storage_manager.delete_job_dir(job_id)
+        raise HTTPException(status_code=507, detail=str(exc))
+    except QueueFullError as exc:
+        if quota_consumed:
+            db.refund_usage(actor.quota_key, server_jobs=1)
+        storage_manager.delete_job_dir(job_id)
+        raise HTTPException(status_code=429, detail=str(exc))
+    except ValueError as exc:
+        if quota_consumed:
+            db.refund_usage(actor.quota_key, server_jobs=1)
+        storage_manager.delete_job_dir(job_id)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        if quota_consumed:
+            db.refund_usage(actor.quota_key, server_jobs=1)
+        storage_manager.delete_job_dir(job_id)
+        raise HTTPException(status_code=500, detail=f"PDF 工具接收檔案失敗：{exc}")
+
+
 @app.get("/api/jobs/{job_id}/download")
 async def download_job(
     job_id: str,

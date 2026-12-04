@@ -183,8 +183,11 @@ def execute_job(job: JobRecord) -> dict[str, Any]:
     from app.converters.audio_conv import process_audio
     from app.converters.doc_conv import process_document
     from app.converters.image_conv import process_image
+    from app.converters.pdf_tools import process_pdf_tool
     from app.converters.video_conv import process_video
 
+    if job.action == "pdf_tool":
+        return process_pdf_tool(job)
     if job.category == "image":
         return process_image(job)
     if job.category == "audio":

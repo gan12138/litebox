@@ -1,0 +1,497 @@
+"""極低資源消耗的 PDF 瑞士刀工具箱（純 PyMuPDF，毫秒級執行、~15 MB 記憶體）。
+
+支援功能：
+- merge        ：多份 PDF 依序合併為單一檔案
+- split        ：依頁碼表達式（如 1-3, 5, odd, even, reverse, !2）擷取或刪除頁面
+- rotate       ：旋轉全部或指定頁面（90° / 180° / 270°）
+- watermark    ：支援繁體中文與英文的半透明斜向防盜浮水印
+- encrypt      ：AES-256 密碼保護加密 PDF
+- decrypt      ：輸入現有密碼解除 PDF 密碼限制
+- to_image     ：將 PDF 頁面匯出為高清晰垂直拼接長圖（JPG / PNG / WebP）
+- strip_meta   ：徹底清除作者、建立軟體、時間戳與 XMP 隱私中繼資料
+- images_to_pdf：多張照片（含 Apple HEIC/TIFF 等）合併為單一 A4/自適應 PDF
+"""
+from __future__ import annotations
+
+import io
+import math
+from pathlib import Path
+from typing import Any
+
+import pymupdf as fitz
+from PIL import Image, ImageOps
+import pillow_heif
+
+from app.queue_manager import JobCancelledError, JobRecord
+
+pillow_heif.register_heif_opener()
+
+VALID_PDF_TOOLS = (
+    "merge",
+    "split",
+    "rotate",
+    "watermark",
+    "encrypt",
+    "decrypt",
+    "to_image",
+    "strip_meta",
+    "images_to_pdf",
+)
+
+MAX_STITCH_PAGES = 15
+MAX_STITCH_HEIGHT_PX = 24000
+
+
+def parse_page_spec(spec: str, total_pages: int) -> list[int]:
+    """解析使用者輸入的頁碼範圍，回傳 0-based 頁碼清單。
+
+    支援語法：
+    - 空白 / "all"：全部頁面
+    - "1-3, 5, 8-10"：指定範圍與單頁（可重複或調整順序，例如 "3-1" 為倒序）
+    - "odd" / "even" / "reverse"：奇數頁 / 偶數頁 / 整份倒序
+    - "!2, !4-5"（全部開頭帶 !）：從全頁中「刪除」指定頁面
+    """
+    if total_pages <= 0:
+        raise ValueError("PDF 檔案沒有任何頁面。")
+    raw = (spec or "").strip().lower()
+    if not raw or raw == "all":
+        return list(range(total_pages))
+    if raw == "odd":
+        return [i for i in range(total_pages) if (i + 1) % 2 == 1]
+    if raw == "even":
+        evens = [i for i in range(total_pages) if (i + 1) % 2 == 0]
+        if not evens:
+            raise ValueError("此 PDF 僅有 1 頁，沒有偶數頁可擷取。")
+        return evens
+    if raw == "reverse":
+        return list(range(total_pages - 1, -1, -1))
+
+    tokens = [t.strip() for t in raw.replace("，", ",").replace(" ", ",").split(",") if t.strip()]
+    if not tokens:
+        return list(range(total_pages))
+
+    exclude_mode = all(t.startswith("!") for t in tokens)
+    if exclude_mode:
+        excluded: set[int] = set()
+        for tok in tokens:
+            body = tok[1:].strip()
+            for idx in _parse_single_range(body, total_pages):
+                excluded.add(idx)
+        kept = [i for i in range(total_pages) if i not in excluded]
+        if not kept:
+            raise ValueError("刪除後不剩任何頁面，請調整要排除的頁碼。")
+        return kept
+
+    if any(t.startswith("!") for t in tokens):
+        raise ValueError("不可混用一般頁碼與「!」排除語法，請全數使用擷取頁碼或全數使用「!頁碼」刪除。")
+
+    selected: list[int] = []
+    for tok in tokens:
+        selected.extend(_parse_single_range(tok, total_pages))
+    if not selected:
+        raise ValueError("未指定有效頁碼。")
+    return selected
+
+
+def _parse_single_range(tok: str, total_pages: int) -> list[int]:
+    if "-" in tok:
+        left, _, right = tok.partition("-")
+        left = left.strip()
+        right = right.strip()
+        start = int(left) if left else 1
+        end = int(right) if right else total_pages
+        if start < 1 or end < 1 or start > total_pages or end > total_pages:
+            raise ValueError(f"頁碼範圍「{tok}」超出檔案總頁數（共 {total_pages} 頁）。")
+        step = 1 if start <= end else -1
+        return [p - 1 for p in range(start, end + step, step)]
+    try:
+        p = int(tok)
+    except ValueError:
+        raise ValueError(f"無法辨識頁碼「{tok}」，請使用如 1-3, 5 或 odd / even / reverse / !2。")
+    if p < 1 or p > total_pages:
+        raise ValueError(f"頁碼「{p}」超出檔案總頁數（共 {total_pages} 頁）。")
+    return [p - 1]
+
+
+def _open_pdf_unlocked(path: Path, password: str = "") -> fitz.Document:
+    doc = fitz.open(str(path))
+    if doc.needs_pass:
+        if not password or not doc.authenticate(password):
+            doc.close()
+            raise ValueError("此 PDF 已受密碼保護，請填入正確的開啟密碼。")
+    return doc
+
+
+def _tool_merge(input_paths: list[Path], output_path: Path, job: JobRecord) -> tuple[str, str]:
+    if len(input_paths) < 2:
+        raise ValueError("合併 PDF 至少需要上傳 2 個 PDF 檔案。")
+    merged = fitz.open()
+    total_pages = 0
+    try:
+        for idx, p in enumerate(input_paths):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            src = _open_pdf_unlocked(p)
+            try:
+                merged.insert_pdf(src)
+                total_pages += len(src)
+            finally:
+                src.close()
+            job.progress_pct = min(95, max(5, int(((idx + 1) / len(input_paths)) * 95)))
+            job.progress_detail = f"已合併 {idx + 1} / {len(input_paths)} 份檔案（共 {total_pages} 頁）"
+        merged.save(str(output_path), garbage=4, deflate=True)
+    finally:
+        merged.close()
+    return "PyMuPDF 零損合併引擎", f"已合併 {len(input_paths)} 份 PDF，合計 {total_pages} 頁"
+
+
+def _tool_split(src_path: Path, output_path: Path, page_range: str, password: str, job: JobRecord) -> tuple[str, str]:
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        indices = parse_page_spec(page_range, total)
+        for i, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            out.insert_pdf(src, from_page=pno, to_page=pno)
+            if total > 0:
+                job.progress_pct = min(95, max(5, int(((i + 1) / len(indices)) * 95)))
+        out.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 頁面擷取引擎", f"原 {total} 頁 → 已擷取輸出 {len(indices)} 頁"
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_rotate(src_path: Path, output_path: Path, angle: int, page_range: str, password: str, job: JobRecord) -> tuple[str, str]:
+    clean_angle = int(angle) % 360
+    if clean_angle not in (90, 180, 270):
+        raise ValueError("旋轉角度僅支援 90、180 或 270 度。")
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = set(parse_page_spec(page_range, total))
+        for pno in sorted(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            page.set_rotation((page.rotation + clean_angle) % 360)
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 無損旋轉引擎", f"已將 {len(indices)} / {total} 頁順時針旋轉 {clean_angle}°"
+    finally:
+        doc.close()
+
+
+def _tool_watermark(
+    src_path: Path,
+    output_path: Path,
+    text: str,
+    opacity: float,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    clean_text = (text or "").strip()[:80]
+    if not clean_text:
+        raise ValueError("請輸入要加蓋的浮水印文字。")
+    alpha = max(0.06, min(0.75, float(opacity or 0.22)))
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = set(parse_page_spec(page_range, total))
+        has_cjk = any(ord(ch) > 127 for ch in clean_text)
+        fontname = "china-t" if has_cjk else "helv"
+
+        for i, pno in enumerate(sorted(indices)):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            fsize = max(16.0, min(42.0, min(rect.width, rect.height) * 0.045))
+            # 以平鋪 2×3 網格斜向浮水印涵蓋整頁，防裁切且保留文字清晰度
+            cols = 2
+            rows = 3
+            for r in range(rows):
+                for c in range(cols):
+                    cx = rect.width * (c + 0.5) / cols
+                    cy = rect.height * (r + 0.5) / rows
+                    est_w = len(clean_text) * fsize * (0.9 if has_cjk else 0.55)
+                    pt = fitz.Point(cx - est_w * 0.35, cy)
+                    page.insert_text(
+                        pt,
+                        clean_text,
+                        fontsize=fsize,
+                        fontname=fontname,
+                        color=(0.35, 0.38, 0.45),
+                        fill_opacity=alpha,
+                        morph=(fitz.Point(cx, cy), fitz.Matrix(-30)),
+                        overlay=True,
+                    )
+            job.progress_pct = min(95, max(5, int(((i + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 向量浮水印引擎", f"已為 {len(indices)} 頁加上半透明斜向浮水印"
+    finally:
+        doc.close()
+
+
+def _tool_encrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+    pw = (password or "").strip()
+    if len(pw) < 3 or len(pw) > 64:
+        raise ValueError("PDF 加密密碼長度須介於 3 至 64 個字元。")
+    doc = _open_pdf_unlocked(src_path)
+    try:
+        perms = int(fitz.PDF_PERM_PRINT | fitz.PDF_PERM_COPY | fitz.PDF_PERM_ACCESSIBILITY)
+        doc.save(
+            str(output_path),
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            user_pw=pw,
+            owner_pw=pw,
+            permissions=perms,
+            garbage=4,
+            deflate=True,
+        )
+        return "PyMuPDF AES-256 加密引擎", f"已以 AES-256 加密保護（共 {len(doc)} 頁）"
+    finally:
+        doc.close()
+
+
+def _tool_decrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+    doc = fitz.open(str(src_path))
+    try:
+        was_encrypted = doc.needs_pass or doc.is_encrypted
+        if doc.needs_pass:
+            if not password or not doc.authenticate(password):
+                raise ValueError("密碼不正確，無法解除此 PDF 的加密保護。")
+        doc.save(str(output_path), encryption=fitz.PDF_ENCRYPT_NONE, garbage=4, deflate=True)
+        note = f"已移除密碼保護（共 {len(doc)} 頁）" if was_encrypted else "此 PDF 原本未加密，已重新整理無密碼版本"
+        return "PyMuPDF 解密引擎", note
+    finally:
+        doc.close()
+
+
+def _tool_strip_meta(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        doc.set_metadata({})
+        try:
+            doc.del_xml_metadata()
+        except Exception:
+            pass
+        doc.save(str(output_path), garbage=4, deflate=True, clean=True)
+        return "PyMuPDF 隱私清理引擎", f"已徹底清除作者、軟體與 XMP 中繼資料（共 {len(doc)} 頁）"
+    finally:
+        doc.close()
+
+
+def _tool_to_image(
+    src_path: Path,
+    output_path: Path,
+    image_format: str,
+    page_range: str,
+    dpi: int,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    fmt = image_format.lower().strip()
+    if fmt not in ("jpg", "png", "webp"):
+        fmt = "jpg"
+    eff_dpi = max(72, min(220, int(dpi or 144)))
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = parse_page_spec(page_range, total)
+        if len(indices) > MAX_STITCH_PAGES:
+            raise ValueError(
+                f"為保護 1C1G 記憶體，PDF 轉長圖單次上限為 {MAX_STITCH_PAGES} 頁（目前選定 {len(indices)} 頁），請指定頁碼範圍如 1-10。"
+            )
+        # 依選定頁數動態微調 DPI，確保總像素高度不爆表
+        if len(indices) >= 8 and eff_dpi > 130:
+            eff_dpi = 130
+        zoom = eff_dpi / 72.0
+        matrix = fitz.Matrix(zoom, zoom)
+
+        rendered: list[Image.Image] = []
+        total_h = 0
+        max_w = 0
+        gap = 12 if len(indices) > 1 else 0
+
+        for idx, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            pix = doc[pno].get_pixmap(matrix=matrix, alpha=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            pix = None
+            rendered.append(img)
+            max_w = max(max_w, img.width)
+            total_h += img.height + (gap if idx > 0 else 0)
+            job.progress_pct = min(85, max(5, int(((idx + 1) / len(indices)) * 85)))
+
+        if total_h > MAX_STITCH_HEIGHT_PX:
+            scale = MAX_STITCH_HEIGHT_PX / total_h
+            resized: list[Image.Image] = []
+            max_w = 0
+            total_h = 0
+            for idx, im in enumerate(rendered):
+                nw = max(1, int(im.width * scale))
+                nh = max(1, int(im.height * scale))
+                nim = im.resize((nw, nh), Image.Resampling.LANCZOS)
+                im.close()
+                resized.append(nim)
+                max_w = max(max_w, nw)
+                total_h += nh + (gap if idx > 0 else 0)
+            rendered = resized
+
+        if len(rendered) == 1:
+            canvas = rendered[0]
+        else:
+            canvas = Image.new("RGB", (max_w, total_h), (236, 240, 245))
+            y = 0
+            for im in rendered:
+                x = (max_w - im.width) // 2
+                canvas.paste(im, (x, y))
+                y += im.height + gap
+                im.close()
+
+        try:
+            if fmt == "jpg":
+                canvas.save(output_path, format="JPEG", quality=86, optimize=True, progressive=True)
+            elif fmt == "webp":
+                canvas.save(output_path, format="WEBP", quality=82, method=4)
+            else:
+                canvas.save(output_path, format="PNG", optimize=True, compress_level=9)
+        finally:
+            canvas.close()
+
+        note = (
+            f"已將 {len(indices)} 頁垂直拼接為 {canvas.width}×{canvas.height} 長圖（{eff_dpi} DPI）"
+            if len(indices) > 1
+            else f"已匯出第 {indices[0] + 1} 頁高清晰影像（{eff_dpi} DPI）"
+        )
+        return "PyMuPDF + Pillow 長圖匯出引擎", note
+    finally:
+        doc.close()
+
+
+def _tool_images_to_pdf(input_paths: list[Path], output_path: Path, job: JobRecord) -> tuple[str, str]:
+    if not input_paths:
+        raise ValueError("請至少上傳 1 張圖片。")
+    out_doc = fitz.open()
+    try:
+        for idx, img_path in enumerate(input_paths):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            with Image.open(img_path) as src_img:
+                im = ImageOps.exif_transpose(src_img)
+                if im.mode in ("RGBA", "LA", "PA"):
+                    bg = Image.new("RGB", im.size, (255, 255, 255))
+                    rgba = im.convert("RGBA")
+                    bg.paste(rgba, mask=rgba.split()[3])
+                    im = bg
+                elif im.mode != "RGB":
+                    im = im.convert("RGB")
+                if max(im.size) > 2200:
+                    im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=86, optimize=True)
+                w, h = im.size
+
+            landscape = w > h * 1.1
+            page_w, page_h = (841.89, 595.28) if landscape else (595.28, 841.89)
+            margin = 24.0
+            scale = min((page_w - margin * 2) / w, (page_h - margin * 2) / h)
+            dw, dh = w * scale, h * scale
+            x0 = (page_w - dw) / 2.0
+            y0 = (page_h - dh) / 2.0
+            page = out_doc.new_page(width=page_w, height=page_h)
+            page.insert_image(fitz.Rect(x0, y0, x0 + dw, y0 + dh), stream=buf.getvalue())
+            job.progress_pct = min(95, max(5, int(((idx + 1) / len(input_paths)) * 95)))
+
+        out_doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF + pillow-heif 多圖轉 PDF", f"已將 {len(input_paths)} 張照片依序封裝為 A4 PDF"
+    finally:
+        out_doc.close()
+
+
+def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
+    opts = job.options or {}
+    tool = str(opts.get("tool") or "").lower().strip()
+    if tool not in VALID_PDF_TOOLS:
+        raise ValueError(f"不支援的 PDF 工具操作：{tool}")
+
+    all_inputs = [job.input_path] + [Path(p) for p in (opts.get("extra_input_paths") or [])]
+    stem = Path(job.original_filename).stem
+    password = str(opts.get("pdf_password") or "")
+    page_range = str(opts.get("page_range") or "")
+
+    tag_map = {
+        "merge": "_merged",
+        "split": "_extracted",
+        "rotate": "_rotated",
+        "watermark": "_watermarked",
+        "encrypt": "_protected",
+        "decrypt": "_unlocked",
+        "to_image": "_pages",
+        "strip_meta": "_clean",
+        "images_to_pdf": "_bundle",
+    }
+
+    if tool == "to_image":
+        img_fmt = str(opts.get("image_format") or "jpg").lower().strip()
+        if img_fmt not in ("jpg", "png", "webp"):
+            img_fmt = "jpg"
+        out_ext = img_fmt
+    else:
+        out_ext = "pdf"
+
+    output_filename = f"{stem}{tag_map[tool]}.{out_ext}"
+    output_path = job.job_dir / output_filename
+
+    if tool == "merge":
+        eng, note = _tool_merge(all_inputs, output_path, job)
+    elif tool == "split":
+        eng, note = _tool_split(job.input_path, output_path, page_range, password, job)
+    elif tool == "rotate":
+        eng, note = _tool_rotate(
+            job.input_path, output_path, int(opts.get("rotate_angle") or 90), page_range, password, job
+        )
+    elif tool == "watermark":
+        eng, note = _tool_watermark(
+            job.input_path,
+            output_path,
+            str(opts.get("watermark_text") or ""),
+            float(opts.get("watermark_opacity") or 0.22),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "encrypt":
+        eng, note = _tool_encrypt(job.input_path, output_path, password)
+    elif tool == "decrypt":
+        eng, note = _tool_decrypt(job.input_path, output_path, password)
+    elif tool == "strip_meta":
+        eng, note = _tool_strip_meta(job.input_path, output_path, password)
+    elif tool == "to_image":
+        eng, note = _tool_to_image(
+            job.input_path,
+            output_path,
+            out_ext,
+            page_range,
+            int(opts.get("image_dpi") or 144),
+            password,
+            job,
+        )
+    elif tool == "images_to_pdf":
+        eng, note = _tool_images_to_pdf(all_inputs, output_path, job)
+    else:
+        raise ValueError(f"未實作的 PDF 工具：{tool}")
+
+    return {
+        "output_path": output_path,
+        "output_filename": output_filename,
+        "engine_used": eng,
+        "note": note,
+    }

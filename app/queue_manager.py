@@ -642,15 +642,19 @@ class SerialJobQueue:
                 self.storage.delete_job_dir(job_id)
             finally:
                 job.unregister_process()
-                # 任務結束立刻抹除記憶體中的外部 API Key，絕不殘留
+                # 任務結束立刻抹除記憶體中的外部 API Key 與 PDF 密碼，絕不殘留
+                extra_paths: list[Path] = []
                 if job.options:
                     job.options.pop("llm_config", None)
-                # 轉檔完立刻刪除原始上傳檔，直接省下 50% 暫存空間！
-                if job.input_path and job.input_path != job.output_path:
-                    try:
-                        job.input_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    job.options.pop("pdf_password", None)
+                    extra_paths = [Path(p) for p in (job.options.pop("extra_input_paths", None) or [])]
+                # 轉檔完立刻刪除所有原始上傳檔，直接省下 50% 以上暫存空間！
+                for src_p in [job.input_path, *extra_paths]:
+                    if src_p and src_p != job.output_path:
+                        try:
+                            src_p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                 job.finished_at = time.time()
                 job.expires_at = job.finished_at + self._rt().file_ttl_seconds
                 self._current_job_id = None
