@@ -1496,5 +1496,25 @@
   4. **自動化驗證（`tests/test_stage91_invoice_and_tree_rename.py`）**：於 JSC 實測外加／內含 5% 營業稅與美元精度計算、`<script>` XSS 跳脫、ASCII 目錄樹濾噪與批次改名碰撞自動去重，並同步通過 Stage 43/47/67/78 全站靜態與 CSS 變數守衛。
 - **驗證結果**：20/20 測試通過（0.72s）。
 
+---
+
+## Stage 92：影片與 Vision LLM 管線 1C1G 記憶體保護、參數邊界與錯誤去敏加固
+
+- **時間**：2026-12-05 07:32 (+08:00)
+- **備份分支**：`backup/stage-92-video-and-llm-hardening`
+- **目標**：針對 `video_conv.py` 與 `llm_vision.py` 完成全線邊界與 1C1G OOM 深度稽核，消除極端直片轉動圖與超大工程圖紙 PDF 渲染的爆記憶體風險、封堵浮點 `NaN`/`bool` 參數繞過與敏感 URL／本機路徑外洩。
+- **核心變更**：
+  1. **影片管線參數邊界、長直片動圖雙向限縮與路徑清洗（`app/converters/video_conv.py`）**：
+     - `parse_timecode()` 改為同時相容字串與數值輸入，並與 `_clamp_video_speed()`、`_clamp_target_size_mb()`、`_clamp_video_rotate()`、`_safe_nonneg_int()` 一致攔截 `NaN` / `Inf` / `bool` 與無效字串；
+     - 影片轉動態 GIF 與動態 WebP 改用 `force_original_aspect_ratio=decrease` 雙向限縮寬高（防極端窄長直向錄屏在 `palettegen` 撐爆 1C1G RAM）；
+     - 快速換殼／音軌直抽退回重編碼前補上 `job.is_cancelled()` 檢查；FFmpeg 錯誤訊息經 `_sanitize_video_ffmpeg_reason()` 清洗本機暫存路徑並翻譯無效音視軌提示。
+  2. **Vision LLM 超大圖紙安全 DPI、圖片解壓炸彈與連線錯誤去敏（`app/converters/llm_vision.py`）**：
+     - 新增 `_compute_safe_vision_dpi()` 依頁面點數動態計算 1C1G 安全渲染 DPI（標準 A4 維持清晰 ~158 DPI，100 英吋工程藍圖自動降至 36 DPI 免配數百 MB pixmap），並於 `finally` 釋放暫存 `PIL.Image`；
+     - `_encode_pil_for_vision()` 補齊透明調色盤 `P` 模式白底合成與暫時物件釋放；`convert_image_to_docx_via_llm()` 套用 8,000 萬像素上限、支援獨立載入 HEIC、攔截 `DecompressionBombError`／損毀圖檔並補齊取消前置檢查；
+     - `httpx.RequestError` 錯誤訊息改僅顯示 `scheme://netloc`，絕不外洩 URL 查詢參數中的敏感金鑰。
+  3. **自動化驗證（`tests/test_stage92_video_and_llm_hardening.py`）**：以真實 FFmpeg 實測 120×960 長直片轉 GIF 高度受控 `≤ 480px`，驗證 100 英吋圖紙安全 DPI、透明調色盤白底合成、損毀／取消攔截與 `?key=` 去敏，並確認主行程冷啟動 RSS 隔離零退化。
+- **驗證結果**：10/10 測試通過（1.45s）。
+
+
 
 

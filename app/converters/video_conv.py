@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import select
@@ -164,9 +165,16 @@ def _format_hms(seconds: float) -> str:
     return f"{m:02d}:{sec:02d}"
 
 
-def parse_timecode(raw: str | None) -> float | None:
-    """解析使用者輸入的剪輯時間戳（秒數或 MM:SS / HH:MM:SS），無效時拋出 ValueError。"""
-    text = (raw or "").strip()
+def parse_timecode(raw: Any) -> float | None:
+    """解析使用者輸入的剪輯時間戳（秒數或 MM:SS / HH:MM:SS），支援字串與數值，無效時拋出 ValueError。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        if not math.isfinite(float(raw)):
+            raise ValueError("剪輯時間必須為有效數字。")
+        text = str(raw).strip()
+    else:
+        text = str(raw).strip()
     if not text:
         return None
     m = _TIMECODE_RE.match(text)
@@ -179,7 +187,7 @@ def parse_timecode(raw: str | None) -> float | None:
         sec = int(g1) * 60 + float(g3)
     else:
         sec = float(g3)
-    if sec < 0 or sec > 86400:
+    if not math.isfinite(sec) or sec < 0 or sec > 86400:
         raise ValueError("剪輯時間必須介於 0 秒與 24 小時之間。")
     return sec
 
@@ -281,33 +289,65 @@ def _clamp_video_flip(raw: Any) -> str:
     return val
 
 
+def _safe_nonneg_int(raw: Any, *, max_val: int) -> int:
+    if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
+        return 0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(val):
+        return 0
+    return max(0, min(max_val, int(val)))
+
+
 def _clamp_video_rotate(raw: Any) -> int:
-    deg = int(raw or 0) % 360
+    if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
+        return 0
+    try:
+        val = int(float(raw))
+    except (TypeError, ValueError):
+        raise ValueError("影片旋轉角度僅支援 0°、90°、180° 或 270°。")
+    deg = val % 360
     if deg not in (0, 90, 180, 270):
         raise ValueError("影片旋轉角度僅支援 0°、90°、180° 或 270°。")
     return deg
 
 
 def _clamp_video_speed(raw: Any) -> float:
+    if isinstance(raw, bool):
+        return 1.0
     try:
         val = float(raw if raw not in (None, "") else 1.0)
     except (TypeError, ValueError):
         return 1.0
-    if val < 0.5 or val > 2.0:
+    if not math.isfinite(val) or val < 0.5 or val > 2.0:
         raise ValueError("影片倍速僅支援 0.5x 至 2.0x 之間。")
     return round(val, 2)
 
 
 def _clamp_target_size_mb(raw: Any) -> float:
+    if isinstance(raw, bool):
+        return 0.0
     try:
         val = float(raw if raw not in (None, "") else 0.0)
     except (TypeError, ValueError):
         return 0.0
+    if not math.isfinite(val):
+        raise ValueError("目標檔案大小僅支援 0.5 MB 至 500 MB。")
     if val <= 0:
         return 0.0
     if val < 0.5 or val > 500.0:
         raise ValueError("目標檔案大小僅支援 0.5 MB 至 500 MB。")
     return round(val, 2)
+
+
+def _sanitize_video_ffmpeg_reason(stderr_text: str) -> str:
+    """萃取 FFmpeg 最後錯誤行並遮蔽伺服器本機路徑，防止暫存目錄結構外洩。"""
+    err_tail = (stderr_text or "").strip().splitlines()
+    raw = err_tail[-1] if err_tail else "FFmpeg 影片處理失敗"
+    cleaned = re.sub(r"(?:/[\w.\-\u4e00-\u9fff]+)+", "<file>", raw)
+    return cleaned[:240]
 
 
 def _compute_target_bitrate_kbps(
@@ -600,7 +640,9 @@ def build_video_ffmpeg_cmd(
         if crop_filter:
             pre_vf.append(crop_filter)
         pre_vf.append(f"fps={fps}")
-        pre_vf.append(f"scale='min({width},iw)':-1:flags=lanczos")
+        # 雙向限縮寬高（防超窄長直片在 palettegen 撐爆 1C1G RAM），並保持偶數像素
+        max_gif_h = min(960, int(width * 1.5))
+        pre_vf.append(f"scale='min({width},iw)':'min({max_gif_h},ih)':force_original_aspect_ratio=decrease:flags=lanczos")
         vf = (
             ",".join(pre_vf)
             + ",split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];"
@@ -626,7 +668,10 @@ def build_video_ffmpeg_cmd(
         if crop_filter:
             pre_vf.append(crop_filter)
         pre_vf.append(f"fps={fps}")
-        pre_vf.append(f"scale='min({width},iw)':-2:flags=lanczos")
+        max_webp_h = min(1080, int(width * 1.5))
+        pre_vf.append(
+            f"scale='min({width},iw)':'min({max_webp_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+        )
         vf = ",".join(pre_vf)
         cmd += [
             "-an",
@@ -792,8 +837,8 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     if is_compress and preset_key == "remux":
         preset_key = "balanced"
 
-    max_height = max(0, min(2160, int(opts.get("max_height") or 0)))
-    video_fps = max(0, min(60, int(opts.get("video_fps") or 0)))
+    max_height = _safe_nonneg_int(opts.get("max_height"), max_val=2160)
+    video_fps = _safe_nonneg_int(opts.get("video_fps"), max_val=60)
     mute_video = bool(opts.get("mute_video", False))
     video_rotate = _clamp_video_rotate(opts.get("video_rotate"))
     video_speed = _clamp_video_speed(opts.get("video_speed"))
@@ -912,6 +957,8 @@ def process_video(job: JobRecord) -> dict[str, Any]:
 
     # 若快速無損換殼或音軌直抽因罕見封裝參數失敗，自動無縫退回 1C1G 低載重新編碼
     if (returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0) and (use_remux or use_audio_copy):
+        if job.is_cancelled():
+            raise JobCancelledError("任務已手動中止。")
         output_path.unlink(missing_ok=True)
         cmd2, engine_used, note = build_video_ffmpeg_cmd(
             ffmpeg_bin,
@@ -942,9 +989,9 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         low = (stderr_text or "").lower()
         if "moov atom not found" in low or "invalid data found" in low:
             raise ValueError("影片檔案可能已損毀、未完成錄製或格式不完整，無法解碼處理。")
-        err_tail = (stderr_text or "").strip().splitlines()
-        reason = err_tail[-1] if err_tail else "FFmpeg 影片處理失敗"
-        raise RuntimeError(f"影片處理失敗：{reason}")
+        if "does not contain any stream" in low or "matches no streams" in low:
+            raise ValueError("此影片不含對應的視訊或音訊軌，無法完成轉換。")
+        raise RuntimeError(f"影片處理失敗：{_sanitize_video_ffmpeg_reason(stderr_text)}")
 
     # 若為單純同格式壓縮（未剪輯、未靜音、未改解析度／旋轉／倍速）且壓縮後反大於原檔，自動保留原檔避免越壓越大
     no_structural_edit = (

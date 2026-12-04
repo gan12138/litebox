@@ -21,11 +21,15 @@ from urllib.parse import urlparse
 import httpx
 import pymupdf
 from docx import Document as DocxDocument
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.converters.html_docx import append_html_to_docx
 from app.converters.pdf_word import _set_docx_cjk_defaults, analyze_page_quality
 from app.runtime_config import runtime_config
+
+# 確保即使單獨呼叫視覺模組仍套用 8,000 萬像素防解壓炸彈上限
+if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > 80_000_000:
+    Image.MAX_IMAGE_PIXELS = 80_000_000
 
 DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -450,7 +454,9 @@ def call_vision_llm(
                 raise JobCancelledError("任務已手動中止。")
         except httpx.RequestError as exc:
             if attempt + 1 >= attempts:
-                raise RuntimeError(f"無法連線至外部 LLM 端點（{cfg.base_url}）：{exc}") from exc
+                p = urlparse(cfg.base_url)
+                safe_endpoint = f"{p.scheme}://{p.netloc}" if p.scheme and p.netloc else "外部端點"
+                raise RuntimeError(f"無法連線至外部 LLM 端點（{safe_endpoint}）：{type(exc).__name__}") from exc
             wait_sec = min(3.0, 1.0 * (attempt + 1))
             if job is not None and job.cancel_event.wait(timeout=wait_sec):
                 raise JobCancelledError("任務已手動中止。")
@@ -475,15 +481,25 @@ def test_llm_connection(
     }
 
 
+def _compute_safe_vision_dpi(page_w_pt: float, page_h_pt: float, *, target_dpi: int = 170, max_edge_px: int = 1850) -> int:
+    """依 PDF 頁面物理尺寸計算 1C1G 安全渲染 DPI，避免超大工程圖紙渲染數億像素撐爆 RAM。"""
+    longest_in = max(0.5, max(float(page_w_pt), float(page_h_pt)) / 72.0)
+    capped_dpi = int(max_edge_px / longest_in)
+    return max(36, min(target_dpi, capped_dpi))
+
+
 def _encode_pil_for_vision(img: Image.Image, max_dim: int = 1650, quality: int = 86) -> bytes:
     rgb = ImageOps.exif_transpose(img)
-    if rgb.mode in ("RGBA", "LA", "PA"):
-        bg = Image.new("RGB", rgb.size, (255, 255, 255))
-        bg.paste(rgb.convert("RGBA"), mask=rgb.convert("RGBA").split()[3])
+    if rgb.mode in ("RGBA", "LA", "PA") or (rgb.mode == "P" and "transparency" in rgb.info):
+        rgba = rgb.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        rgba.close()
         rgb = bg
     elif rgb.mode != "RGB":
         rgb = rgb.convert("RGB")
     if max(rgb.size) > max_dim:
+        rgb = rgb.copy()
         rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     rgb.save(buf, format="JPEG", quality=quality, optimize=True)
@@ -529,9 +545,13 @@ def convert_pdf_to_docx_via_llm(
                 job.progress_detail = f"AI 視覺正在還原第 {idx + 1} / {total} 頁…"
 
             page = pdf[idx]
-            pix = page.get_pixmap(dpi=170, alpha=False)
+            safe_dpi = _compute_safe_vision_dpi(page.rect.width, page.rect.height)
+            pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
             pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            img_bytes = _encode_pil_for_vision(pil_img, max_dim=1650, quality=86)
+            try:
+                img_bytes = _encode_pil_for_vision(pil_img, max_dim=1650, quality=86)
+            finally:
+                pil_img.close()
             pix = None
 
             quality_state, _ = analyze_page_quality(page)
@@ -575,9 +595,31 @@ def convert_image_to_docx_via_llm(
     job: Any = None,
 ) -> tuple[str, str]:
     """將照片（含 Apple HEIC/JPG/PNG 等）透過外部 Vision LLM 直接 OCR 並還原排版為可編輯 Word。"""
+    from app.queue_manager import JobCancelledError
+
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
+
     cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
-    with Image.open(src) as img:
-        img_bytes = _encode_pil_for_vision(img, max_dim=1700, quality=88)
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
+
+    try:
+        with Image.open(src) as img:
+            img.load()
+            img_bytes = _encode_pil_for_vision(img, max_dim=1700, quality=88)
+    except Image.DecompressionBombError:
+        raise ValueError("圖片總像素超過安全上限（8,000 萬像素），為保護伺服器記憶體已中止處理。")
+    except (UnidentifiedImageError, OSError):
+        raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法進行 AI 視覺辨識。")
+
+    if job is not None:
+        job.progress_pct = 25
+        job.progress_detail = "正在呼叫外部 AI 視覺模型辨識圖片排版…"
 
     prompt = (
         "Perform high-accuracy OCR and layout reconstruction on this image into clean semantic HTML "
