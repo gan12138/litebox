@@ -1533,6 +1533,26 @@
   4. **自動化驗證（`tests/test_stage93_pdf_tables_and_dark_mode.py`）**：透過真實 `TestClient` 端到端實測 UTF-8 BOM CSV 抽取、負數保留與 `=SUM(...)` 公式跳脫、無表格友善繁中提示、以及 `soft_slate`／`pure_invert` 像素與目錄書籤繼承。
 - **驗證結果**：18/18 測試通過（1.14s）。
 
+---
+
+## Stage 94：PWA 離線零算力模式感測、Docker CLI 入口與 1C1G 生產部署安全加固
+
+- **時間**：2026-12-05 07:36 (+08:00)
+- **備份分支**：`backup/stage-94-offline-and-deploy-hardening`
+- **目標**：強化斷網或伺服器重啟期間的離線零算力體驗，並修補一鍵 VPS 部署腳本的強密碼與權限缺口，補齊容器內 CLI 與 1C1G 反向代理範本。
+- **核心變更**：
+  1. **PWA 離線零算力橫幅與安全 URL 分頁定位（`static/index.html`, `static/app.js`, `static/sw.js`）**：
+     - 新增 `#offline-banner` 與「前往本地百寶箱」一鍵切換按鈕，監聽 `online`/`offline` 與 `bootWorkbench()` 連線失敗自動浮現提醒（48 項百寶箱與本地照片／純文字引擎仍 100% 離線可用），恢復連線自動重新同步；
+     - 修正 `applyInitialTabFromUrl()` 改以 `el.dataset.mode === tab` 安全比對消除選擇器注入，同步升級至 `litebox-shell-v68`（`app.js?v=64`）。
+  2. **Docker 容器內建零膨脹 `litebox` CLI（`Dockerfile`）**：
+     - 透過 `/usr/local/bin/litebox` 輕量 Python 入口註冊 CLI（不需安裝 `hatchling`、不重複拷貝套件空間），支援直接執行 `docker exec litebox litebox doctor` / `stats` / `db-backup` / `db-restore`。
+  3. **VPS 一鍵部署腳本安全修復與 1C1G 反代範本（`deploy/vps-setup.sh`, `deploy/Caddyfile.example`, `deploy/nginx.conf.example`）**：
+     - 修復 `vps-setup.sh`：`read -r -s` 隱藏管理員密碼輸入、以 `umask 077`＋`chmod 600` 原子保護 `.env`、改用 `awk` `ENVIRON` 安全寫入鍵值杜絕強密碼含 `| & \ /` 被 `sed` 損毀，並將 `vm.swappiness=20` 持久化至 `/etc/sysctl.d/99-litebox-swap.conf`；
+     - 新增 1C1G 生產級 `Caddyfile.example` 與 `nginx.conf.example`（220 MB 上傳上限、`620s` 長轉碼逾時、關閉反代緩衝省 RAM 與標準 `X-Forwarded-*` 標頭）。
+  4. **自動化驗證（`tests/test_stage94_offline_and_deploy_hardening.py`）**：實測 `bash -n` 語法與強密碼 `P@ss|w0rd&123\test/ok$99` 寫入 `.env` 且鎖定 `0o600`，驗證反代範本、容器 CLI 與前端離線模式，同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：18/18 測試通過（0.69s）。
+
+
 
 
 

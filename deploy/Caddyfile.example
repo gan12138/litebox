@@ -1,0 +1,25 @@
+# 輕匣 LiteBox — Caddy 2 反向代理範本（1C1G VPS 推薦：單檔自動申請免費 HTTPS）
+# 使用方式：將 convert.example.com 替換為你的網域後，複製至 /etc/caddy/Caddyfile 並重載 caddy
+
+convert.example.com {
+    # 允許最高 220 MB 影音／文件上傳（與後端 MAX_FILE_SIZE_MB 對齊）
+    request_body {
+        max_size 220MB
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        # 保留真實訪客 IP 與 HTTPS 協議，搭配 .env 預設 TRUST_PROXY_HEADERS=auto
+        header_up X-Real-IP {remote_host}
+        # 避免長片轉碼或大型 OCR 下載在中途被反代逾時切斷
+        transport http {
+            read_timeout 620s
+            write_timeout 620s
+        }
+    }
+
+    # 安全標頭補強（主應用已內建嚴格 CSP / X-Frame-Options / Permissions-Policy）
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+}

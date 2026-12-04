@@ -45,7 +45,9 @@ RUN pip install --no-cache-dir \
 COPY app ./app
 COPY static ./static
 
-RUN useradd -m -u 1000 litebox \
+RUN printf '#!/usr/bin/env python3\nimport sys\nsys.path.insert(0, "/app")\nfrom app.cli import main\nraise SystemExit(main())\n' > /usr/local/bin/litebox \
+    && chmod 0755 /usr/local/bin/litebox \
+    && useradd -m -u 1000 litebox \
     && mkdir -p /app/data/tmp /app/data/db \
     && chown -R litebox:litebox /app
 

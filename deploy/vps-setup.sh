@@ -19,31 +19,54 @@ if [ "${MEM_MB}" -le 1200 ] && [ "${SWAP_MB}" -lt 1000 ]; then
       swapon /swapfile
       grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
       sysctl -w vm.swappiness=20 >/dev/null 2>&1 || true
-      echo "已啟用 1.5GB Swap。"
+      if [ -d /etc/sysctl.d ]; then
+        echo "vm.swappiness=20" > /etc/sysctl.d/99-litebox-swap.conf
+      fi
+      echo "已啟用 1.5GB Swap（vm.swappiness=20 已持久化）。"
     fi
   else
     echo "提示：若以 root 執行本腳本可自動建立 1.5GB /swapfile。"
   fi
 fi
 
-# 2. 初始化 .env 與擁有者管理員帳號
+# 安全更新 .env 鍵值（不使用 sed 字串替換，避免密碼含 | & / \ 等強密碼字元時損毀設定）
+set_env_kv() {
+  local key="$1"
+  local val="$2"
+  local file="$3"
+  local tmp
+  tmp=$(mktemp "${file}.tmp.XXXXXX")
+  chmod 600 "$tmp"
+  KEY="$key" VAL="$val" awk '
+    BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VAL"]; done = 0 }
+    index($0, k "=") == 1 { print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }
+  ' "$file" > "$tmp"
+  mv "$tmp" "$file"
+  chmod 600 "$file"
+}
+
+# 2. 初始化 .env 與擁有者管理員帳號（原子 0600 權限防機密外洩）
 if [ ! -f .env ]; then
-  cp .env.example .env
+  (umask 077 && cp .env.example .env)
+  chmod 600 .env
   RAND_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  sed -i.bak "s|^APP_SECRET_KEY=.*|APP_SECRET_KEY=${RAND_SECRET}|" .env && rm -f .env.bak
+  set_env_kv "APP_SECRET_KEY" "${RAND_SECRET}" ".env"
 
   read -r -p "請設定管理員帳號（預設 admin）：" ADMIN_USER
   ADMIN_USER="${ADMIN_USER:-admin}"
-  sed -i.bak "s|^ADMIN_USERNAME=.*|ADMIN_USERNAME=${ADMIN_USER}|" .env && rm -f .env.bak
+  set_env_kv "ADMIN_USERNAME" "${ADMIN_USER}" ".env"
 
-  read -r -p "請設定管理員密碼（至少 6 碼，用於登入專屬管理控制台）：" ADMIN_PW
+  read -r -s -p "請設定管理員密碼（至少 6 碼，輸入不顯示；留空暫停管理端）：" ADMIN_PW
+  echo ""
   if [ -n "${ADMIN_PW}" ]; then
-    sed -i.bak "s|^ADMIN_ENABLED=.*|ADMIN_ENABLED=true|" .env && rm -f .env.bak
-    sed -i.bak "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${ADMIN_PW}|" .env && rm -f .env.bak
+    set_env_kv "ADMIN_ENABLED" "true" ".env"
+    set_env_kv "ADMIN_PASSWORD" "${ADMIN_PW}" ".env"
   else
-    sed -i.bak "s|^ADMIN_ENABLED=.*|ADMIN_ENABLED=false|" .env && rm -f .env.bak
+    set_env_kv "ADMIN_ENABLED" "false" ".env"
   fi
-  echo "已產生 .env 設定檔。"
+  echo "已安全產生 .env 設定檔（權限 0600）。"
 fi
 
 # 3. 建置並啟動 Docker 容器
@@ -56,4 +79,5 @@ docker compose up -d --build
 echo ""
 echo "部署完成！請透過瀏覽器開啟：http://<你的VPS_IP>:8000"
 echo "管理控制台網址：http://<你的VPS_IP>:8000/admin（可在 .env 調整 ADMIN_PATH 或設 ADMIN_ENABLED=false 關閉）"
-echo "建議在前方搭配 Caddy 或 Nginx 加上 HTTPS，手機與電腦即可安裝為 PWA 桌面應用。"
+echo "日常巡檢指令：docker exec litebox litebox doctor"
+echo "建議在前方搭配 deploy/Caddyfile.example 或 deploy/nginx.conf.example 啟用 HTTPS 與 PWA。"

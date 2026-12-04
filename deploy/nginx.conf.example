@@ -1,0 +1,30 @@
+# 輕匣 LiteBox — Nginx 反向代理範本（專為 1C1G VPS 與大檔上傳／長轉碼最佳化）
+# 使用方式：將 convert.example.com 替換為你的網域，搭配 Certbot 加上 TLS 憑證
+
+server {
+    listen 80;
+    server_name convert.example.com;
+
+    # 重要：Nginx 預設僅允許 1 MB 上傳，務必調高至 220 MB 以上
+    client_max_body_size 220m;
+    client_body_timeout 180s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 避免影片／大型檔案轉檔遭 Nginx 預設 60 秒逾時中斷
+        proxy_connect_timeout 15s;
+        proxy_send_timeout 620s;
+        proxy_read_timeout 620s;
+
+        # 串流轉送上傳與大檔下載，減少 1C1G VPS 額外磁碟與記憶體緩衝消耗
+        proxy_request_buffering off;
+        proxy_buffering off;
+    }
+}

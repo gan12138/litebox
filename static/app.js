@@ -1023,9 +1023,15 @@ async function bootWorkbench() {
 
     await loadSystemInfo();
     await refreshServerJobs();
+    syncOfflineBanner(false);
     startPolling();
   } catch (err) {
-    showToast(err.message || "無法連線至伺服器", true);
+    if (!navigator.onLine) {
+      syncOfflineBanner(true);
+    } else {
+      syncOfflineBanner(true);
+      showToast(err.message || "無法連線至伺服器，已可優先使用本地零算力工具", true);
+    }
   }
 }
 
@@ -3495,11 +3501,33 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+function syncOfflineBanner(isOffline) {
+  const banner = $("#offline-banner");
+  if (!banner) return;
+  banner.classList.toggle("hidden", !isOffline);
+}
+
+$("#offline-go-toolbox-btn")?.addEventListener("click", () => {
+  const tbTab = Array.from(document.querySelectorAll(".mode-tab")).find((el) => el.dataset.mode === "toolbox");
+  if (tbTab) tbTab.click();
+});
+
+window.addEventListener("offline", () => {
+  syncOfflineBanner(true);
+  showToast("已切換為離線模式：本地零算力百寶箱仍可正常使用");
+});
+
+window.addEventListener("online", () => {
+  syncOfflineBanner(false);
+  showToast("網路已恢復連線，正在同步伺服器狀態…");
+  bootWorkbench();
+});
+
 function applyInitialTabFromUrl() {
   try {
     const tab = new URLSearchParams(window.location.search).get("tab");
     if (!tab) return;
-    const btn = document.querySelector(`.mode-tab[data-mode="${tab}"]`);
+    const btn = Array.from(document.querySelectorAll(".mode-tab")).find((el) => el.dataset.mode === tab);
     if (btn) btn.click();
   } catch {
     // ignore malformed URL
@@ -3511,6 +3539,10 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   });
+}
+
+if (typeof navigator !== "undefined" && navigator.onLine === false) {
+  syncOfflineBanner(true);
 }
 
 detectClientCapabilities().then((caps) => {
