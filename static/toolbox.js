@@ -1,6 +1,7 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
 import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
 import {
+  SOCIAL_KIT_PRESETS,
   applyGainAndFadeToChannels,
   buildImagesPdfBlob,
   buildZipStoredBlob,
@@ -9,6 +10,7 @@ import {
   computeAspectCropRect,
   computeAutoTrimBounds,
   computeCollageLayout,
+  computeCoverCropRect,
   computeIdPhotoSheetLayout,
   computeMockupFrameLayout,
   decodeImageBitmapSafe,
@@ -31,7 +33,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=15";
+} from "./local-engines.js?v=16";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -40,6 +42,7 @@ import {
   computePrintSize,
   computeTextStats,
   computeVideoBitrateBudget,
+  convertConfigFormat,
   convertFullHalfWidth,
   convertStorageBytes,
   csvToJson,
@@ -58,7 +61,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=8";
+} from "./text-tools.js?v=9";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -173,15 +176,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 32 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 34 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 32 項工具（例：AES 加密、錄屏、去背、斷行修復、個資脫敏、GIF）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 34 項工具（例：社群尺寸、.env 互轉、AES 加密、錄屏、去背、GIF）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (32)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (34)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -203,6 +206,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="crop-grid" data-tb-cat="image" data-tb-kw="裁切 九宮格 ig 色卡 配色 調色盤">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab" data-tb-cat="image" data-tb-kw="svg 精簡 向量 png 轉圖">SVG 精簡／轉圖</button>
       <button type="button" class="tb-tab" data-tb="favicon-kit" data-tb-cat="image" data-tb-kw="favicon ico icon 網站 圖示 apple manifest">Favicon 全套圖示包</button>
+      <button type="button" class="tb-tab" data-tb="social-kit" data-tb-cat="image" data-tb-kw="社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip">社群多尺寸裁切包</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -221,6 +225,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
       <button type="button" class="tb-tab" data-tb="unit-calc" data-tb-cat="dev" data-tb-kw="碼率 bitrate 檔案大小 容量 mb gb dpi 印刷 換算 傳輸">碼率・容量・DPI 換算</button>
       <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
+      <button type="button" class="tb-tab" data-tb="config-conv" data-tb-cat="dev" data-tb-kw="env json yaml docker compose query 設定檔 互轉 排序">ENV / JSON / YAML 互轉</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1160,6 +1165,54 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-srec-status" class="tb-hint">免裝 OBS 直接於瀏覽器錄製螢幕／視窗／分頁示範影片（0% VPS），錄完可下載或拉至主工作台轉 MP4／GIF。</div>
       <video id="tb-srec-video" class="hidden" controls playsinline style="margin-top:8px; max-width:100%; max-height:360px; border-radius:8px; border:1px solid var(--border-crisp);"></video>
+    </div>
+
+    <!-- 33. 社群／電商多尺寸一鍵裁切打包（Social Kit ZIP） -->
+    <div class="tb-pane hidden" data-tb-pane="social-kit">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇 1 張主視覺原圖
+          <input type="file" id="tb-sk-input" accept="image/*" hidden />
+        </label>
+        <select id="tb-sk-fmt" class="select-input select-sm">
+          <option value="jpg" selected>輸出 JPG（高相容）</option>
+          <option value="webp">輸出 WebP（更輕量）</option>
+          <option value="png">輸出 PNG（無損）</option>
+        </select>
+        <button type="button" id="tb-sk-run" class="btn btn-primary btn-sm" disabled>一鍵裁切並打包 .ZIP</button>
+      </div>
+      <div id="tb-sk-checks" class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap;"></div>
+      <div id="tb-sk-status" class="tb-hint">選取 1 張照片即可自動置中無變形裁切為 YouTube / IG / Reels / OG 分享圖與頭像，一次打包下載（0% VPS）。</div>
+    </div>
+
+    <!-- 34. .env / JSON / Docker YAML / Query 設定檔離線互轉 -->
+    <div class="tb-pane hidden" data-tb-pane="config-conv">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <select id="tb-cfg-from" class="select-input select-sm" aria-label="來源設定格式">
+          <option value="env" selected>來源：.env（KEY=VALUE）</option>
+          <option value="json">來源：JSON 物件</option>
+          <option value="yaml-env">來源：Docker Compose YAML</option>
+          <option value="query">來源：URL Query（a=1&amp;b=2）</option>
+        </select>
+        <span style="color:var(--ink-muted);">→</span>
+        <select id="tb-cfg-to" class="select-input select-sm" aria-label="目標設定格式">
+          <option value="json" selected>輸出：JSON 物件</option>
+          <option value="env">輸出：.env（KEY=VALUE）</option>
+          <option value="yaml-env">輸出：Docker Compose YAML</option>
+          <option value="query">輸出：URL Query</option>
+        </select>
+        <label class="inline-check">
+          <input type="checkbox" id="tb-cfg-sort" />
+          <span>按鍵名 A→Z 排序</span>
+        </label>
+        <button type="button" id="tb-cfg-run" class="btn btn-primary btn-sm">立即轉換</button>
+        <button type="button" id="tb-cfg-copy" class="btn btn-ghost btn-sm">複製結果</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-cfg-in" rows="7" class="text-input mono" placeholder="PORT=8000&#10;ADMIN_ENABLED=true&#10;APP_SECRET_KEY=my-secret-value"></textarea>
+        <textarea id="tb-cfg-out" rows="7" class="text-input mono" readonly placeholder="轉換結果顯示於此（100% 本機執行，絕不傳送機密 .env 至伺服器）"></textarea>
+      </div>
+      <div id="tb-cfg-status" class="tb-hint">專為開發者與自架管理員設計：離線轉換 .env、JSON、Docker Compose environment 與 Query 參數（0% VPS）。</div>
     </div>
   `;
 
@@ -4050,5 +4103,108 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     if (!srecBlob) return;
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     downloadBlob(srecBlob, `LiteBox_螢幕錄影_${stamp}.webm`);
+  });
+
+  // === 工具 33：社群多尺寸一鍵裁切打包（Social Kit ZIP，0% VPS） ===
+  const skInput = container.querySelector("#tb-sk-input");
+  const skFmtSel = container.querySelector("#tb-sk-fmt");
+  const skRunBtn = container.querySelector("#tb-sk-run");
+  const skChecksEl = container.querySelector("#tb-sk-checks");
+  const skStatusEl = container.querySelector("#tb-sk-status");
+  let skFile = null;
+
+  skChecksEl.innerHTML = SOCIAL_KIT_PRESETS.map(
+    (p) =>
+      `<label class="inline-check"><input type="checkbox" data-sk-id="${p.id}" checked /><span>${esc(p.label)} <span class="mono" style="color:var(--ink-muted);">(${p.width}×${p.height})</span></span></label>`
+  ).join("");
+
+  skInput.addEventListener("change", () => {
+    skFile = skInput.files?.[0] || null;
+    skInput.value = "";
+    if (!skFile) return;
+    skRunBtn.disabled = false;
+    skStatusEl.textContent = `已載入「${skFile.name}」（${fmtBytes(skFile.size)}），勾選所需社群尺寸後點擊一鍵裁切打包。`;
+  });
+
+  skRunBtn.addEventListener("click", async () => {
+    if (!skFile) return;
+    const pickedIds = new Set(
+      [...skChecksEl.querySelectorAll("input[type='checkbox']:checked")].map((el) => el.dataset.skId)
+    );
+    const selected = SOCIAL_KIT_PRESETS.filter((p) => pickedIds.has(p.id));
+    if (!selected.length) {
+      showToast("請至少勾選 1 個社群輸出尺寸。", true);
+      return;
+    }
+    skRunBtn.disabled = true;
+    skStatusEl.textContent = `正在於瀏覽器本地裁切 ${selected.length} 種社群尺寸並打包 ZIP…`;
+    const fmt = skFmtSel.value || "jpg";
+    const mime = fmt === "png" ? "image/png" : fmt === "webp" ? "image/webp" : "image/jpeg";
+    const stem = skFile.name.replace(/\.[^.]+$/, "");
+    let bmp = null;
+    try {
+      bmp = await decodeImageBitmapSafe(skFile);
+      const entries = [];
+      for (const preset of selected) {
+        const rect = computeCoverCropRect(bmp.width, bmp.height, preset.width, preset.height);
+        const c = document.createElement("canvas");
+        c.width = rect.dw;
+        c.height = rect.dh;
+        try {
+          const ctx = c.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          if (fmt === "jpg") {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, rect.dw, rect.dh);
+          }
+          ctx.drawImage(bmp, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.dw, rect.dh);
+          const blob = await new Promise((resolve) => c.toBlob(resolve, mime, 0.9));
+          if (blob) entries.push({ name: `${stem}_${preset.suffix}.${fmt}`, blob });
+        } finally {
+          releaseCanvas(c);
+        }
+      }
+      if (!entries.length) throw new Error("瀏覽器無法編碼所選圖片格式。");
+      const zipBlob = await buildZipStoredBlob(entries);
+      downloadBlob(zipBlob, `${stem}_SocialKit_${entries.length}尺寸.zip`);
+      recordLocalSavings(skFile.size);
+      onSavingsUpdate?.();
+      skStatusEl.textContent = `打包完成！已產出 ${entries.length} 張社群裁切圖（ZIP 共 ${fmtBytes(zipBlob.size)} · 0% VPS）。`;
+      showToast(`已於本地打包 ${entries.length} 種社群尺寸 ZIP`);
+    } catch (err) {
+      skStatusEl.textContent = err.message || "社群裁切打包失敗";
+      showToast(err.message || "社群裁切打包失敗", true);
+    } finally {
+      bmp?.close?.();
+      skRunBtn.disabled = !skFile;
+    }
+  });
+
+  // === 工具 34：.env / JSON / Docker YAML / Query 設定檔離線互轉（0% VPS） ===
+  const cfgFrom = container.querySelector("#tb-cfg-from");
+  const cfgTo = container.querySelector("#tb-cfg-to");
+  const cfgSort = container.querySelector("#tb-cfg-sort");
+  const cfgIn = container.querySelector("#tb-cfg-in");
+  const cfgOut = container.querySelector("#tb-cfg-out");
+  const cfgRunBtn = container.querySelector("#tb-cfg-run");
+  const cfgCopyBtn = container.querySelector("#tb-cfg-copy");
+  const cfgStatus = container.querySelector("#tb-cfg-status");
+
+  const runConfigConv = () => {
+    try {
+      const res = convertConfigFormat(cfgIn.value, cfgFrom.value, cfgTo.value, { sortKeys: Boolean(cfgSort.checked) });
+      cfgOut.value = res.output;
+      cfgStatus.textContent = `已完成 ${cfgFrom.value.toUpperCase()} → ${cfgTo.value.toUpperCase()} 轉換（共 ${res.count} 組鍵值 · 0% VPS）。`;
+    } catch (err) {
+      cfgOut.value = "";
+      cfgStatus.textContent = `轉換錯誤：${err.message || "格式不正確"}`;
+    }
+  };
+  cfgRunBtn.addEventListener("click", runConfigConv);
+  cfgCopyBtn.addEventListener("click", async () => {
+    if (!cfgOut.value) return;
+    await navigator.clipboard?.writeText(cfgOut.value);
+    showToast("已複製轉換結果");
   });
 }

@@ -1190,3 +1190,127 @@ export function searchCommandItems(items, query, limit = 16) {
   scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
   return scored.slice(0, cap).map((s) => s.item);
 }
+
+// === 純 JS 離線 .env / JSON / Docker YAML / Query 設定檔互轉（0% VPS CPU，絕不上傳密鑰） ===
+export function parseEnvText(rawText) {
+  const out = {};
+  const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const clean = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+    const eqIdx = clean.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = clean.slice(0, eqIdx).trim();
+    if (!key) continue;
+    let val = clean.slice(eqIdx + 1).trim();
+    if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+      val = val
+        .slice(1, -1)
+        .replace(/\\n/g, "\n")
+        .replace(/\\r/g, "\r")
+        .replace(/\\t/g, "\t")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\");
+    } else if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
+      val = val.slice(1, -1);
+    } else {
+      const commentIdx = val.search(/\s+#/);
+      if (commentIdx >= 0) val = val.slice(0, commentIdx).trim();
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+export function objectToEnvText(obj, { sortKeys = false } = {}) {
+  const keys = Object.keys(obj || {});
+  if (sortKeys) keys.sort();
+  return keys
+    .map((k) => {
+      const v = obj[k] == null ? "" : typeof obj[k] === "object" ? JSON.stringify(obj[k]) : String(obj[k]);
+      const needsQuote = /[\s#"'\n\r]/.test(v) || v === "";
+      if (!needsQuote) return `${k}=${v}`;
+      const escaped = v
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\r");
+      return `${k}="${escaped}"`;
+    })
+    .join("\n");
+}
+
+export function objectToYamlEnvText(obj, { sortKeys = false } = {}) {
+  const keys = Object.keys(obj || {});
+  if (sortKeys) keys.sort();
+  const lines = ["environment:"];
+  for (const k of keys) {
+    const v = obj[k] == null ? "" : typeof obj[k] === "object" ? JSON.stringify(obj[k]) : String(obj[k]);
+    const escaped = v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+    lines.push(`  - ${k}="${escaped}"`);
+  }
+  return lines.join("\n");
+}
+
+export function convertConfigFormat(rawText, fromFmt, toFmt, opts = {}) {
+  const src = String(rawText || "").trim();
+  if (!src) throw new Error("請先貼上要轉換的設定檔內容。");
+  let obj = {};
+  if (fromFmt === "env") {
+    obj = parseEnvText(src);
+  } else if (fromFmt === "json") {
+    const parsed = JSON.parse(src);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("JSON 來源必須為鍵值物件（例如 {\"PORT\": \"8000\"}）。");
+    }
+    obj = parsed;
+  } else if (fromFmt === "yaml-env") {
+    const normalized = src
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((ln) => ln.replace(/^\s*-\s+/, "").trim())
+      .filter((ln) => ln && !ln.startsWith("#") && ln !== "environment:")
+      .map((ln) => {
+        if (ln.includes("=")) return ln;
+        const col = ln.indexOf(":");
+        if (col > 0) return `${ln.slice(0, col).trim()}=${ln.slice(col + 1).trim()}`;
+        return ln;
+      })
+      .join("\n");
+    obj = parseEnvText(normalized);
+  } else if (fromFmt === "query") {
+    const q = src.replace(/^\?/, "");
+    for (const part of q.split("&")) {
+      if (!part) continue;
+      const idx = part.indexOf("=");
+      const k = decodeURIComponent((idx >= 0 ? part.slice(0, idx) : part).replace(/\+/g, " "));
+      const v = idx >= 0 ? decodeURIComponent(part.slice(idx + 1).replace(/\+/g, " ")) : "";
+      if (k) obj[k] = v;
+    }
+  } else {
+    throw new Error(`不支援的來源格式：${fromFmt}`);
+  }
+
+  const keys = Object.keys(obj);
+  if (keys.length === 0) throw new Error("未偵測到任何有效的 KEY=VALUE 設定項目。");
+  const ordered = {};
+  const finalKeys = opts.sortKeys ? [...keys].sort() : keys;
+  for (const k of finalKeys) ordered[k] = obj[k];
+
+  let output = "";
+  if (toFmt === "env") {
+    output = objectToEnvText(ordered);
+  } else if (toFmt === "json") {
+    output = JSON.stringify(ordered, null, 2);
+  } else if (toFmt === "yaml-env") {
+    output = objectToYamlEnvText(ordered);
+  } else if (toFmt === "query") {
+    output = finalKeys
+      .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(ordered[k] == null ? "" : String(ordered[k]))}`)
+      .join("&");
+  } else {
+    throw new Error(`不支援的目標格式：${toFmt}`);
+  }
+  return { output, count: finalKeys.length };
+}

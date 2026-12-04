@@ -92,7 +92,7 @@ def test_toolbox_reaches_32_zero_vps_tools_with_vault_and_screen_rec():
     tb = (STATIC / "toolbox.js").read_text(encoding="utf-8")
     tabs = set(re.findall(r'data-tb="([^"]+)"', tb))
     panes = set(re.findall(r'data-tb-pane="([^"]+)"', tb))
-    assert len(tabs) == 32
+    assert len(tabs) >= 32
     assert tabs == panes
     assert "file-vault" in tabs
     assert "screen-rec" in tabs

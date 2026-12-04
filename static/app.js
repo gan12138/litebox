@@ -13,8 +13,8 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=15";
-import { searchCommandItems } from "./text-tools.js?v=8";
+} from "./local-engines.js?v=16";
+import { searchCommandItems } from "./text-tools.js?v=9";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1122,7 +1122,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=24");
+        const mod = await import("./toolbox.js?v=25");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3034,6 +3034,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "crop-grid", title: "裁切・九宮格・色卡", desc: "比例裁切、IG 九宮格切圖與照片主色調色盤提取", kw: "裁切 九宮格 ig 色卡 配色 調色盤" },
   { id: "svg-lab", title: "SVG 精簡／轉圖", desc: "清除 SVG 冗餘標記並匯出高解析 PNG", kw: "svg 精簡 向量 png 轉圖" },
   { id: "favicon-kit", title: "Favicon 全套圖示包", desc: "一鍵產出 8 檔網站 Favicon + Apple Touch + Manifest ZIP", kw: "favicon ico icon 網站 圖示 apple manifest" },
+  { id: "social-kit", title: "社群多尺寸裁切包", desc: "1 張主圖秒切 YouTube / IG / Reels / OG / 頭像打包 ZIP", kw: "社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip" },
   { id: "watermark", title: "證件防盜浮水印", desc: "身分證／文件影本全圖斜向平鋪防盜字樣", kw: "證件 浮水印 防盜 身分證 影本" },
   { id: "mic-rec", title: "本地語音錄音機", desc: "瀏覽器麥克風即時錄音匯出 WAV", kw: "錄音 麥克風 語音 wav" },
   { id: "audio-trim", title: "音訊波形剪輯", desc: "視覺化波形剪輯與自動切除頭尾靜音", kw: "音訊 波形 剪輯 靜音 wav mp3" },
@@ -3052,6 +3053,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "quick-util", title: "密碼・時間・色碼", desc: "高熵隨機密碼、Unix 時間戳與 HEX/RGB/HSL 色碼轉換", kw: "密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl" },
   { id: "unit-calc", title: "碼率・容量・DPI 換算", desc: "影片目標 MB 碼率、印刷 DPI 毫米與頻寬傳輸時間換算", kw: "碼率 bitrate 容量 mb gb dpi 印刷 換算" },
   { id: "dev-kit", title: "JWT・URL・Cron・Regex", desc: "JWT 解碼、URL 參數拆解、Cron 繁中翻譯與正規測試", kw: "jwt token url cron 排程 regex 正規" },
+  { id: "config-conv", title: "ENV / JSON / YAML 互轉", desc: "離線轉換 .env、JSON、Docker Compose YAML 與 Query 參數", kw: "env json yaml docker compose query 設定檔 互轉" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

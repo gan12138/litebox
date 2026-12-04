@@ -2667,3 +2667,32 @@ export async function decryptFileVaultLocally(file, password) {
     size: unpacked.bytes.length,
   };
 }
+
+// === 純 JS 社群多尺寸置中覆蓋裁切幾何計算（Social Kit，0% VPS CPU、零 DOM 可測試） ===
+export const SOCIAL_KIT_PRESETS = [
+  { id: "yt-16x9", label: "YouTube / 橫幅 16:9", width: 1280, height: 720, suffix: "1280x720_16x9" },
+  { id: "ig-1x1", label: "IG / 貼文方圖 1:1", width: 1080, height: 1080, suffix: "1080x1080_1x1" },
+  { id: "ig-4x5", label: "IG 直式貼文 4:5", width: 1080, height: 1350, suffix: "1080x1350_4x5" },
+  { id: "reels-9x16", label: "Reels / Shorts 9:16", width: 1080, height: 1920, suffix: "1080x1920_9x16" },
+  { id: "og-cover", label: "OG / LINE / FB 分享圖", width: 1200, height: 630, suffix: "1200x630_og" },
+  { id: "avatar-512", label: "頭像方圖 512×512", width: 512, height: 512, suffix: "512x512_avatar" },
+];
+
+export function computeCoverCropRect(srcW, srcH, dstW, dstH) {
+  const sw = Math.max(1, Number(srcW) || 1);
+  const sh = Math.max(1, Number(srcH) || 1);
+  const dw = Math.max(1, Number(dstW) || 1);
+  const dh = Math.max(1, Number(dstH) || 1);
+  const srcRatio = sw / sh;
+  const dstRatio = dw / dh;
+  let cropW = sw;
+  let cropH = sh;
+  if (srcRatio > dstRatio) {
+    cropW = Math.max(1, Math.round(sh * dstRatio));
+  } else {
+    cropH = Math.max(1, Math.round(sw / dstRatio));
+  }
+  const sx = Math.max(0, Math.floor((sw - cropW) / 2));
+  const sy = Math.max(0, Math.floor((sh - cropH) / 2));
+  return { sx, sy, sw: Math.min(cropW, sw - sx), sh: Math.min(cropH, sh - sy), dw: Math.round(dw), dh: Math.round(dh) };
+}
