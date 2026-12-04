@@ -26,15 +26,26 @@ def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:
 
 
 def _cmd_check() -> int:
+    from pathlib import Path
+
     from app.config import settings
     from app.converters import detect_capabilities
     from app.runtime_config import runtime_config
+    from app.storage import storage_manager
+    from app.system_health import get_system_health
 
     rt = runtime_config.get()
     caps = detect_capabilities()
     eng = caps["engines"]
-    print(f"輕匣 LiteBox v{__version__} — 系統環境自檢")
-    print("-" * 46)
+    health = get_system_health()
+    disk = storage_manager.get_disk_stats()
+    db_file = Path(settings.db_path)
+    wal_file = Path(f"{settings.db_path}-wal")
+    db_kb = round(db_file.stat().st_size / 1024, 1) if db_file.is_file() else 0.0
+    wal_kb = round(wal_file.stat().st_size / 1024, 1) if wal_file.is_file() else 0.0
+
+    print(f"輕匣 LiteBox v{__version__} — 1C1G 系統環境與健康自檢")
+    print("-" * 54)
     labels = [
         ("Apple HEIC / 照片 (pillow-heif)", eng["pillow_heif"]),
         ("AVIF / WebP 影像", eng["pillow_avif"] and eng["pillow_webp"]),
@@ -47,9 +58,19 @@ def _cmd_check() -> int:
     for name, ok in labels:
         status = "就緒" if ok else "未安裝（啟用輕量備援）"
         print(f"  [{'OK' if ok else '--'}] {name:<36} {status}")
-    print("-" * 46)
+    print("-" * 54)
+    ocr_tag = "已隔離（零常駐 ONNX）" if health["ocr_isolated"] else "警告：主行程已載入 ONNX"
+    mem_str = (
+        f"{health['memory_used_mb']} / {health['memory_limit_mb']} MB ({health['memory_pct']}% · {health['memory_source']})"
+        if health["memory_used_mb"] is not None and health["memory_limit_mb"]
+        else f"主機總記憶體 {health['memory_limit_mb'] or '未知'} MB"
+    )
+    print(f"  主行程 RSS：{health['process_rss_mb']} MB | OCR 記憶體隔離：{ocr_tag}")
+    print(f"  記憶體概況：{mem_str} | CPU 核心數：{health['cpu_count']}")
+    free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
+    print(f"  磁碟可用空間：{free_mb} MB | 暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘")
+    print(f"  資料庫：{settings.db_path}（主檔 {db_kb} KB / WAL {wal_kb} KB）")
     print(f"  訪客上限：{rt.guest_max_file_size_mb} MB（{rt.guest_daily_jobs} 次/日）| 會員上限：{rt.user_max_file_size_mb} MB（{rt.user_daily_jobs or '不限'} 次/日）")
-    print(f"  暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘 | 資料庫：{settings.db_path}")
     admin_info = f"已啟用（路徑：{settings.admin_path}）" if settings.admin_enabled else "已關閉（設 ADMIN_ENABLED=true 與 ADMIN_PASSWORD 開啟）"
     print(f"  專屬管理後台：{admin_info}")
     print(f"  代理 IP 信任：{settings.trust_proxy_headers} | 影片重編碼上限：{rt.video_max_duration_seconds}s")

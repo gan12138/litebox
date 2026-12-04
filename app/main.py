@@ -478,6 +478,12 @@ async def auth_change_password(
     actor: Actor = Depends(require_logged_in),
 ) -> dict[str, bool]:
     assert actor.user is not None
+    auth_manager.check_rate_limit(
+        f"chpw:{actor.owner_id}",
+        limit=10,
+        window_seconds=300,
+        detail="修改密碼嘗試過於頻繁，請 5 分鐘後再試。",
+    )
     verified = db.authenticate_user(actor.user["username"], payload.current_password)
     if verified is None:
         raise HTTPException(status_code=400, detail="目前密碼不正確。")
@@ -485,6 +491,12 @@ async def auth_change_password(
         updated = db.reset_user_password(actor.user["id"], payload.new_password)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit(
+        f"@{actor.user['username']}",
+        "password_changed",
+        "使用者主動變更密碼（已失效所有舊 Session）",
+        auth_manager.client_ip(request),
+    )
     auth_manager.set_user_session_cookie(response, request, updated)
     return {"ok": True}
 
@@ -1332,6 +1344,12 @@ async def download_jobs_batch(
     actor: Actor = Depends(require_portal_access),
 ) -> FileResponse:
     """免壓縮（ZIP_STORED，近 0% CPU）批次打包下載自己名下已完成的多筆檔案，嚴格驗證 owner_id 隔離。"""
+    auth_manager.check_rate_limit(
+        f"batch_dl:{actor.owner_id}",
+        limit=30,
+        window_seconds=60,
+        detail="批次打包頻率過高，請稍候再試。",
+    )
     unique_ids = list(dict.fromkeys(jid.strip() for jid in (payload.job_ids or []) if jid and jid.strip()))
     if not unique_ids or len(unique_ids) > 20:
         raise HTTPException(status_code=400, detail="批次打包每次限選 1 至 20 筆已完成任務。")
@@ -1465,6 +1483,12 @@ async def delete_job(
 
 @app.post("/api/storage/purge")
 async def purge_storage(actor: Actor = Depends(require_portal_access)) -> dict[str, Any]:
+    auth_manager.check_rate_limit(
+        f"purge:{actor.owner_id}",
+        limit=20,
+        window_seconds=60,
+        detail="清空暫存操作過於頻繁，請稍候再試。",
+    )
     # 管理員清空全站閒置暫存；一般使用者與訪客僅清除自己名下的閒置任務（不影響他人）
     if actor.is_admin:
         removed = job_queue.purge_all_idle()
@@ -1775,9 +1799,11 @@ async def admin_purge_storage(request: Request, actor: Actor = Depends(require_a
 @app.get("/api/admin/audit")
 async def admin_audit_logs(
     limit: int = Query(80, ge=1, le=200),
+    q: str = Query("", max_length=80),
+    action: str = Query("", max_length=64),
     _: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
-    return {"logs": db.list_audit_logs(limit=limit)}
+    return {"logs": db.list_audit_logs(limit=limit, q=q, action=action)}
 
 
 @app.get("/api/admin/usage/trend")

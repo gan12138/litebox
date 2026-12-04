@@ -996,10 +996,15 @@ async function loadAuditLogs() {
   const tbody = $("#audit-tbody");
   if (!tbody) return;
   try {
-    const res = await apiFetch("/api/admin/audit?limit=100");
+    const q = ($("#audit-search-input")?.value || "").trim();
+    const act = ($("#audit-action-filter")?.value || "").trim();
+    const qs = new URLSearchParams({ limit: "120" });
+    if (q) qs.set("q", q);
+    if (act) qs.set("action", act);
+    const res = await apiFetch(`/api/admin/audit?${qs.toString()}`);
     const logs = res.logs || [];
     if (logs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-state">尚無任何安全或操作紀錄。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-state">查無符合條件的安全或操作紀錄。</td></tr>`;
       return;
     }
     tbody.innerHTML = logs
@@ -1022,6 +1027,12 @@ async function loadAuditLogs() {
 $("#audit-refresh-btn")?.addEventListener("click", async () => {
   await loadAuditLogs();
   showToast("已更新安全與操作日誌");
+});
+$("#audit-action-filter")?.addEventListener("change", loadAuditLogs);
+let auditSearchTimer = null;
+$("#audit-search-input")?.addEventListener("input", () => {
+  clearTimeout(auditSearchTimer);
+  auditSearchTimer = setTimeout(loadAuditLogs, 220);
 });
 
 // === 啟動流程 ===

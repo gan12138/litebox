@@ -329,6 +329,20 @@
   3. **Python → JavaScriptCore 跨語言測試（`tests/test_client_js_engines.py`）**：由 Python `zipfile` 建構含繁中路徑、路徑穿越與 10 MB 高膨脹比炸彈的 ZIP，驗證 `zip-reader.js` 正確解壓並精準攔截高膨脹項目；同步快取至 `litebox-shell-v22`。
 - **驗證結果**：8/8 測試通過（0.65s），後端 `test_reject_excluded_formats` 紅線完整保留。
 
+---
+
+## Stage 20：深度資安速率限制、審計日誌搜尋篩選、`litebox check` 1C1G 健康診斷與實測基準
+
+- **時間**：2026-12-05 03:58 (+08:00)
+- **備份分支**：`backup/stage-20-audit-cli-bench`
+- **目標**：全面檢視高風險端點速率限制、升級管理端審計日誌查詢與 CLI 健康自檢，並以真實數據驗證 1C1G 待機記憶體與零孤兒暫存不變量。
+- **核心變更**：
+  1. **高敏端點速率限制補強與密碼變更審計（`app/main.py`）**：為 `POST /api/auth/change-password`（5 分鐘 10 次防爆破舊密碼並寫入 `password_changed` 審計紀錄）、`POST /api/jobs/download-batch`（每分鐘 30 次）與 `POST /api/storage/purge`（每分鐘 20 次）加上有界速率限制。
+  2. **審計日誌關鍵字與事件類型篩選（`app/db.py`, `app/main.py`, `static/admin.html`, `static/admin.js`）**：`GET /api/admin/audit` 新增參數化 `q` 與 `action` 篩選條件，管理端支援即時防抖關鍵字搜尋與下拉分類過濾（`admin.js?v=6`）。
+  3. **`litebox check` 1C1G 深度自檢升級（`app/cli.py`）**：即時回報主行程 RSS、OCR 記憶體隔離狀態、系統／容器記憶體概況、可用磁碟空間與 SQLite 主檔／WAL 大小。
+  4. **實測基準與自動化驗證（`tests/test_stage20_audit_and_bench.py`）**：實測主行程待機 RSS **48.2 MB**（優於原 55 MB 紅線）、OCR 100% 獨立隔離、清空暫存後零孤兒目錄殘留、改密第 11 次精準回 `429`。
+- **驗證結果**：`tests/test_stage20_audit_and_bench.py` 2/2 與 `uv run litebox check` 全數通過。
+
 
 
 

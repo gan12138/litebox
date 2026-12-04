@@ -1139,14 +1139,33 @@ class Database:
             finally:
                 conn.close()
 
-    def list_audit_logs(self, limit: int = 80) -> list[dict[str, Any]]:
+    def list_audit_logs(
+        self,
+        limit: int = 80,
+        *,
+        q: str = "",
+        action: str = "",
+    ) -> list[dict[str, Any]]:
         lim = max(1, min(200, int(limit)))
+        clean_q = (q or "").strip()[:80]
+        clean_act = (action or "").strip()[:64]
+        clauses: list[str] = []
+        params: list[Any] = []
+        if clean_act:
+            clauses.append("action = ?")
+            params.append(clean_act)
+        if clean_q:
+            like = f"%{clean_q}%"
+            clauses.append("(actor LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ?)")
+            params.extend([like, like, like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT id, created_at, actor, action, detail, ip FROM audit_logs ORDER BY id DESC LIMIT ?",
-                    (lim,),
+                    f"SELECT id, created_at, actor, action, detail, ip FROM audit_logs {where_sql} ORDER BY id DESC LIMIT ?",
+                    params,
                 ).fetchall()
                 return [
                     {
