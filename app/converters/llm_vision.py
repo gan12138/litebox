@@ -1,0 +1,352 @@
+"""外部多模態 Vision LLM 輔助還原與高精度 OCR 模組（按需選用，零 1C1G 本地算力開銷）。
+
+支援三大協議：
+  1. openai    — OpenAI 相容 /v1/chat/completions（OpenAI、OpenRouter、Qwen-VL、OneAPI/NewAPI、Ollama 等）
+  2. gemini    — Google Gemini 原生 REST API（x-goog-api-key，不經網址洩漏金鑰）
+  3. anthropic — Anthropic Claude 原生 /v1/messages API
+"""
+from __future__ import annotations
+
+import base64
+import io
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pymupdf
+from docx import Document as DocxDocument
+from PIL import Image, ImageOps
+
+from app.config import settings
+from app.converters.html_docx import append_html_to_docx
+from app.converters.pdf_word import _set_docx_cjk_defaults, analyze_page_quality
+
+DEFAULT_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    "anthropic": "https://api.anthropic.com",
+}
+
+VISION_SYSTEM_PROMPT = r"""You are a precision document-to-HTML layout & OCR reconstruction engine.
+Your job is to faithfully convert the provided document page image into clean, self-contained semantic HTML so our backend can rebuild it into an editable Microsoft Word (.docx) document with native Word tables and native Word math equations.
+
+Strict rules:
+1. Output ONLY valid HTML body fragments (NO markdown code fences, NO explanations, NO <html>/<head>/<body> wrapper).
+2. Preserve EVERY SINGLE character, number, punctuation mark, and original language EXACTLY (keep Traditional Chinese as Traditional Chinese, Simplified as Simplified, English as English — NEVER translate or convert variants).
+3. Line breaks & indentation (CRITICAL):
+   - NEVER use `&nbsp;` for indentation and NEVER rely on raw newlines inside `<p>` for line breaks!
+   - **DISTINGUISH soft line-wraps from intentional line breaks**:
+     * When a prose sentence or long set/formula simply wraps onto the next line because it reached the right page margin (e.g. `(Write down 'Nil' if there isn't` + `any maximal element.)` or a hyphenated word `coun-` + `terexample.` or a long set `B = P(A) - {...,` + `{b, c, d}, ...}`), **MERGE it into ONE single continuous `<p>`** and remove the end-of-line hyphen (`counterexample.`).
+     * ONLY start a NEW `<p style="margin-left: ...pt">` when a line **intentionally starts a new item, equation, rule, or paragraph** (such as `a_1 = 4,`, `a_2 = 12,`, `10 ∈ A.`, `If x ∈ A, then x + 8 ∈ A.`, `(a)`, `(b)`, or `For each bound that does not exist, write 'Nil'.`).
+   - Use `style="margin-top: ...pt; margin-bottom: ...pt"` when there is noticeable vertical spacing between questions or sections.
+   - For custom numbered questions or sub-parts like `1. (15 points) ...`, `2. (15 points) (a) ...`, `(b) ...`, `ILO1. ...`, prefer explicit `<p style="margin-left: ...pt">` preserving the exact original label rather than `<ol>` (so Word never alters or duplicates custom labels!). Use `<ul><li>` for bullet lists (`•`).
+4. Math formulas & variables (CRITICAL — converted to real Microsoft Word native equations!):
+   - Wrap ONLY mathematical variables, superscripts, subscripts, and formulas in `<math>...</math>` using standard LaTeX — **keep surrounding English/Chinese prose OUTSIDE `<math>`** (e.g. write `<math>a_n = \sum_{j=1}^{n-1} a_j + 6 - \min(2, n - 2)</math>, for all natural numbers <math>n \ge 3</math>.`, NOT putting `, for all natural numbers` inside `<math>`!).
+   - Wrap EVERY standalone centered display equation in `<math display="block">...</math>` using standard LaTeX (e.g., `<math display="block">\sum_{j=1}^{n} (12j + 13)4^{j-1} = (4n + 3)4^n - 3,</math>`).
+   - For ordinals in prose like `4th`, use `4<sup>th</sup>`.
+5. Tables, boxes & visual hierarchy:
+   - Forms, bordered sections, and grids: use `<table border="1">` with exact `colspan`, `rowspan`, and column width percentages (`style="width:28%"`, `style="width:72%"`).
+   - Nested character/code boxes inside a cell (such as `C | C | I | T | 4 | 0 | 2 | 1`): use a nested `<table border="1"><tr><td>C</td><td>C</td>...</tr></table>` inside that `<td>`.
+   - Shaded/colored cells or headers: set `style="background-color:#D9D9D9"` (matching the visual shade).
+   - Standalone boxed callouts: use `<div style="border:1px solid #333">...</div>`.
+   - Centered titles or headings: use `<h1 style="text-align:center">`, `<p style="text-align:center">`, `<strong>`, `<em>`, `<u>`.
+6. Do NOT invent or summarize text. Omit decorative standalone page numbers at the very bottom margin unless part of a form table."""
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    provider: str  # openai | gemini | anthropic
+    base_url: str
+    api_key: str
+    model: str
+    timeout_seconds: int = 90
+    max_pages: int = 15
+
+
+def resolve_llm_config(override: dict[str, Any] | None = None) -> LLMConfig:
+    """合併請求端按需設定與伺服器 .env 預設值（請求端有填即覆寫，留空則沿用伺服器設定）。"""
+    ov = override or {}
+    provider = str(ov.get("provider") or settings.llm_provider or "openai").strip().lower()
+    if provider not in ("openai", "gemini", "anthropic"):
+        raise ValueError(f"不支援的外部 LLM 協議：{provider}（支援 openai、gemini、anthropic）。")
+
+    api_key = str(ov.get("api_key") or "").strip() or settings.llm_api_key
+    model = str(ov.get("model") or "").strip() or settings.llm_model
+    base_url = str(ov.get("base_url") or "").strip() or settings.llm_base_url or DEFAULT_BASE_URLS[provider]
+
+    if not base_url.startswith(("http://", "https://")):
+        raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
+    if not model:
+        raise ValueError("尚未設定外部 LLM 模型名稱，請先點選右上角「AI 引擎」完成設定。")
+    # 允許本機 Ollama / LM Studio 不填 API Key；雲端端點則必須填寫 Key
+    is_local_host = any(h in base_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal"))
+    if not api_key and not is_local_host:
+        raise ValueError("尚未設定外部 LLM API Key，請先點選右上角「AI 引擎」設定金鑰（或於伺服器 .env 配置）。")
+
+    return LLMConfig(
+        provider=provider,
+        base_url=base_url.rstrip("/"),
+        api_key=api_key,
+        model=model,
+        timeout_seconds=settings.llm_timeout_seconds,
+        max_pages=settings.llm_max_pages,
+    )
+
+
+def _format_http_error(provider: str, status_code: int, body_text: str) -> str:
+    snippet = (body_text or "").strip()[:240]
+    if status_code in (401, 403):
+        return f"外部 {provider} API 驗證失敗（HTTP {status_code}），請檢查 API Key 是否正確或具權限。"
+    if status_code == 404:
+        return f"找不到指定的模型或端點（HTTP 404），請檢查 Base URL 與 Model 名稱。{snippet}"
+    if status_code == 429:
+        return f"外部 {provider} API 觸發頻率限制或額度不足（HTTP 429），請稍後再試。"
+    return f"外部 {provider} API 呼叫失敗（HTTP {status_code}）：{snippet}"
+
+
+def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = None, mime: str = "image/jpeg") -> str:
+    url = cfg.base_url
+    if not url.endswith("/chat/completions"):
+        url = f"{url}/chat/completions"
+
+    content: Any
+    if image_b64:
+        content = [
+            {"type": "text", "text": user_text},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}", "detail": "high"}},
+        ]
+    else:
+        content = user_text
+
+    payload = {
+        "model": cfg.model,
+        "temperature": 0.1,
+        "max_tokens": 8192,
+        "messages": [
+            {"role": "system", "content": VISION_SYSTEM_PROMPT if image_b64 else "Reply concisely with OK."},
+            {"role": "user", "content": content},
+        ],
+    }
+    headers = {"Content-Type": "application/json"}
+    if cfg.api_key:
+        headers["Authorization"] = f"Bearer {cfg.api_key}"
+
+    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+        resp = client.post(url, json=payload, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(_format_http_error("OpenAI 相容", resp.status_code, resp.text))
+
+    data = resp.json()
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("外部 LLM 回傳空白結果（choices 為空）。")
+    msg = choices[0].get("message") or {}
+    out = msg.get("content")
+    if isinstance(out, list):
+        out = "".join(part.get("text", "") for part in out if isinstance(part, dict))
+    return str(out or "").strip()
+
+
+def _call_gemini_native(cfg: LLMConfig, user_text: str, image_b64: str | None = None, mime: str = "image/jpeg") -> str:
+    base = cfg.base_url
+    if ":generateContent" in base:
+        url = base
+    else:
+        model_path = cfg.model if cfg.model.startswith("models/") else f"models/{cfg.model}"
+        url = f"{base}/{model_path}:generateContent"
+
+    parts: list[dict[str, Any]] = [{"text": user_text}]
+    if image_b64:
+        parts.append({"inline_data": {"mime_type": mime, "data": image_b64}})
+
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8192},
+    }
+    if image_b64:
+        payload["systemInstruction"] = {"parts": [{"text": VISION_SYSTEM_PROMPT}]}
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": cfg.api_key,
+    }
+    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+        resp = client.post(url, json=payload, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(_format_http_error("Gemini", resp.status_code, resp.text))
+
+    data = resp.json()
+    cands = data.get("candidates") or []
+    if not cands:
+        raise RuntimeError("Gemini 回傳空白結果（可能觸發安全過濾或模型無回應）。")
+    res_parts = (cands[0].get("content") or {}).get("parts") or []
+    return "".join(str(p.get("text") or "") for p in res_parts).strip()
+
+
+def _call_anthropic_native(cfg: LLMConfig, user_text: str, image_b64: str | None = None, mime: str = "image/jpeg") -> str:
+    url = cfg.base_url
+    if not url.endswith("/messages"):
+        url = f"{url}/v1/messages" if not url.endswith("/v1") else f"{url}/messages"
+
+    content: list[dict[str, Any]] = []
+    if image_b64:
+        content.append(
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": mime, "data": image_b64},
+            }
+        )
+    content.append({"type": "text", "text": user_text})
+
+    payload: dict[str, Any] = {
+        "model": cfg.model,
+        "max_tokens": 8192,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if image_b64:
+        payload["system"] = VISION_SYSTEM_PROMPT
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-api-key": cfg.api_key,
+        "anthropic-version": "2023-06-01",
+    }
+    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+        resp = client.post(url, json=payload, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(_format_http_error("Anthropic Claude", resp.status_code, resp.text))
+
+    data = resp.json()
+    blocks = data.get("content") or []
+    texts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+    return "".join(texts).strip()
+
+
+def call_vision_llm(cfg: LLMConfig, user_text: str, image_bytes: bytes | None = None, mime: str = "image/jpeg") -> str:
+    img_b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes else None
+    try:
+        if cfg.provider == "openai":
+            return _call_openai_compat(cfg, user_text, img_b64, mime=mime)
+        if cfg.provider == "gemini":
+            return _call_gemini_native(cfg, user_text, img_b64, mime=mime)
+        if cfg.provider == "anthropic":
+            return _call_anthropic_native(cfg, user_text, img_b64, mime=mime)
+        raise ValueError(f"不支援的協議：{cfg.provider}")
+    except httpx.TimeoutException:
+        raise RuntimeError(f"外部 LLM 呼叫超過 {cfg.timeout_seconds} 秒逾時，請檢查網路連線或改用回應較快的視覺模型。")
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"無法連線至外部 LLM 端點（{cfg.base_url}）：{exc}")
+
+
+def test_llm_connection(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = resolve_llm_config(override)
+    t0 = time.time()
+    reply = call_vision_llm(cfg, "Please reply with the single word OK.", image_bytes=None)
+    latency_ms = int((time.time() - t0) * 1000)
+    return {
+        "ok": True,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "latency_ms": latency_ms,
+        "sample_reply": reply[:60],
+    }
+
+
+def _encode_pil_for_vision(img: Image.Image, max_dim: int = 1650, quality: int = 86) -> bytes:
+    rgb = ImageOps.exif_transpose(img)
+    if rgb.mode in ("RGBA", "LA", "PA"):
+        bg = Image.new("RGB", rgb.size, (255, 255, 255))
+        bg.paste(rgb.convert("RGBA"), mask=rgb.convert("RGBA").split()[3])
+        rgb = bg
+    elif rgb.mode != "RGB":
+        rgb = rgb.convert("RGB")
+    if max(rgb.size) > max_dim:
+        rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+def convert_pdf_to_docx_via_llm(
+    src: Path,
+    dst: Path,
+    llm_override: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """逐頁以 Vision LLM 還原複雜框線、巢狀表格、數學公式與 OCR，並直接建構原生 Word (.docx)。"""
+    cfg = resolve_llm_config(llm_override)
+    pdf = pymupdf.open(str(src))
+    try:
+        total = len(pdf)
+        if total == 0:
+            raise ValueError("PDF 檔案沒有任何頁面。")
+        if total > cfg.max_pages:
+            raise ValueError(
+                f"此 PDF 共 {total} 頁，超過外部 AI 視覺模式單次上限（{cfg.max_pages} 頁，可在 .env 的 LLM_MAX_PAGES 調整），以避免消耗過多 Token。"
+            )
+
+        out_doc = DocxDocument()
+        _set_docx_cjk_defaults(out_doc)
+
+        for idx in range(total):
+            page = pdf[idx]
+            pix = page.get_pixmap(dpi=170, alpha=False)
+            pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            img_bytes = _encode_pil_for_vision(pil_img, max_dim=1650, quality=86)
+            pix = None
+
+            quality_state, _ = analyze_page_quality(page)
+            ref_hint = ""
+            if quality_state == "clean":
+                raw_ref = (page.get_text("text") or "").strip()
+                if raw_ref:
+                    ref_hint = (
+                        "\n\n[Optional raw PDF text layer for spelling/number cross-checking ONLY — "
+                        "ALWAYS follow the image for layout, borders, nested tables, shading, superscripts/subscripts, and math symbols]:\n"
+                        + raw_ref[:3500]
+                    )
+
+            prompt = (
+                f"Reconstruct page {idx + 1} of {total} into clean semantic HTML following all layout, border, nested table, shading, list, and math rules."
+                + ref_hint
+            )
+            html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg")
+
+            if idx > 0:
+                out_doc.add_page_break()
+            append_html_to_docx(out_doc, html_out)
+
+        out_doc.save(str(dst))
+        return (
+            f"外部 AI 視覺還原（{cfg.provider} / {cfg.model}）",
+            f"共 {total} 頁已完成框線、表格、公式與高精度 OCR 還原",
+        )
+    finally:
+        pdf.close()
+
+
+def convert_image_to_docx_via_llm(
+    src: Path,
+    dst: Path,
+    llm_override: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """將照片（含 Apple HEIC/JPG/PNG 等）透過外部 Vision LLM 直接 OCR 並還原排版為可編輯 Word。"""
+    cfg = resolve_llm_config(llm_override)
+    with Image.open(src) as img:
+        img_bytes = _encode_pil_for_vision(img, max_dim=1700, quality=88)
+
+    prompt = (
+        "Perform high-accuracy OCR and layout reconstruction on this image into clean semantic HTML "
+        "(preserving all boxes, tables, shading, lists, headings, formulas, and original language)."
+    )
+    html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg")
+
+    out_doc = DocxDocument()
+    _set_docx_cjk_defaults(out_doc)
+    append_html_to_docx(out_doc, html_out)
+    out_doc.save(str(dst))
+    return (
+        f"外部 AI 視覺 OCR（{cfg.provider} / {cfg.model}）",
+        "已將圖片內容與版面結構還原為可編輯 Word 文件",
+    )

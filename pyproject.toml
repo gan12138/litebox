@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "litebox"
+version = "1.0.0"
+description = "輕匣 LiteBox — 專為 1C1G 低階 VPS 打造的個人文件、照片（含 HEIC）與語音（含 CAF/M4A）互轉與壓縮工具箱"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "python-multipart>=0.0.12,<1.0.0",
+    "pillow>=11.0.0,<12.0.0",
+    "pillow-heif>=0.20.0,<2.0.0",
+    "pymupdf>=1.24.0,<2.0.0",
+    "pdf2docx>=0.5.8,<1.0.0",
+    "python-docx>=1.1.2,<2.0.0",
+    "python-pptx>=1.0.2,<2.0.0",
+    "imageio-ffmpeg>=0.5.1,<1.0.0",
+    "rapidocr>=2.0.0,<5.0.0",
+    "onnxruntime>=1.19.0,<2.0.0",
+    "httpx>=0.27.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+]
+
+[project.scripts]
+litebox = "app.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"static" = "app/static"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -1,0 +1,27 @@
+services:
+  litebox:
+    build: .
+    container_name: litebox
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      - TEMP_DIR=/app/data/tmp
+    # 1C1G VPS 記憶體與 CPU 保護上限（建議主機搭配 1.5GB Swap 以從容應對偶發大型 Office 轉檔峰值）
+    mem_limit: 850m
+    memswap_limit: 1700m
+    cpus: 0.90
+    # 限制容器日誌大小，避免長時間運行塞爆低階 VPS 硬碟
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

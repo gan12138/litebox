@@ -1,0 +1,17 @@
+{
+  "name": "輕匣 LiteBox — 個人文件・照片・語音轉檔壓縮",
+  "short_name": "輕匣 LiteBox",
+  "description": "極致輕量、低開銷、自動清空暫存的個人檔案互轉與壓縮工具箱",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EEF2F6",
+  "theme_color": "#1D4ED8",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

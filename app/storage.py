@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Callable, Iterable
+
+from fastapi import UploadFile
+
+from app.config import Settings, settings as default_settings
+
+CHUNK_SIZE = 256 * 1024  # 256 KB 串流讀寫，避免低階 VPS 瞬間吃光記憶體
+_UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_SAFE_JOB_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+
+
+class StorageFullError(RuntimeError):
+    """暫存空間或磁碟剩餘容量不足。"""
+
+
+class FileTooLargeError(ValueError):
+    """單一檔案超出允許大小上限。"""
+
+
+def sanitize_filename(filename: str, fallback: str = "file") -> str:
+    """保留 Unicode（含繁體中文）檔名，清除路徑穿越與不安全字元。"""
+    base = Path(filename or fallback).name
+    cleaned = _UNSAFE_CHARS_RE.sub("_", base).strip(" .")
+    if not cleaned:
+        cleaned = fallback
+    stem = Path(cleaned).stem[:80] or fallback
+    suffix = Path(cleaned).suffix[:16].lower()
+    return f"{stem}{suffix}"
+
+
+class TempStorageManager:
+    """三層防爆暫存管理器：啟動清空、TTL 定時巡檢、上傳前容量閘道。"""
+
+    def __init__(self, cfg: Settings | None = None) -> None:
+        self.cfg = cfg or default_settings
+        self.temp_dir = self.cfg.temp_dir
+        self.ensure_dir()
+
+    def ensure_dir(self) -> None:
+        self.temp_dir.mkdir(parents=True, exist_ok=True)
+
+    def _resolve_job_dir(self, job_id: str) -> Path:
+        if not _SAFE_JOB_ID_RE.match(job_id):
+            raise ValueError("無效的任務編號。")
+        candidate = (self.temp_dir / job_id).resolve()
+        if candidate.parent != self.temp_dir.resolve():
+            raise ValueError("非法的暫存路徑。")
+        return candidate
+
+    def create_job_dir(self, job_id: str) -> Path:
+        self.ensure_dir()
+        job_dir = self._resolve_job_dir(job_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        return job_dir
+
+    def delete_job_dir(self, job_id: str) -> bool:
+        try:
+            job_dir = self._resolve_job_dir(job_id)
+        except ValueError:
+            return False
+        if not job_dir.exists():
+            return False
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return True
+
+    def purge_all(self, skip_job_ids: Iterable[str] = ()) -> int:
+        """清除暫存資料夾內所有非執行中的子目錄與殘留檔案。"""
+        self.ensure_dir()
+        skip_set = set(skip_job_ids)
+        removed = 0
+        for entry in list(self.temp_dir.iterdir()):
+            if entry.name in skip_set:
+                continue
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+        return removed
+
+    def get_temp_usage_bytes(self) -> int:
+        self.ensure_dir()
+        total = 0
+        for root, _, files in os.walk(self.temp_dir):
+            for fname in files:
+                try:
+                    total += (Path(root) / fname).stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def get_dir_count(self) -> int:
+        self.ensure_dir()
+        try:
+            return sum(1 for entry in self.temp_dir.iterdir() if entry.is_dir())
+        except OSError:
+            return 0
+
+    def get_disk_stats(self) -> dict:
+        self.ensure_dir()
+        usage = shutil.disk_usage(self.temp_dir)
+        temp_used = self.get_temp_usage_bytes()
+        return {
+            "temp_used_bytes": temp_used,
+            "temp_limit_bytes": self.cfg.max_temp_dir_bytes,
+            "disk_free_bytes": usage.free,
+            "disk_total_bytes": usage.total,
+            "min_free_disk_bytes": self.cfg.min_free_disk_bytes,
+            "max_file_size_bytes": self.cfg.max_file_size_bytes,
+            "ttl_minutes": self.cfg.file_ttl_minutes,
+            "active_dirs": self.get_dir_count(),
+        }
+
+    def sweep_expired(
+        self,
+        active_job_ids: set[str] | None = None,
+        on_expired: Callable[[str], None] | None = None,
+        ttl_override_seconds: int | None = None,
+    ) -> int:
+        """刪除超過 TTL 的暫存目錄；執行中任務除非超過 2 倍 TTL（殭屍防呆）否則略過。"""
+        self.ensure_dir()
+        active = active_job_ids or set()
+        now = time.time()
+        ttl = self.cfg.file_ttl_seconds if ttl_override_seconds is None else ttl_override_seconds
+        zombie_ttl = max(ttl * 2, self.cfg.job_timeout_seconds * 2)
+        removed = 0
+
+        for entry in list(self.temp_dir.iterdir()):
+            try:
+                mtime = entry.stat().st_mtime
+                if entry.is_dir():
+                    for sub in entry.rglob("*"):
+                        try:
+                            sub_mtime = sub.stat().st_mtime
+                            if sub_mtime > mtime:
+                                mtime = sub_mtime
+                        except OSError:
+                            pass
+            except OSError:
+                continue
+
+            age = now - mtime
+            is_active = entry.name in active
+            limit = zombie_ttl if is_active else ttl
+            if age >= limit:
+                was_dir = entry.is_dir()
+                try:
+                    if was_dir:
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    removed += 1
+                    if on_expired and was_dir:
+                        on_expired(entry.name)
+                except OSError:
+                    pass
+        return removed
+
+    def check_capacity(
+        self,
+        incoming_bytes: int = 0,
+        active_job_ids: set[str] | None = None,
+        on_expired: Callable[[str], None] | None = None,
+    ) -> None:
+        """上傳前檢查磁碟與暫存上限；若空間偏緊會先嘗試立即巡檢清理過期檔。"""
+        self.ensure_dir()
+        disk = shutil.disk_usage(self.temp_dir)
+        temp_used = self.get_temp_usage_bytes()
+
+        needs_sweep = (
+            disk.free - incoming_bytes < self.cfg.min_free_disk_bytes
+            or temp_used + incoming_bytes > self.cfg.max_temp_dir_bytes
+        )
+        if needs_sweep:
+            self.sweep_expired(active_job_ids=active_job_ids, on_expired=on_expired)
+            disk = shutil.disk_usage(self.temp_dir)
+            temp_used = self.get_temp_usage_bytes()
+
+        if disk.free - incoming_bytes < self.cfg.min_free_disk_bytes:
+            free_mb = round(disk.free / (1024 * 1024), 1)
+            raise StorageFullError(
+                f"伺服器剩餘磁碟空間不足（目前僅剩 {free_mb} MB，安全底線 {self.cfg.min_free_disk_mb} MB），請先清空暫存後再試。"
+            )
+        if temp_used + incoming_bytes > self.cfg.max_temp_dir_bytes:
+            used_mb = round(temp_used / (1024 * 1024), 1)
+            raise StorageFullError(
+                f"暫存資料夾已達容量上限（已使用 {used_mb} / {self.cfg.max_temp_dir_mb} MB），請先點擊「清空暫存」。"
+            )
+
+    async def save_upload_streaming(
+        self,
+        upload_file: UploadFile,
+        dest_path: Path,
+        max_bytes: int | None = None,
+    ) -> int:
+        """分塊串流寫入上傳檔案並嚴格限制大小，杜絕記憶體暴增。"""
+        limit = self.cfg.max_file_size_bytes if max_bytes is None else max_bytes
+        written = 0
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with dest_path.open("wb") as out:
+                while True:
+                    chunk = await upload_file.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > limit:
+                        raise FileTooLargeError(
+                            f"檔案大小超過單檔上限（{self.cfg.max_file_size_mb} MB）。"
+                        )
+                    out.write(chunk)
+        except Exception:
+            dest_path.unlink(missing_ok=True)
+            raise
+        finally:
+            await upload_file.close()
+
+        if written == 0:
+            dest_path.unlink(missing_ok=True)
+            raise ValueError("上傳的檔案內容為空。")
+        return written
+
+
+storage_manager = TempStorageManager()

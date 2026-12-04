@@ -1,0 +1,30 @@
+# 1C1G 低階 VPS 免本機建置部署檔：直接拉取 GitHub Actions 打包好的 GHCR 映像檔
+# 用法：
+#   1. 私有倉庫先於 VPS 執行：echo "<GITHUB_PAT>" | docker login ghcr.io -u <你的GitHub帳號> --password-stdin
+#   2. 於 .env 填入 LITEBOX_IMAGE=ghcr.io/<你的GitHub帳號>/<倉庫名>:latest
+#   3. 執行：docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d
+services:
+  litebox:
+    image: ${LITEBOX_IMAGE:?請於 .env 設定 LITEBOX_IMAGE=ghcr.io/你的帳號/倉庫名:latest}
+    container_name: litebox
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      - TEMP_DIR=/app/data/tmp
+    mem_limit: 850m
+    memswap_limit: 1700m
+    cpus: 0.90
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

@@ -1,0 +1,15 @@
+.venv/
+.agents/
+.github/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+scripts/
+data/
+tests/
+.env
+.git/
+.DS_Store
+*.log

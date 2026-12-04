@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1D4ED8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>輕匣 LiteBox — 文件・照片・語音互轉壓縮</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+</head>
+<body>
+  <!-- 存取密碼解鎖層（僅在伺服器設定 APP_PASSWORD 時顯示） -->
+  <div id="auth-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <form id="auth-form" class="auth-card">
+      <div class="auth-head">
+        <img src="/icon.svg" alt="" class="auth-logo" width="40" height="40" />
+        <div>
+          <h1 id="auth-title">輕匣 LiteBox</h1>
+          <p class="auth-sub">私人轉檔工作台已上鎖，請輸入存取密碼</p>
+        </div>
+      </div>
+      <label class="field-label" for="auth-password">存取密碼</label>
+      <input
+        id="auth-password"
+        type="password"
+        class="text-input"
+        placeholder="輸入密碼或 PIN 碼"
+        autocomplete="current-password"
+        required
+      />
+      <p id="auth-error" class="form-error hidden" role="alert"></p>
+      <button type="submit" id="auth-submit" class="btn btn-primary btn-full">解鎖進入</button>
+    </form>
+  </div>
+
+  <!-- 外部 AI 視覺引擎設定彈窗（高級選配功能，按需啟用） -->
+  <div id="llm-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="llm-modal-title">
+    <form id="llm-form" class="auth-card llm-card">
+      <div class="llm-head">
+        <div>
+          <h2 id="llm-modal-title">外部 AI 視覺引擎設定</h2>
+          <p class="auth-sub">選配高級功能：僅在手動選擇「AI 視覺高還原」模式時呼叫，用於精準還原框線、巢狀表格、數學公式與複雜 OCR。</p>
+        </div>
+        <button type="button" id="llm-close-btn" class="btn btn-ghost btn-icon" title="關閉">✕</button>
+      </div>
+
+      <div id="llm-server-banner" class="llm-banner hidden"></div>
+
+      <label class="field-label" for="llm-provider">API 協議類型</label>
+      <select id="llm-provider" class="select-input">
+        <option value="openai">OpenAI 相容（OpenAI / 中轉站 / Qwen / Ollama）</option>
+        <option value="gemini">Google Gemini 原生 API</option>
+        <option value="anthropic">Anthropic Claude 原生 API</option>
+      </select>
+
+      <label class="field-label" for="llm-base-url">API Base URL（可填中轉站或本機位址）</label>
+      <input
+        id="llm-base-url"
+        type="url"
+        class="text-input mono"
+        placeholder="https://api.openai.com/v1"
+      />
+
+      <label class="field-label" for="llm-model">支援視覺（Vision）的模型名稱</label>
+      <input
+        id="llm-model"
+        type="text"
+        class="text-input mono"
+        placeholder="點選下方快捷標籤或自行輸入模型名稱"
+      />
+      <div id="llm-quick-models" class="quick-chips"></div>
+
+      <label class="field-label" for="llm-api-key">API Key（僅存於瀏覽器，絕不寫入 VPS 硬碟）</label>
+      <input
+        id="llm-api-key"
+        type="password"
+        class="text-input mono"
+        placeholder="輸入 API Key（若已設 .env 或用 Ollama 可留空）"
+        autocomplete="off"
+      />
+
+      <label class="toggle-item">
+        <input type="checkbox" id="llm-session-only" />
+        <span>僅暫存於本次分頁（關閉瀏覽器即自動清除金鑰）</span>
+      </label>
+
+      <div id="llm-test-result" class="llm-test-result hidden" role="status"></div>
+
+      <div class="llm-actions">
+        <button type="button" id="llm-test-btn" class="btn btn-subtle">測試連線</button>
+        <div class="llm-actions-right">
+          <button type="button" id="llm-clear-btn" class="btn btn-ghost btn-sm">清除</button>
+          <button type="submit" id="llm-save-btn" class="btn btn-primary">儲存設定</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- 頂部精實儀表列 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <img src="/icon.svg" alt="LiteBox" class="brand-icon" width="32" height="32" />
+        <div class="brand-text">
+          <span class="brand-name">輕匣</span>
+          <span class="brand-code">LiteBox</span>
+        </div>
+        <button type="button" id="engine-btn" class="engine-chip" aria-expanded="false" aria-controls="engine-popover">
+          <span class="status-dot" id="engine-dot"></span>
+          <span>引擎狀態</span>
+        </button>
+        <button type="button" id="llm-btn" class="engine-chip" title="設定外部多模態 LLM 以啟用框線／表格／公式高還原與高精度 OCR">
+          <span class="status-dot off" id="llm-dot"></span>
+          <span id="llm-btn-label">AI 引擎</span>
+        </button>
+      </div>
+
+      <div class="storage-group">
+        <div class="storage-meter" title="伺服器暫存資料夾用量與自動銷毀週期">
+          <div class="storage-meta">
+            <span class="storage-label">暫存空間</span>
+            <span id="storage-text" class="mono">0.0 / 512 MB</span>
+          </div>
+          <div class="meter-track">
+            <div id="storage-bar" class="meter-fill" style="width: 0%"></div>
+          </div>
+        </div>
+        <span id="ttl-chip" class="ttl-chip mono" title="未下載檔案的自動清除時限">TTL 20m</span>
+        <button type="button" id="purge-btn" class="btn btn-ghost btn-sm" title="立即清空所有非執行中的伺服器暫存檔">
+          清空暫存
+        </button>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm hidden" title="鎖定並登出">
+          上鎖
+        </button>
+      </div>
+    </div>
+
+    <!-- 引擎狀態詳細彈窗 -->
+    <div id="engine-popover" class="engine-popover hidden" role="region" aria-label="伺服器引擎狀態">
+      <div class="popover-head">
+        <strong>本機 / VPS 轉檔引擎就緒狀態</strong>
+        <span id="queue-badge" class="mono">單工佇列閒置</span>
+      </div>
+      <div id="engine-list" class="engine-grid"></div>
+      <p id="engine-hint" class="popover-hint"></p>
+    </div>
+  </header>
+
+  <!-- 主工作台 -->
+  <main class="workbench">
+    <!-- 分類篩選列 -->
+    <nav class="mode-tabs" role="tablist" aria-label="檔案類型快速切換">
+      <button type="button" class="mode-tab active" data-mode="all" role="tab" aria-selected="true">
+        <span class="tab-title">智慧辨識</span>
+        <span class="tab-sub">全部支援格式</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="document" role="tab" aria-selected="false">
+        <span class="tab-title">文件互轉壓縮</span>
+        <span class="tab-sub mono">PDF · DOC/X · PPT/X</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="image" role="tab" aria-selected="false">
+        <span class="tab-title">照片轉換壓縮</span>
+        <span class="tab-sub mono">HEIC · JPG · PNG · WebP · AVIF</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="audio" role="tab" aria-selected="false">
+        <span class="tab-title">語音轉換壓縮</span>
+        <span class="tab-sub mono">M4A · CAF · MP3 · WAV · Opus</span>
+      </button>
+    </nav>
+
+    <!-- 檔案拖放區 -->
+    <section class="panel drop-panel">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="選擇或拖曳檔案至此處">
+        <input id="file-input" type="file" multiple hidden />
+        <div class="drop-icon" aria-hidden="true">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4m0 0-4 4m4-4 4 4" />
+            <path d="M4 15v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" />
+          </svg>
+        </div>
+        <h2 id="drop-title" class="drop-title">拖曳檔案到這裡，或點擊選擇</h2>
+        <p id="drop-desc" class="drop-desc">
+          支援 PDF / Word / PPT 互轉與壓縮、Apple HEIC 與各式照片、Apple CAF / M4A 與常見語音格式
+        </p>
+        <div class="drop-meta mono">
+          <span id="limit-hint">單檔上限 100 MB</span>
+          <span>・</span>
+          <span>單工排隊防爆記憶體</span>
+          <span>・</span>
+          <span>逾期自動清除</span>
+        </div>
+      </div>
+
+      <!-- 全域行為開關列 -->
+      <div class="global-toggles">
+        <label class="toggle-item">
+          <input type="checkbox" id="opt-local-image" checked />
+          <span>常見照片（JPG / PNG / WebP）優先於瀏覽器本地處理</span>
+          <span class="badge badge-local">零上傳</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="opt-burn-after" checked />
+          <span>下載後立即銷毀伺服器暫存檔（閱後即焚）</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 待處理設定匣（有選取檔案才顯示） -->
+    <section id="staging-section" class="panel staging-panel hidden" aria-label="待處理檔案清單">
+      <div class="panel-head">
+        <div class="panel-title-wrap">
+          <h3>待處理檔案</h3>
+          <span id="staging-count" class="count-pill mono">0</span>
+        </div>
+        <div class="panel-actions">
+          <button type="button" id="clear-staging-btn" class="btn btn-ghost btn-sm">清空待處理</button>
+          <button type="button" id="start-btn" class="btn btn-primary">開始處理</button>
+        </div>
+      </div>
+
+      <!-- 批次統一設定列（當所有待處理檔案同屬一類且 >= 2 檔時顯示） -->
+      <div id="batch-bar" class="batch-bar hidden">
+        <span class="batch-label">全部套用：</span>
+        <select id="batch-action" class="select-input select-sm" aria-label="批次動作">
+          <option value="convert">轉換格式</option>
+          <option value="compress">僅壓縮瘦身</option>
+        </select>
+        <select id="batch-target" class="select-input select-sm" aria-label="批次目標格式"></select>
+        <select id="batch-preset" class="select-input select-sm" aria-label="批次等級"></select>
+        <button type="button" id="apply-batch-btn" class="btn btn-subtle btn-sm">套用到全部</button>
+      </div>
+
+      <div id="staging-list" class="file-list"></div>
+    </section>
+
+    <!-- 處理佇列與結果工作匣 -->
+    <section id="jobs-section" class="panel jobs-panel" aria-label="處理結果與任務佇列">
+      <div class="panel-head">
+        <div class="panel-title-wrap">
+          <h3>處理紀錄與下載匣</h3>
+          <span id="jobs-count" class="count-pill mono">0</span>
+        </div>
+        <div class="panel-actions">
+          <button type="button" id="download-all-btn" class="btn btn-subtle btn-sm hidden">全部下載</button>
+          <button type="button" id="clear-done-btn" class="btn btn-ghost btn-sm hidden">移除已完成紀錄</button>
+        </div>
+      </div>
+      <div id="jobs-empty" class="empty-state">
+        尚未有處理任務。拖曳任何文件、iPhone HEIC 照片或語音檔到上方即可開始。
+      </div>
+      <div id="jobs-list" class="jobs-list"></div>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js?v=4"></script>
+</body>
+</html>

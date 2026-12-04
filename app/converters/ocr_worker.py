@@ -1,0 +1,125 @@
+"""孤立子行程輕量 ONNX OCR 工作器（專為 1C1G 低階 VPS 最佳化）。
+
+以獨立子行程執行 `python -m app.converters.ocr_worker <pdf_path> <pages_csv> <out_json> <dpi>`，
+辨識完成後子行程立即退出，由作業系統 100% 回收 ONNX Runtime 記憶體（峰值約 ~340 MB，待機 0 MB）。
+"""
+from __future__ import annotations
+
+import gc
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import onnxruntime as ort
+import pymupdf
+from PIL import Image, ImageEnhance, ImageFilter
+from rapidocr import RapidOCR
+from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+
+
+def _low_mem_sess_opts(_cfg: dict[str, Any]) -> ort.SessionOptions:
+    opts = ort.SessionOptions()
+    opts.log_severity_level = 4
+    opts.enable_cpu_mem_arena = False
+    opts.enable_mem_pattern = False
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    opts.intra_op_num_threads = 1
+    opts.inter_op_num_threads = 1
+    return opts
+
+
+def _build_ocr_engine() -> RapidOCR:
+    OrtInferSession._init_sess_opts = staticmethod(_low_mem_sess_opts)
+    return RapidOCR(
+        params={
+            "Global.use_cls": False,
+            "Det.limit_type": "max",
+            "Det.limit_side_len": 1280,
+            "Det.box_thresh": 0.45,
+            "Det.unclip_ratio": 1.65,
+            "Rec.rec_batch_num": 1,
+        }
+    )
+
+
+def _preprocess_for_ocr(pil_img: Image.Image) -> np.ndarray:
+    """輕微強化對比與筆畫銳利度，提升繁體中文密集筆畫與細小數學符號的辨識準確率。"""
+    rgb = pil_img.convert("RGB") if pil_img.mode != "RGB" else pil_img
+    # 輕量銳化與對比微調（不破壞灰階細節）
+    sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.8, percent=120, threshold=3))
+    enhanced = ImageEnhance.Contrast(sharp).enhance(1.12)
+    return np.asarray(enhanced)
+
+
+def _ocr_page_items(engine: RapidOCR, page: pymupdf.Page, dpi: int) -> dict[str, Any]:
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    try:
+        pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        arr = _preprocess_for_ocr(pil_img)
+        w, h = pix.width, pix.height
+    finally:
+        pix = None
+
+    res = engine(arr)
+    items: list[dict[str, Any]] = []
+    if res and getattr(res, "boxes", None) is not None and getattr(res, "txts", None):
+        boxes = res.boxes
+        txts = res.txts
+        scores = res.scores if getattr(res, "scores", None) is not None else [1.0] * len(txts)
+        for box, txt, score in zip(boxes, txts, scores):
+            clean = str(txt or "").strip()
+            if not clean:
+                continue
+            pts = np.asarray(box, dtype=float)
+            x0 = float(pts[:, 0].min())
+            y0 = float(pts[:, 1].min())
+            x1 = float(pts[:, 0].max())
+            y1 = float(pts[:, 1].max())
+            items.append(
+                {
+                    "text": clean,
+                    "score": round(float(score), 4),
+                    "bbox": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
+                }
+            )
+    del arr
+    gc.collect()
+    return {"width": w, "height": h, "items": items}
+
+
+def run_cli(argv: list[str]) -> int:
+    if len(argv) < 4:
+        sys.stderr.write("Usage: python -m app.converters.ocr_worker <pdf_path> <pages_csv> <out_json> [dpi]\n")
+        return 2
+
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+    pdf_path = Path(argv[1])
+    pages_csv = argv[2].strip()
+    out_json = Path(argv[3])
+    dpi = max(140, min(260, int(argv[4]))) if len(argv) >= 5 else 210
+
+    page_indices = [int(p) for p in pages_csv.split(",") if p.strip().isdigit()]
+    engine = _build_ocr_engine()
+
+    results: dict[str, Any] = {}
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        for idx in page_indices:
+            if 0 <= idx < len(doc):
+                results[str(idx)] = _ocr_page_items(engine, doc[idx], dpi)
+    finally:
+        doc.close()
+
+    out_json.write_text(json.dumps({"pages": results}, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(sys.argv))

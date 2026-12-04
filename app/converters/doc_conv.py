@@ -1,0 +1,660 @@
+from __future__ import annotations
+
+import html
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pymupdf as fitz
+from docx import Document as DocxDocument
+from PIL import Image
+from pptx import Presentation
+from pptx.util import Inches
+
+from app.converters import (
+    DOC_OUTPUT_EXTS,
+    find_ghostscript,
+    find_libreoffice,
+    find_textutil,
+    normalize_ext,
+)
+from app.queue_manager import JobRecord
+
+PDF_COMPRESS_PRESETS = {
+    "high": {"gs": "/printer", "dpi": 180, "jpeg_q": 82, "ooxml_dim": 1920, "ooxml_q": 84},
+    "balanced": {"gs": "/ebook", "dpi": 130, "jpeg_q": 68, "ooxml_dim": 1440, "ooxml_q": 70},
+    "small": {"gs": "/screen", "dpi": 96, "jpeg_q": 50, "ooxml_dim": 1024, "ooxml_q": 52},
+}
+
+
+def _lower_priority() -> None:
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
+def _run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 95) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+        preexec_fn=_lower_priority if os.name == "posix" else None,
+    )
+
+
+def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
+    """以獨立暫存設定檔單次喚起 LibreOffice Headless，轉完立即退還所有記憶體。"""
+    lo_bin = find_libreoffice()
+    if not lo_bin:
+        raise RuntimeError("系統未安裝 LibreOffice。")
+
+    profile_dir = Path(tempfile.mkdtemp(prefix="lo_prof_", dir=str(out_dir)))
+    try:
+        env = os.environ.copy()
+        env["HOME"] = str(profile_dir)
+        cmd = [
+            lo_bin,
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            "--nofirststartwizard",
+            f"-env:UserInstallation=file://{profile_dir}",
+            "--convert-to",
+            target_ext,
+            "--outdir",
+            str(out_dir),
+            str(src),
+        ]
+        proc = _run_cmd(cmd, env=env, timeout=100)
+        expected = out_dir / f"{src.stem}.{target_ext}"
+        if proc.returncode != 0 or not expected.is_file():
+            err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()
+            tail = err_msg[-1] if err_msg else "LibreOffice 轉檔失敗"
+            raise RuntimeError(f"LibreOffice 轉換失敗：{tail}")
+        return expected
+    finally:
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _run_textutil(src: Path, target_ext: str, dst: Path) -> Path:
+    """macOS 系統內建 textutil 備援，用於無 LibreOffice 環境下的 DOC ↔ DOCX 互轉。"""
+    tu_bin = find_textutil()
+    if not tu_bin:
+        raise RuntimeError("系統未安裝 LibreOffice 或 textutil。")
+    proc = _run_cmd([tu_bin, "-convert", target_ext, "-output", str(dst), str(src)], timeout=60)
+    if proc.returncode != 0 or not dst.is_file():
+        raise RuntimeError(f"textutil 轉換失敗：{proc.stderr.strip() or '未知錯誤'}")
+    return dst
+
+
+def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str) -> bool:
+    gs_bin = find_ghostscript()
+    if not gs_bin:
+        return False
+    cmd = [
+        gs_bin,
+        "-sDEVICE=pdfwrite",
+        "-dCompatibilityLevel=1.4",
+        f"-dPDFSETTINGS={gs_setting}",
+        "-dNOPAUSE",
+        "-dQUIET",
+        "-dBATCH",
+        "-dNumRenderingThreads=1",
+        f"-sOutputFile={dst}",
+        str(src),
+    ]
+    proc = _run_cmd(cmd, timeout=95)
+    return proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
+
+
+def _compress_pdf_pymupdf(src: Path, dst: Path, max_dpi: int, jpeg_q: int) -> None:
+    """純 PyMuPDF 低記憶體 PDF 壓縮：重取樣過大內嵌影像並進行流壓縮與垃圾回收。"""
+    doc = fitz.open(str(src))
+    try:
+        processed_xrefs: set[int] = set()
+        # 粗估目標像素長邊上限（A4 長邊 11.7 吋 * dpi）
+        max_px = max(600, int(11.7 * max_dpi))
+
+        for page in doc:
+            for img_info in page.get_images(full=True):
+                xref = img_info[0]
+                smask = img_info[1]
+                if xref in processed_xrefs or smask != 0:
+                    continue
+                processed_xrefs.add(xref)
+                try:
+                    extracted = doc.extract_image(xref)
+                    if not extracted or not extracted.get("image"):
+                        continue
+                    raw_bytes = extracted["image"]
+                    if len(raw_bytes) < 24 * 1024:
+                        continue
+                    with Image.open(io.BytesIO(raw_bytes)) as pil_img:
+                        w, h = pil_img.size
+                        if pil_img.mode in ("RGBA", "LA", "PA"):
+                            continue
+                        rgb = pil_img.convert("RGB") if pil_img.mode != "RGB" else pil_img
+                        if max(w, h) > max_px:
+                            rgb.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        rgb.save(buf, format="JPEG", quality=jpeg_q, optimize=True)
+                        new_bytes = buf.getvalue()
+                        if len(new_bytes) < int(len(raw_bytes) * 0.92):
+                            page.replace_image(xref, stream=new_bytes)
+                except Exception:
+                    continue
+
+        doc.save(
+            str(dst),
+            garbage=4,
+            deflate=True,
+            deflate_images=True,
+            deflate_fonts=True,
+            clean=True,
+        )
+    finally:
+        doc.close()
+
+
+def _compress_pdf(src: Path, dst: Path, preset_key: str) -> tuple[str, str | None]:
+    cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
+    orig_size = src.stat().st_size
+
+    gs_candidate = dst.with_name("_gs_out.pdf")
+    engine = "PyMuPDF 智慧壓縮"
+    used_gs = _compress_pdf_ghostscript(src, gs_candidate, cfg["gs"])
+    if used_gs:
+        engine = f"Ghostscript ({cfg['gs']})"
+        shutil.move(str(gs_candidate), str(dst))
+    else:
+        gs_candidate.unlink(missing_ok=True)
+        _compress_pdf_pymupdf(src, dst, cfg["dpi"], cfg["jpeg_q"])
+
+    # 若原檔已經是極精簡的純文字向量 PDF，壓完反而變大就自動保留較小版本
+    if dst.stat().st_size >= orig_size:
+        shutil.copy2(src, dst)
+        return engine, "此 PDF 結構已相當精簡，自動保留最小原始版本"
+    return engine, None
+
+
+def _compress_ooxml(src: Path, dst: Path, preset_key: str) -> tuple[str, str | None]:
+    """無損結構壓縮 DOCX/PPTX：保持原始檔名與 XML 關聯不變，僅瘦身 word/media 或 ppt/media 內嵌圖片並高壓縮重新封裝。"""
+    cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
+    max_dim = cfg["ooxml_dim"]
+    jpeg_q = cfg["ooxml_q"]
+    media_compressed = 0
+
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(
+        dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            lower_name = item.filename.lower()
+            is_media = lower_name.startswith(("word/media/", "ppt/media/"))
+            ext = Path(lower_name).suffix.lstrip(".")
+            if is_media and ext in ("jpg", "jpeg", "png", "webp", "bmp") and len(data) > 16 * 1024:
+                try:
+                    with Image.open(io.BytesIO(data)) as img:
+                        out_buf = io.BytesIO()
+                        work = img.copy()
+                        if max(work.size) > max_dim:
+                            work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                        if ext in ("jpg", "jpeg"):
+                            if work.mode != "RGB":
+                                work = work.convert("RGB")
+                            work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
+                        elif ext == "png":
+                            if work.mode in ("RGB", "RGBA") and preset_key != "high":
+                                colors = 128 if preset_key == "small" else 256
+                                method = (
+                                    Image.Quantize.FASTOCTREE
+                                    if work.mode == "RGBA"
+                                    else Image.Quantize.MEDIANCUT
+                                )
+                                work = work.quantize(colors=colors, method=method)
+                            work.save(out_buf, format="PNG", optimize=True, compress_level=9)
+                        elif ext == "webp":
+                            work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
+                        elif ext == "bmp":
+                            work.save(out_buf, format="BMP")
+                        candidate = out_buf.getvalue()
+                        if 0 < len(candidate) < len(data):
+                            data = candidate
+                            media_compressed += 1
+                except Exception:
+                    pass
+            zout.writestr(item, data)
+
+    if dst.stat().st_size >= src.stat().st_size:
+        shutil.copy2(src, dst)
+        return "OOXML 媒體壓縮引擎", "檔案內圖片不多或已壓縮過，保留最小原始版本"
+    note = f"已重新壓縮內嵌圖片 {media_compressed} 張並最高等級封裝" if media_compressed else "已完成 ZIP 結構最高等級封裝"
+    return "OOXML 媒體壓縮引擎", note
+
+
+def _pdf_to_docx(
+    src: Path,
+    dst: Path,
+    work_dir: Path,
+    pdf_mode: str = "auto",
+    llm_override: dict[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    from app.converters.pdf_word import convert_pdf_to_docx
+
+    return convert_pdf_to_docx(src, dst, work_dir, pdf_mode=pdf_mode, llm_override=llm_override)
+
+
+def _pdf_to_pptx(src: Path, dst: Path) -> tuple[str, str | None]:
+    """將 PDF 每頁高清晰轉為對應比例投影片，並把頁面文字寫入簡報備忘稿供搜尋複製。"""
+    pdf = fitz.open(str(src))
+    try:
+        if len(pdf) == 0:
+            raise ValueError("PDF 沒有任何頁面。")
+
+        first_rect = pdf[0].rect
+        w_in = max(4.0, min(13.333, first_rect.width / 72.0))
+        ratio = first_rect.height / first_rect.width if first_rect.width > 0 else 0.75
+        h_in = max(3.0, min(13.333, w_in * ratio))
+
+        prs = Presentation()
+        prs.slide_width = Inches(w_in)
+        prs.slide_height = Inches(h_in)
+        blank_layout = prs.slide_layouts[6]
+
+        # 頁數過多時自動微調 DPI 保護 1C1G 記憶體與檔案體積
+        dpi = 150 if len(pdf) <= 25 else 120
+        zoom = dpi / 72.0
+        matrix = fitz.Matrix(zoom, zoom)
+
+        for idx, page in enumerate(pdf):
+            slide = prs.slides.add_slide(blank_layout)
+            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            img_bytes = pix.tobytes("jpeg", jpg_quality=85)
+            slide.shapes.add_picture(
+                io.BytesIO(img_bytes),
+                Inches(0),
+                Inches(0),
+                width=prs.slide_width,
+                height=prs.slide_height,
+            )
+            extracted_text = (page.get_text("text") or "").strip()
+            if extracted_text:
+                slide.notes_slide.notes_text_frame.text = extracted_text[:4000]
+            pix = None
+
+        prs.save(str(dst))
+        return "PyMuPDF + python-pptx", f"共轉換 {len(pdf)} 頁投影片（原始文字已附於備忘稿）"
+    finally:
+        pdf.close()
+
+
+def _detect_cjk_font_file() -> str | None:
+    """本機無 LibreOffice 備援渲染 PDF 時，優先尋找系統繁體中文字型避免亂碼方塊。"""
+    candidates = [
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ]
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
+
+
+def _fallback_docx_to_pdf(src: Path, dst: Path) -> tuple[str, str]:
+    """無 LibreOffice 環境（如本機開發）的輕量 DOCX → PDF 備援渲染器。"""
+    docx = DocxDocument(str(src))
+    parts: list[str] = []
+    for para in docx.paragraphs:
+        text = para.text.strip()
+        if not text:
+            continue
+        style_name = (para.style.name or "").lower() if para.style else ""
+        escaped = html.escape(text)
+        if "heading 1" in style_name or "title" in style_name:
+            parts.append(f"<h1>{escaped}</h1>")
+        elif "heading 2" in style_name:
+            parts.append(f"<h2>{escaped}</h2>")
+        elif "heading 3" in style_name:
+            parts.append(f"<h3>{escaped}</h3>")
+        else:
+            parts.append(f"<p>{escaped}</p>")
+
+    for table in docx.tables:
+        rows_html: list[str] = []
+        for row in table.rows:
+            cells = "".join(f"<td>{html.escape(cell.text.strip())}</td>" for cell in row.cells)
+            rows_html.append(f"<tr>{cells}</tr>")
+        if rows_html:
+            parts.append(f"<table>{''.join(rows_html)}</table>")
+
+    body = "\n".join(parts) or "<p>(空白文件)</p>"
+    html_doc = f"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body {{ font-family: sans-serif; font-size: 11pt; line-height: 1.65; color: #111827; }}
+h1 {{ font-size: 18pt; margin: 14pt 0 8pt; }}
+h2 {{ font-size: 14pt; margin: 12pt 0 6pt; }}
+h3 {{ font-size: 12pt; margin: 10pt 0 4pt; }}
+p {{ margin: 0 0 8pt; }}
+table {{ width: 100%; border-collapse: collapse; margin: 10pt 0; }}
+td {{ border: 0.5pt solid #94a3b8; padding: 5pt 6pt; }}
+</style></head><body>{body}</body></html>"""
+
+    out_pdf = fitz.open()
+    try:
+        # 使用 PyMuPDF 內建 china-ts/cjk 支援逐段排版，確保繁中完全正常顯示
+        cjk_font = _detect_cjk_font_file()
+        if cjk_font:
+            story_css = ""
+            # 以純文字排版器寫入確保 CJK 零方塊，若為純英文則用 Story 享有豐富 HTML 表格排版
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in body)
+            if not has_cjk:
+                story = fitz.Story(html=html_doc, user_css=story_css)
+                mediabox = fitz.paper_rect("a4")
+                where = mediabox + (50, 50, -50, -50)
+                writer = fitz.DocumentWriter(str(dst))
+                try:
+                    more = 1
+                    while more:
+                        dev = writer.begin_page(mediabox)
+                        more, _ = story.place(where)
+                        story.draw(dev)
+                        writer.end_page()
+                finally:
+                    writer.close()
+                return "PyMuPDF 輕量引擎（備援模式）", "本機未裝 LibreOffice，已改用輕量備援模式轉出（部署 Docker 後將自動切換 LibreOffice 完整排版）"
+
+        # 含中文時直接嵌入系統 CJK 字型或內建 china-t 字型，確保零亂碼
+        font_kwargs: dict[str, Any] = {"fontname": "china-t"}
+        font_file_arg = cjk_font if cjk_font and not cjk_font.endswith(".ttc") else None
+        if font_file_arg:
+            font_kwargs = {"fontname": "cjkf", "fontfile": font_file_arg}
+
+        lines: list[tuple[str, float]] = []
+        for para in docx.paragraphs:
+            txt = para.text.strip()
+            if not txt:
+                continue
+            sname = (para.style.name or "").lower() if para.style else ""
+            size = 16.0 if ("heading 1" in sname or "title" in sname) else (13.0 if "heading" in sname else 11.0)
+            lines.append((txt, size))
+        for table in docx.tables:
+            for row in table.rows:
+                row_txt = " | ".join(c.text.strip().replace("\n", " ") for c in row.cells)
+                if row_txt.strip(" |"):
+                    lines.append((row_txt, 10.0))
+
+        if not lines:
+            lines.append(("(空白文件)", 11.0))
+
+        page = out_pdf.new_page(width=595, height=842)
+        y = 54.0
+        margin_x = 50.0
+        max_w = 595.0 - margin_x * 2
+        for txt, fsize in lines:
+            est_chars = max(16, int(max_w / (fsize * 0.95)))
+            wrapped = [txt[i : i + est_chars] for i in range(0, len(txt), est_chars)] or [txt]
+            line_h = fsize * 1.6
+            for seg in wrapped:
+                if y + line_h > 790:
+                    page = out_pdf.new_page(width=595, height=842)
+                    y = 54.0
+                page.insert_text((margin_x, y), seg, fontsize=fsize, **font_kwargs)
+                y += line_h
+            y += fsize * 0.45
+
+        out_pdf.save(str(dst), deflate=True)
+    finally:
+        out_pdf.close()
+
+    return (
+        "PyMuPDF 輕量引擎（備援模式）",
+        "本機未裝 LibreOffice，已改用輕量備援模式轉出（部署 Docker 後將自動切換 LibreOffice 完整排版）",
+    )
+
+
+def _fallback_pptx_to_pdf(src: Path, dst: Path) -> tuple[str, str]:
+    """無 LibreOffice 環境的輕量 PPTX → PDF 備援渲染器。"""
+    prs = Presentation(str(src))
+    slide_w = (prs.slide_width / 914400.0) * 72.0 if prs.slide_width else 960.0
+    slide_h = (prs.slide_height / 914400.0) * 72.0 if prs.slide_height else 540.0
+
+    out_pdf = fitz.open()
+    try:
+        if len(prs.slides) == 0:
+            out_pdf.new_page(width=slide_w, height=slide_h)
+        for slide in prs.slides:
+            page = out_pdf.new_page(width=slide_w, height=slide_h)
+            for shape in slide.shapes:
+                x0 = (shape.left / 914400.0) * 72.0 if shape.left is not None else 36.0
+                y0 = (shape.top / 914400.0) * 72.0 if shape.top is not None else 36.0
+                w = (shape.width / 914400.0) * 72.0 if shape.width is not None else slide_w - 72.0
+                h = (shape.height / 914400.0) * 72.0 if shape.height is not None else 60.0
+                rect = fitz.Rect(x0, y0, max(x0 + 20, x0 + w), max(y0 + 20, y0 + h))
+
+                if shape.shape_type == 13 and hasattr(shape, "image"):  # PICTURE
+                    try:
+                        page.insert_image(rect, stream=shape.image.blob)
+                    except Exception:
+                        pass
+                elif shape.has_text_frame:
+                    txt = shape.text_frame.text.strip()
+                    if txt:
+                        page.insert_textbox(
+                            rect,
+                            txt,
+                            fontsize=16 if y0 < slide_h * 0.25 else 12,
+                            fontname="china-t",
+                            color=(0.1, 0.12, 0.16),
+                        )
+        out_pdf.save(str(dst), deflate=True)
+    finally:
+        out_pdf.close()
+
+    return (
+        "PyMuPDF + python-pptx（備援模式）",
+        "本機未裝 LibreOffice，已改用輕量備援模式轉出（部署 Docker 後將自動切換 LibreOffice 完整排版）",
+    )
+
+
+def _office_to_pdf(src: Path, src_ext: str, work_dir: Path) -> tuple[Path, str, str | None]:
+    if find_libreoffice():
+        out = _run_libreoffice(src, "pdf", work_dir)
+        return out, "LibreOffice Headless", None
+
+    dst = work_dir / f"{src.stem}.pdf"
+    if src_ext == "docx":
+        engine, note = _fallback_docx_to_pdf(src, dst)
+        return dst, engine, note
+    if src_ext == "doc":
+        if find_textutil():
+            mid_docx = work_dir / f"{src.stem}_mid.docx"
+            _run_textutil(src, "docx", mid_docx)
+            engine, note = _fallback_docx_to_pdf(mid_docx, dst)
+            mid_docx.unlink(missing_ok=True)
+            return dst, f"textutil + {engine}", note
+        raise RuntimeError("轉換舊版 .doc 需安裝 LibreOffice（使用隨附 Docker 部署即可原生支援）。")
+    if src_ext == "pptx":
+        engine, note = _fallback_pptx_to_pdf(src, dst)
+        return dst, engine, note
+    if src_ext == "ppt":
+        raise RuntimeError("轉換舊版 .ppt 需安裝 LibreOffice（使用隨附 Docker 部署即可原生支援）。")
+    raise ValueError(f"不支援的來源文件格式：.{src_ext}")
+
+
+def _convert_docx_to_doc(src: Path, dst: Path, work_dir: Path) -> tuple[str, str | None]:
+    if find_libreoffice():
+        lo_out = _run_libreoffice(src, "doc", work_dir)
+        if lo_out != dst:
+            shutil.move(str(lo_out), str(dst))
+        return "LibreOffice Headless", None
+    if find_textutil():
+        _run_textutil(src, "doc", dst)
+        return "macOS textutil", None
+    raise RuntimeError("匯出舊版 .doc 格式需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
+
+
+def _convert_doc_to_docx(src: Path, dst: Path, work_dir: Path) -> tuple[str, str | None]:
+    if find_libreoffice():
+        lo_out = _run_libreoffice(src, "docx", work_dir)
+        if lo_out != dst:
+            shutil.move(str(lo_out), str(dst))
+        return "LibreOffice Headless", None
+    if find_textutil():
+        _run_textutil(src, "docx", dst)
+        return "macOS textutil", None
+    raise RuntimeError("解析舊版 .doc 格式需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
+
+
+def process_document(job: JobRecord) -> dict[str, Any]:
+    opts = job.options or {}
+    preset = str(opts.get("preset") or "balanced").lower()
+    pdf_mode = str(opts.get("pdf_mode") or "auto").lower()
+    llm_override = opts.get("llm_config")
+    src_ext = normalize_ext(job.source_ext)
+    target_ext = normalize_ext(job.target_ext)
+    is_compress = job.action == "compress"
+
+    if target_ext not in DOC_OUTPUT_EXTS:
+        raise ValueError(f"不支援的目標文件格式：.{target_ext}")
+
+    stem = Path(job.original_filename).stem
+    suffix_tag = "_compressed" if is_compress and target_ext == src_ext else ""
+    output_filename = f"{stem}{suffix_tag}.{target_ext}"
+    output_path = job.job_dir / output_filename
+    work_dir = job.job_dir / "_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    engine_used = ""
+    note: str | None = None
+
+    try:
+        # 1) 同格式壓縮
+        if src_ext == target_ext:
+            if src_ext == "pdf":
+                engine_used, note = _compress_pdf(job.input_path, output_path, preset)
+            elif src_ext in ("docx", "pptx"):
+                engine_used, note = _compress_ooxml(job.input_path, output_path, preset)
+            elif src_ext == "doc":
+                mid_docx = work_dir / "mid.docx"
+                mid_comp = work_dir / "mid_comp.docx"
+                _convert_doc_to_docx(job.input_path, mid_docx, work_dir)
+                _compress_ooxml(mid_docx, mid_comp, preset)
+                engine_used, note = _convert_docx_to_doc(mid_comp, output_path, work_dir)
+                if output_path.stat().st_size >= job.input_path.stat().st_size:
+                    shutil.copy2(job.input_path, output_path)
+                    note = "舊版 .doc 結構較難再縮減，建議轉為 .docx 或 .pdf 以獲得更佳壓縮率"
+            elif src_ext == "ppt":
+                if not find_libreoffice():
+                    raise RuntimeError("壓縮舊版 .ppt 需安裝 LibreOffice（使用隨附 Docker 部署即可支援）。")
+                mid_pptx = _run_libreoffice(job.input_path, "pptx", work_dir)
+                mid_comp = work_dir / "mid_comp.pptx"
+                _compress_ooxml(mid_pptx, mid_comp, preset)
+                lo_ppt = _run_libreoffice(mid_comp, "ppt", work_dir)
+                shutil.move(str(lo_ppt), str(output_path))
+                engine_used = "LibreOffice + OOXML 壓縮"
+            else:
+                raise ValueError(f"不支援壓縮格式：.{src_ext}")
+
+        # 2) Office → PDF
+        elif target_ext == "pdf":
+            pdf_out, engine_used, note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            if is_compress or opts.get("compress_output"):
+                comp_engine, comp_note = _compress_pdf(pdf_out, output_path, preset)
+                engine_used = f"{engine_used} + {comp_engine}"
+                note = " · ".join(x for x in (note, comp_note) if x)
+            else:
+                shutil.move(str(pdf_out), str(output_path))
+
+        # 3) PDF → Word / PowerPoint
+        elif src_ext == "pdf":
+            if target_ext == "docx":
+                engine_used, note = _pdf_to_docx(
+                    job.input_path, output_path, work_dir, pdf_mode=pdf_mode, llm_override=llm_override
+                )
+            elif target_ext == "doc":
+                mid_docx = work_dir / "pdf_mid.docx"
+                pdf_eng, pdf_note = _pdf_to_docx(
+                    job.input_path, mid_docx, work_dir, pdf_mode=pdf_mode, llm_override=llm_override
+                )
+                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                engine_used = f"{pdf_eng} + {conv_eng}"
+                note = " · ".join(x for x in (pdf_note, conv_note) if x)
+            elif target_ext == "pptx":
+                engine_used, note = _pdf_to_pptx(job.input_path, output_path)
+            elif target_ext == "ppt":
+                mid_pptx = work_dir / "pdf_mid.pptx"
+                _pdf_to_pptx(job.input_path, mid_pptx)
+                if not find_libreoffice():
+                    raise RuntimeError("匯出舊版 .ppt 需要 LibreOffice（建議直接輸出 .pptx，或透過 Docker 部署啟用完整支援）。")
+                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir)
+                shutil.move(str(lo_ppt), str(output_path))
+                engine_used = "PyMuPDF + python-pptx + LibreOffice"
+
+        # 4) DOC ↔ DOCX
+        elif {src_ext, target_ext} == {"doc", "docx"}:
+            if target_ext == "docx":
+                engine_used, note = _convert_doc_to_docx(job.input_path, output_path, work_dir)
+            else:
+                engine_used, note = _convert_docx_to_doc(job.input_path, output_path, work_dir)
+
+        # 5) PPT ↔ PPTX
+        elif {src_ext, target_ext} == {"ppt", "pptx"}:
+            if not find_libreoffice():
+                raise RuntimeError("舊版 .ppt 與 .pptx 互轉需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
+            lo_out = _run_libreoffice(job.input_path, target_ext, work_dir)
+            shutil.move(str(lo_out), str(output_path))
+            engine_used = "LibreOffice Headless"
+
+        # 6) Word ↔ PowerPoint 跨類型互轉（經由 PDF 橋接保留版面）
+        elif src_ext in ("doc", "docx") and target_ext in ("ppt", "pptx"):
+            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            if target_ext == "pptx":
+                ppt_eng, ppt_note = _pdf_to_pptx(mid_pdf, output_path)
+                engine_used = f"{pdf_eng} → {ppt_eng}"
+                note = " · ".join(x for x in (pdf_note, ppt_note) if x)
+            else:
+                if not find_libreoffice():
+                    raise RuntimeError("匯出舊版 .ppt 需要 LibreOffice（建議改輸出 .pptx，或部署至 Docker）。")
+                mid_pptx = work_dir / "bridge.pptx"
+                _pdf_to_pptx(mid_pdf, mid_pptx)
+                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir)
+                shutil.move(str(lo_ppt), str(output_path))
+                engine_used = f"{pdf_eng} → python-pptx → LibreOffice"
+
+        elif src_ext in ("ppt", "pptx") and target_ext in ("doc", "docx"):
+            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            if target_ext == "docx":
+                doc_eng, doc_note = _pdf_to_docx(mid_pdf, output_path, work_dir, pdf_mode=pdf_mode)
+                engine_used = f"{pdf_eng} → {doc_eng}"
+                note = " · ".join(x for x in (pdf_note, doc_note) if x)
+            else:
+                mid_docx = work_dir / "bridge.docx"
+                _pdf_to_docx(mid_pdf, mid_docx, work_dir, pdf_mode=pdf_mode)
+                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                engine_used = f"{pdf_eng} → {conv_eng}"
+                note = " · ".join(x for x in (pdf_note, conv_note) if x)
+        else:
+            raise ValueError(f"暫不支援 .{src_ext} 轉換為 .{target_ext}")
+
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+    return {
+        "output_path": output_path,
+        "output_filename": output_filename,
+        "engine_used": engine_used,
+        "note": note,
+    }
