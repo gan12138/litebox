@@ -1388,6 +1388,25 @@
   3. **自動化驗證（`tests/test_stage85_cli_restore_and_runtime_bounds.py`）**：實測布林拒收、控制字元剝除、`db-backup → 寫入 WAL → 外來檔拒收 → db-restore（含 pre-restore 快照驗證與 0600 權限）`、弱密鑰警告與無效埠號攔截。
 - **驗證結果**：11/11 測試通過（1.92s）。
 
+---
+
+## Stage 86：突破 80 項專精工具里程碑（#45 電子名片 VCF／行事曆 ICS 產生器＋#46 IPv4 CIDR／Linux `chmod`／BigInt 進制計算器）
+
+- **時間**：2026-12-05 07:12 (+08:00)
+- **備份分支**：`backup/stage-86-card-ics-and-net-chmod`
+- **目標**：將本地零算力百寶箱推進至 **46 項**（全站正式達成 **34 項 PDF 瑞士刀＋46 項零算力百寶箱＝80 項專精工具**），滿足跨裝置匯入聯絡人／會議行程與 VPS 自架網路權限換算兩大高頻需求（0% VPS 負擔）。
+- **核心變更**：
+  1. **#45 離線電子名片 `.VCF` 與行事曆邀請 `.ICS` 產生器（`card-ics`）（`static/text-tools.js?v=18`, `static/toolbox.js?v=37`）**：
+     - `buildVcard3Text()` 遵循 vCard 3.0 UTF-8 規範與標準 CRLF 換行／特殊字元跳脫，支援一鍵下載 `.vcf` 或複製原始碼直貼離線 QR Code；
+     - `buildIcsEventText()` 遵循 RFC 5545 iCalendar 規範（內建結束時間防呆與多行備註轉義），支援 Apple 行事曆／Google Calendar／Outlook 雙擊匯入。
+  2. **#46 IPv4 CIDR 子網路・Linux `chmod`・BigInt 大數進制計算器（`net-chmod`）（`static/text-tools.js?v=18`, `static/toolbox.js?v=37`）**：
+     - `calculateIpv4Cidr()` 以無號 32-bit 位元運算精準拆解網路位址、廣播位址、遮罩、Wildcard、可用主機範圍（含 RFC 3021 `/31` 與 `/32` 特例）與 RFC 1918／Loopback／CGNAT／Link-Local／公網分類；
+     - `computeChmodFromOctal()` 內建 1C1G 自架常用快捷鈕（`0600`/`0700`/`0644`/`0755`）與一鍵複製指令；
+     - `convertIntegerBases()` 以原生 `BigInt` 實作突破 $2^{53}$ 的 2/8/10/16 進位無損互轉與位元長度顯示。
+  3. **⌘K 指令清單、PWA 清單與快取同步（`static/app.js?v=59`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v63`，全站 80 項工具 100% 同步。
+  4. **自動化驗證（`tests/test_stage86_card_ics_and_net_chmod.py`）**：於 JSC 實測 vCard/ICS 轉義與時間防呆、`/24`/`/31`/`/32`/`/28` CIDR 邊界、80-bit `BigInt` 進制無損互轉與 80 項工具完整度守衛。
+- **驗證結果**：23/23 測試通過（1.64s）。
+
 
 
 

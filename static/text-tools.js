@@ -2742,3 +2742,199 @@ export function formatWorldClocks(nowMs = Date.now()) {
     }
   });
 }
+
+// === 工具 45：離線電子名片 vCard 3.0 (.VCF) 與 RFC 5545 行事曆邀請 (.ICS) 產生器（0% VPS） ===
+function _escVcardIcs(text) {
+  return String(text || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,");
+}
+
+export function buildVcard3Text({ fullName = "", org = "", title = "", phone = "", email = "", url = "", note = "" } = {}) {
+  const fn = String(fullName || "").trim();
+  if (!fn) throw new Error("請填寫聯絡人姓名。");
+  const lines = [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    `FN;CHARSET=UTF-8:${_escVcardIcs(fn)}`,
+    `N;CHARSET=UTF-8:${_escVcardIcs(fn)};;;;`,
+  ];
+  if (String(org || "").trim()) lines.push(`ORG;CHARSET=UTF-8:${_escVcardIcs(org.trim())}`);
+  if (String(title || "").trim()) lines.push(`TITLE;CHARSET=UTF-8:${_escVcardIcs(title.trim())}`);
+  if (String(phone || "").trim()) lines.push(`TEL;TYPE=CELL,VOICE:${String(phone).trim().replace(/[\r\n]+/g, "")}`);
+  if (String(email || "").trim()) lines.push(`EMAIL;TYPE=INTERNET:${String(email).trim().replace(/[\r\n]+/g, "")}`);
+  if (String(url || "").trim()) lines.push(`URL:${String(url).trim().replace(/[\r\n]+/g, "")}`);
+  if (String(note || "").trim()) lines.push(`NOTE;CHARSET=UTF-8:${_escVcardIcs(note.trim())}`);
+  lines.push("END:VCARD");
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+function _formatIcsLocalStamp(rawLocal) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(rawLocal || "").trim());
+  if (!m) throw new Error("請選擇合法的開始與結束日期時間（YYYY-MM-DDTHH:MM）。");
+  const sec = m[6] || "00";
+  return `${m[1]}${m[2]}${m[3]}T${m[4]}${m[5]}${sec}`;
+}
+
+export function buildIcsEventText({
+  summary = "",
+  startLocal = "",
+  endLocal = "",
+  location = "",
+  description = "",
+  uid = "",
+  nowMs = Date.now(),
+} = {}) {
+  const title = String(summary || "").trim();
+  if (!title) throw new Error("請填寫活動或會議標題。");
+  const dtStart = _formatIcsLocalStamp(startLocal);
+  const dtEnd = _formatIcsLocalStamp(endLocal);
+  if (dtEnd < dtStart) throw new Error("結束時間不可早於開始時間。");
+
+  const now = new Date(Number(nowMs));
+  const dtStamp =
+    `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, "0")}${String(now.getUTCDate()).padStart(2, "0")}T` +
+    `${String(now.getUTCHours()).padStart(2, "0")}${String(now.getUTCMinutes()).padStart(2, "0")}${String(now.getUTCSeconds()).padStart(2, "0")}Z`;
+  const cleanUid = (String(uid || "").trim() || `litebox-${dtStamp}-${Math.random().toString(16).slice(2, 10)}@local`).replace(/[\r\n\s]+/g, "");
+
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//LiteBox//Offline Calendar Studio//ZH-TW",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${cleanUid}`,
+    `DTSTAMP:${dtStamp}`,
+    `DTSTART:${dtStart}`,
+    `DTEND:${dtEnd}`,
+    `SUMMARY:${_escVcardIcs(title)}`,
+  ];
+  if (String(location || "").trim()) lines.push(`LOCATION:${_escVcardIcs(location.trim())}`);
+  if (String(description || "").trim()) lines.push(`DESCRIPTION:${_escVcardIcs(description.trim())}`);
+  lines.push("END:VEVENT", "END:VCALENDAR");
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+// === 工具 46：IPv4 CIDR 子網路計算・Linux chmod 權限・BigInt 大數進制互轉（0% VPS） ===
+function _intToIpv4(n) {
+  const u = n >>> 0;
+  return `${(u >>> 24) & 255}.${(u >>> 16) & 255}.${(u >>> 8) & 255}.${u & 255}`;
+}
+
+export function calculateIpv4Cidr(cidrInput) {
+  const raw = String(cidrInput || "").trim();
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(raw);
+  if (!m) throw new Error("請輸入合法的 IPv4 或 CIDR（例如 192.168.1.42/24）。");
+  const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (octets.some((o) => o < 0 || o > 255)) throw new Error("IPv4 每個區段須介於 0 至 255。");
+  const prefix = m[5] !== undefined ? Number(m[5]) : 24;
+  if (prefix < 0 || prefix > 32) throw new Error("CIDR 前綴長度須介於 /0 至 /32。");
+
+  const ipInt = (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+  const maskInt = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+  const wildcardInt = (~maskInt) >>> 0;
+  const networkInt = (ipInt & maskInt) >>> 0;
+  const broadcastInt = (networkInt | wildcardInt) >>> 0;
+  const totalAddresses = prefix === 0 ? 4294967296 : (2 ** (32 - prefix));
+
+  let usableHosts;
+  let firstHost;
+  let lastHost;
+  if (prefix === 32) {
+    usableHosts = 1;
+    firstHost = _intToIpv4(networkInt);
+    lastHost = _intToIpv4(networkInt);
+  } else if (prefix === 31) {
+    // RFC 3021 點對點鏈路
+    usableHosts = 2;
+    firstHost = _intToIpv4(networkInt);
+    lastHost = _intToIpv4(broadcastInt);
+  } else {
+    usableHosts = Math.max(0, totalAddresses - 2);
+    firstHost = _intToIpv4((networkInt + 1) >>> 0);
+    lastHost = _intToIpv4((broadcastInt - 1) >>> 0);
+  }
+
+  let scope = "公網 IPv4";
+  if (octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] === 192 && octets[1] === 168)) {
+    scope = "私網（RFC 1918）";
+  } else if (octets[0] === 127) {
+    scope = "本機環回（Loopback）";
+  } else if (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) {
+    scope = "電信級私網（CGNAT RFC 6598）";
+  } else if (octets[0] === 169 && octets[1] === 254) {
+    scope = "連結本地（Link-Local / 雲端中繼資料段）";
+  }
+
+  return {
+    cidr: `${_intToIpv4(networkInt)}/${prefix}`,
+    ip: _intToIpv4(ipInt),
+    prefix,
+    mask: _intToIpv4(maskInt),
+    wildcard: _intToIpv4(wildcardInt),
+    network: _intToIpv4(networkInt),
+    broadcast: _intToIpv4(broadcastInt),
+    firstHost,
+    lastHost,
+    totalAddresses,
+    usableHosts,
+    scope,
+  };
+}
+
+export function computeChmodFromOctal(octalInput) {
+  const clean = String(octalInput || "").trim().replace(/^0(?=\d{3}$)/, "");
+  if (!/^[0-7]{3}$/.test(clean)) {
+    throw new Error("chmod 八進位權限須為 3 碼 0–7（例如 600、644、755）。");
+  }
+  const digits = [Number(clean[0]), Number(clean[1]), Number(clean[2])];
+  const sym = digits
+    .map((d) => `${d & 4 ? "r" : "-"}${d & 2 ? "w" : "-"}${d & 1 ? "x" : "-"}`)
+    .join("");
+  return {
+    octal: clean,
+    padded: `0${clean}`,
+    symbolic: sym,
+    command: `chmod ${clean}`,
+    bits: digits.map((d) => ({ r: Boolean(d & 4), w: Boolean(d & 2), x: Boolean(d & 1) })),
+  };
+}
+
+export function convertIntegerBases(rawStr, fromBase = 10) {
+  const base = Number(fromBase);
+  if (![2, 8, 10, 16].includes(base)) throw new Error("僅支援 2 / 8 / 10 / 16 進位。");
+  let s = String(rawStr || "").trim().replace(/[\s_]+/g, "");
+  if (!s) throw new Error("請輸入要轉換的整數。");
+  let neg = false;
+  if (s.startsWith("-")) {
+    neg = true;
+    s = s.slice(1);
+  } else if (s.startsWith("+")) {
+    s = s.slice(1);
+  }
+  if (base === 16 && /^0x/i.test(s)) s = s.slice(2);
+  else if (base === 2 && /^0b/i.test(s)) s = s.slice(2);
+  else if (base === 8 && /^0o/i.test(s)) s = s.slice(2);
+
+  const validators = { 2: /^[01]+$/, 8: /^[0-7]+$/, 10: /^[0-9]+$/, 16: /^[0-9a-fA-F]+$/ };
+  if (!validators[base].test(s)) throw new Error(`輸入內容不是合法的 ${base} 進位整數。`);
+
+  let n;
+  if (base === 10) n = BigInt(s);
+  else if (base === 16) n = BigInt(`0x${s}`);
+  else if (base === 2) n = BigInt(`0b${s}`);
+  else n = BigInt(`0o${s}`);
+
+  const prefix = neg && n !== 0n ? "-" : "";
+  const bin = n.toString(2);
+  return {
+    bin: `${prefix}${bin}`,
+    oct: `${prefix}${n.toString(8)}`,
+    dec: `${prefix}${n.toString(10)}`,
+    hex: `${prefix}${n.toString(16).toUpperCase()}`,
+    bitLength: n === 0n ? 1 : bin.length,
+  };
+}

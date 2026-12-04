@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=17";
+} from "./text-tools.js?v=18";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1149,7 +1149,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=36");
+        const mod = await import("./toolbox.js?v=37");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3226,6 +3226,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "text-clean", title: "斷行修復・去重排序", desc: "修復 PDF 複製斷行、全半形轉換與行去重排序", kw: "pdf 斷行 修復 全形 半形 去重 排序" },
   { id: "zh-typeset", title: "繁中盤古排版・AI 淨化", desc: "中英數自動補盤古空白、全形標點校正並清除 AI Markdown 記號", kw: "盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line" },
   { id: "date-calc", title: "日期・工作天・時區・工時", desc: "自然日／工作天推算、全球時區對照與多段工時／片長加總", kw: "日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機" },
+  { id: "card-ics", title: "電子名片 VCF・行事曆 ICS", desc: "離線產出 iPhone/Outlook 聯絡人名片 .VCF 與會議行程邀請 .ICS", kw: "名片 vcard vcf 聯絡人 行事曆 行程 會議 邀請 ics ical 日曆" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },
@@ -3238,6 +3239,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "barcode-gen", title: "標準條碼產生器", desc: "純本地產生 ISO 標準 Code 128-B / EAN-13 條碼並下載 SVG / PNG", kw: "條碼 barcode code128 ean13 isbn 商品 物流 標籤 svg png" },
   { id: "totp-auth", title: "離線 2FA TOTP 驗證碼", desc: "純前端 RFC 6238 動態驗證碼計算／除錯，支援 otpauth://，密鑰絕不離機", kw: "2fa totp otp authenticator 驗證碼 兩步驟 base32 otpauth 安全" },
   { id: "color-wcag", title: "WCAG 對比度・漸層工坊", desc: "無障礙 AA/AAA 對比度檢測、一鍵自動修色與 CSS 線性／放射漸層產生", kw: "wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計" },
+  { id: "net-chmod", title: "CIDR 子網路・chmod・進制", desc: "IPv4 CIDR 網段遮罩拆解、Linux chmod 權限與 BigInt 進制互轉", kw: "ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

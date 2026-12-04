@@ -43,8 +43,12 @@ import {
   addBusinessDays,
   buildCssGradient,
   buildFaviconKitMeta,
+  buildIcsEventText,
   buildStandaloneMarkdownHtml,
+  buildVcard3Text,
+  calculateIpv4Cidr,
   cleanAndSortLines,
+  computeChmodFromOctal,
   computePrintSize,
   computeTextStats,
   computeTotp,
@@ -52,6 +56,7 @@ import {
   computeWcagContrast,
   convertConfigFormat,
   convertFullHalfWidth,
+  convertIntegerBases,
   convertStorageBytes,
   convertTableToFormat,
   copyTextSafe,
@@ -85,7 +90,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=17";
+} from "./text-tools.js?v=18";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -200,15 +205,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 44 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 46 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 44 項工具（例：手寫簽名、電子紅章、工作天、TOTP 2FA、WCAG、表格互轉、AES 加密）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 46 項工具（例：名片 VCF、行事曆 ICS、CIDR、chmod、手寫簽名、TOTP 2FA、AES 加密）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (44)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (46)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -250,6 +255,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="text-clean" data-tb-cat="doc" data-tb-kw="pdf 斷行 修復 合併 全形 半形 去重 排序 文字 整理">斷行修復・去重排序</button>
       <button type="button" class="tb-tab" data-tb="zh-typeset" data-tb-cat="doc" data-tb-kw="盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line">繁中盤古排版・AI 淨化</button>
       <button type="button" class="tb-tab" data-tb="date-calc" data-tb-cat="doc" data-tb-kw="日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機">日期・工作天・時區・工時</button>
+      <button type="button" class="tb-tab" data-tb="card-ics" data-tb-cat="doc" data-tb-kw="名片 vcard vcf 聯絡人 行事曆 行程 會議 邀請 ics ical 日曆">電子名片 VCF・行事曆 ICS</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -262,6 +268,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="barcode-gen" data-tb-cat="dev" data-tb-kw="條碼 barcode code128 ean13 isbn 商品 物流 標籤 svg png">標準條碼產生器</button>
       <button type="button" class="tb-tab" data-tb="totp-auth" data-tb-cat="dev" data-tb-kw="2fa totp otp authenticator 驗證碼 兩步驟 base32 otpauth 安全">離線 2FA TOTP 驗證碼</button>
       <button type="button" class="tb-tab" data-tb="color-wcag" data-tb-cat="dev" data-tb-kw="wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計">WCAG 對比度・漸層工坊</button>
+      <button type="button" class="tb-tab" data-tb="net-chmod" data-tb-cat="dev" data-tb-kw="ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin">CIDR 子網路・chmod・進制</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1530,6 +1537,80 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <div id="tb-dc-clocks" class="mono" style="padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
         </div>
       </div>
+    </div>
+
+    <!-- 45. 離線電子名片 vCard (.VCF) 與行事曆邀請 (.ICS) 產生器 -->
+    <div class="tb-pane hidden" data-tb-pane="card-ics">
+      <div class="tb-controls-row" style="align-items:flex-start; flex-wrap:wrap; gap:14px;">
+        <div style="flex:1; min-width:260px; padding:12px; border:1px solid var(--border-crisp); border-radius:10px; background:var(--bg-recessed);">
+          <strong style="font-size:13px;">電子名片 vCard 3.0 (.VCF)</strong>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+            <input type="text" id="tb-vcf-name" class="text-input" placeholder="姓名（必填）" value="王小明" aria-label="聯絡人姓名" />
+            <input type="text" id="tb-vcf-org" class="text-input" placeholder="公司／組織" value="輕匣科技" aria-label="公司名稱" />
+            <input type="text" id="tb-vcf-title" class="text-input" placeholder="職稱" value="產品經理" aria-label="職稱" />
+            <input type="text" id="tb-vcf-phone" class="text-input mono" placeholder="行動電話" value="+886-912-345-678" aria-label="電話" />
+            <input type="email" id="tb-vcf-email" class="text-input mono" placeholder="Email" value="ming@example.com" aria-label="電子郵件" />
+            <input type="url" id="tb-vcf-url" class="text-input mono" placeholder="網站連結" value="https://example.com" aria-label="網站連結" />
+          </div>
+          <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <button type="button" id="tb-vcf-dl" class="btn btn-primary btn-sm">下載聯絡人名片 (.VCF)</button>
+            <button type="button" id="tb-vcf-copy" class="btn btn-subtle btn-sm">複製 vCard 原始碼</button>
+          </div>
+        </div>
+
+        <div style="flex:1; min-width:260px; padding:12px; border:1px solid var(--border-crisp); border-radius:10px; background:var(--bg-recessed);">
+          <strong style="font-size:13px;">會議／活動行事曆邀請 (.ICS)</strong>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+            <input type="text" id="tb-ics-title" class="text-input" placeholder="會議／活動標題（必填）" value="專案進度同步會議" aria-label="活動標題" />
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <input type="datetime-local" id="tb-ics-start" class="text-input mono" aria-label="開始時間" />
+              <input type="datetime-local" id="tb-ics-end" class="text-input mono" aria-label="結束時間" />
+            </div>
+            <input type="text" id="tb-ics-loc" class="text-input" placeholder="地點或線上會議連結" value="線上會議室" aria-label="活動地點" />
+            <input type="text" id="tb-ics-desc" class="text-input" placeholder="議程或備註" value="確認本季交付時程與重點項目" aria-label="活動備註" />
+          </div>
+          <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <button type="button" id="tb-ics-dl" class="btn btn-primary btn-sm">下載行事曆檔 (.ICS)</button>
+            <button type="button" id="tb-ics-copy" class="btn btn-subtle btn-sm">複製 ICS 原始碼</button>
+          </div>
+        </div>
+      </div>
+      <div class="tb-hint" style="margin-top:8px;">支援 iPhone / Android / Google Calendar / Apple 行事曆 / Outlook 雙擊匯入，私人聯絡資訊與會議行程絕不上傳伺服器（0% VPS）。</div>
+    </div>
+
+    <!-- 46. IPv4 CIDR 子網路・Linux chmod 權限・BigInt 大數進制計算器 -->
+    <div class="tb-pane hidden" data-tb-pane="net-chmod">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">IPv4 CIDR 子網路</strong>
+        <input type="text" id="tb-cidr-in" class="text-input mono" style="width:200px;" value="192.168.1.42/24" placeholder="例：10.0.0.1/22" aria-label="IPv4 CIDR 輸入" />
+        <button type="button" id="tb-cidr-copy" class="btn btn-subtle btn-sm">複製網段摘要</button>
+      </div>
+      <div id="tb-cidr-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">Linux chmod 權限</strong>
+        <input type="text" id="tb-chmod-oct" class="text-input mono" style="width:86px;" value="600" maxlength="4" aria-label="chmod 八進位數值" />
+        <button type="button" class="chip-btn" data-chmod-preset="600">0600 密鑰/DB</button>
+        <button type="button" class="chip-btn" data-chmod-preset="700">0700 私密目錄</button>
+        <button type="button" class="chip-btn" data-chmod-preset="644">0644 一般檔案</button>
+        <button type="button" class="chip-btn" data-chmod-preset="755">0755 可執行腳本</button>
+        <button type="button" id="tb-chmod-copy" class="btn btn-subtle btn-sm">複製指令</button>
+      </div>
+      <div id="tb-chmod-out" class="mono tb-hint" style="margin-top:6px;"></div>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">BigInt 任意大整數進制互轉</strong>
+        <select id="tb-base-from" class="select-input select-sm" aria-label="輸入進位制">
+          <option value="10" selected>十進位 (DEC)</option>
+          <option value="16">十六進位 (HEX)</option>
+          <option value="2">二進位 (BIN)</option>
+          <option value="8">八進位 (OCT)</option>
+        </select>
+        <input type="text" id="tb-base-in" class="text-input mono" style="flex:1; min-width:180px;" value="65535" aria-label="整數輸入" />
+      </div>
+      <div id="tb-base-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
     </div>
   `;
 
@@ -5397,4 +5478,150 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     const ok = await copyTextSafe(lastClocksText);
     showToast(ok ? "已複製全球時區對照表" : "無法寫入剪貼簿", !ok);
   });
+
+  // === 工具 45：離線電子名片 vCard (.VCF) 與行事曆邀請 (.ICS) 產生器（0% VPS） ===
+  const getVcardText = () =>
+    buildVcard3Text({
+      fullName: container.querySelector("#tb-vcf-name").value,
+      org: container.querySelector("#tb-vcf-org").value,
+      title: container.querySelector("#tb-vcf-title").value,
+      phone: container.querySelector("#tb-vcf-phone").value,
+      email: container.querySelector("#tb-vcf-email").value,
+      url: container.querySelector("#tb-vcf-url").value,
+    });
+
+  container.querySelector("#tb-vcf-dl").addEventListener("click", () => {
+    try {
+      const txt = getVcardText();
+      const blob = new Blob([txt], { type: "text/vcard;charset=utf-8" });
+      downloadBlob(blob, "contact_litebox.vcf");
+      recordLocalSavings(blob.size);
+      onSavingsUpdate?.();
+      showToast("已於本地下載電子名片 (.VCF)");
+    } catch (err) {
+      showToast(err.message || "名片欄位不完整", true);
+    }
+  });
+  container.querySelector("#tb-vcf-copy").addEventListener("click", async () => {
+    try {
+      const ok = await copyTextSafe(getVcardText());
+      showToast(ok ? "已複製 vCard 原始碼（可貼入 QR Code 產生掃描名片）" : "無法寫入剪貼簿", !ok);
+    } catch (err) {
+      showToast(err.message || "名片欄位不完整", true);
+    }
+  });
+
+  const icsStart = container.querySelector("#tb-ics-start");
+  const icsEnd = container.querySelector("#tb-ics-end");
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const fmtDtLocal = (d) =>
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const nowD = new Date();
+  nowD.setMinutes(0, 0, 0);
+  const startD = new Date(nowD.getTime() + 3600000);
+  const endD = new Date(startD.getTime() + 3600000);
+  icsStart.value = fmtDtLocal(startD);
+  icsEnd.value = fmtDtLocal(endD);
+
+  const getIcsText = () =>
+    buildIcsEventText({
+      summary: container.querySelector("#tb-ics-title").value,
+      startLocal: icsStart.value,
+      endLocal: icsEnd.value,
+      location: container.querySelector("#tb-ics-loc").value,
+      description: container.querySelector("#tb-ics-desc").value,
+    });
+
+  container.querySelector("#tb-ics-dl").addEventListener("click", () => {
+    try {
+      const txt = getIcsText();
+      const blob = new Blob([txt], { type: "text/calendar;charset=utf-8" });
+      downloadBlob(blob, "event_litebox.ics");
+      recordLocalSavings(blob.size);
+      onSavingsUpdate?.();
+      showToast("已於本地下載行事曆邀請 (.ICS)");
+    } catch (err) {
+      showToast(err.message || "活動時間欄位不正確", true);
+    }
+  });
+  container.querySelector("#tb-ics-copy").addEventListener("click", async () => {
+    try {
+      const ok = await copyTextSafe(getIcsText());
+      showToast(ok ? "已複製 ICS 行事曆原始碼" : "無法寫入剪貼簿", !ok);
+    } catch (err) {
+      showToast(err.message || "活動時間欄位不正確", true);
+    }
+  });
+
+  // === 工具 46：IPv4 CIDR 子網路・Linux chmod 權限・BigInt 大數進制計算器（0% VPS） ===
+  const cidrIn = container.querySelector("#tb-cidr-in");
+  const cidrOut = container.querySelector("#tb-cidr-out");
+  let lastCidrSummary = "";
+  const renderCidr = () => {
+    try {
+      const c = calculateIpv4Cidr(cidrIn.value);
+      lastCidrSummary =
+        `CIDR: ${c.cidr} (${c.scope})\n網路位址: ${c.network} | 廣播位址: ${c.broadcast}\n` +
+        `子網路遮罩: ${c.mask} | Wildcard: ${c.wildcard}\n可用主機範圍: ${c.firstHost} ～ ${c.lastHost}（共 ${c.usableHosts.toLocaleString()} 台）`;
+      cidrOut.innerHTML =
+        `<div><strong>網段：</strong>${esc(c.cidr)} · <span class="badge badge-local">${esc(c.scope)}</span></div>` +
+        `<div>網路：${esc(c.network)} · 廣播：${esc(c.broadcast)} · 遮罩：${esc(c.mask)} · Wildcard：${esc(c.wildcard)}</div>` +
+        `<div>可用範圍：<strong>${esc(c.firstHost)} ～ ${esc(c.lastHost)}</strong>（可用主機 ${c.usableHosts.toLocaleString()} / 總位址 ${c.totalAddresses.toLocaleString()}）</div>`;
+    } catch (err) {
+      lastCidrSummary = "";
+      cidrOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  cidrIn.addEventListener("input", renderCidr);
+  container.querySelector("#tb-cidr-copy").addEventListener("click", async () => {
+    if (!lastCidrSummary) return;
+    const ok = await copyTextSafe(lastCidrSummary);
+    showToast(ok ? "已複製 CIDR 子網路摘要" : "無法寫入剪貼簿", !ok);
+  });
+  renderCidr();
+
+  const chmodIn = container.querySelector("#tb-chmod-oct");
+  const chmodOut = container.querySelector("#tb-chmod-out");
+  let lastChmodCmd = "";
+  const renderChmod = () => {
+    try {
+      const m = computeChmodFromOctal(chmodIn.value);
+      lastChmodCmd = m.command;
+      chmodOut.textContent = `八進位 ${m.padded} · 符號權限 -${m.symbolic} · 指令：${m.command} <檔案>`;
+    } catch (err) {
+      lastChmodCmd = "";
+      chmodOut.textContent = err.message || "請輸入 3 碼 0–7 權限值";
+    }
+  };
+  chmodIn.addEventListener("input", renderChmod);
+  container.querySelectorAll("[data-chmod-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      chmodIn.value = btn.dataset.chmodPreset;
+      renderChmod();
+    });
+  });
+  container.querySelector("#tb-chmod-copy").addEventListener("click", async () => {
+    if (!lastChmodCmd) return;
+    const ok = await copyTextSafe(lastChmodCmd);
+    showToast(ok ? `已複製 ${lastChmodCmd}` : "無法寫入剪貼簿", !ok);
+  });
+  renderChmod();
+
+  const baseFrom = container.querySelector("#tb-base-from");
+  const baseIn = container.querySelector("#tb-base-in");
+  const baseOut = container.querySelector("#tb-base-out");
+  const renderBase = () => {
+    try {
+      const b = convertIntegerBases(baseIn.value, Number(baseFrom.value));
+      baseOut.innerHTML =
+        `<div>DEC (10): <strong>${esc(b.dec)}</strong>（${b.bitLength} bits）</div>` +
+        `<div>HEX (16): <strong>0x${esc(b.hex)}</strong> · OCT (8): <strong>0o${esc(b.oct)}</strong></div>` +
+        `<div style="word-break:break-all;">BIN (2): <strong>0b${esc(b.bin)}</strong></div>`;
+    } catch (err) {
+      baseOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  baseFrom.addEventListener("change", renderBase);
+  baseIn.addEventListener("input", renderBase);
+  renderBase();
 }
