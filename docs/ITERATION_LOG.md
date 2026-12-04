@@ -1332,6 +1332,27 @@
   4. **跨語言自動化驗證（`tests/test_stage82_client_image_to_docx.py`）**：以 Pillow 產出真實 JPEG/PNG 送入 JSC 產生多圖 `.docx` 位元組，再交由 Python `python-docx` 實地解析驗證 `inline_shapes` 數量、A4 EMU 邊界、16:9 與 9:16 長寬比精準吻合、媒體位元組逐位一致與分頁符。
 - **驗證結果**：19/19 測試通過（1.64s）。
 
+---
+
+## Stage 83：後端文件管線串流防 ZIP 炸彈、PDF→PPTX 1C1G 防 OOM 與子行程中止傳遞加固
+
+- **時間**：2026-12-05 07:05 (+08:00)
+- **備份分支**：`backup/stage-83-doc-ooxml-bomb-and-pptx-oom`
+- **目標**：逐行稽核 `app/converters/doc_conv.py` 與 `app/converters/pdf_tools.py` 的 Office 媒體抽取路徑，徹底消除 1C1G 低階 VPS 面對偽造標頭 OOXML 壓縮炸彈、超大海報／百頁 PDF 轉簡報 OOM 與子行程取消漏殺的隱患。
+- **核心變更**：
+  1. **64 KB 分塊串流 OOXML 防壓縮炸彈（`app/converters/doc_conv.py`, `app/converters/pdf_tools.py`）**：
+     - 新增 `_read_zip_member_bounded()` 並套用於 `_compress_ooxml()`，同步改寫 `_tool_extract_office_media()` 採 64 KB 分塊串流讀取，超過預算即刻於中途終止，杜絕偽造 ZIP 標頭 `file_size` 繞過檢查一次展開撐爆 1C1G RAM。
+  2. **`PDF → PPTX` 1C1G 防爆記憶體與 XML 淨化（`app/converters/doc_conv.py`）**：
+     - 設單次上限 `120` 頁（附「PDF 工具箱 → 每 N 頁拆檔」繁中引導）；
+     - 逐頁依頁面尺寸自動夾緊渲染長邊 `≤ 2048 px`，防 4000×3000 pt 超大工程海報單頁吃掉數百 MB 記憶體；
+     - 寫入投影片備忘稿前剝除非合法 XML 1.0 控制字元，杜絕 `python-pptx`/`lxml` 例外崩潰。
+  3. **Ghostscript 中繼檔 `finally` 清理、取消傳遞與超長 TXT 段落上限（`app/converters/doc_conv.py`）**：
+     - `_compress_pdf()` 的 `_gs_out.pdf` 移入 `try ... finally` 確保中止／逾時零殘留；
+     - 補齊 `_extract_to_txt()`（含每 10 頁 PDF 中止檢查與 `doc → txt` 子行程）與 `txt/csv/html → doc` 的 `job=job` 傳遞；
+     - 限制 `_text_source_to_docx()` 單次純文字上限 `20,000` 行防惡意巨型純文字撐爆記憶體。
+  4. **自動化驗證（`tests/test_stage83_doc_ooxml_bomb_and_pptx_oom.py`）**：實測 512 KB Deflate 炸彈於 128 KB 中途即時攔截、125 頁 PDF 轉 PPTX 前置拒收、4000×3000 pt 海報夾緊 `≤ 2048 px` 與含 `\x07\x0c` 備忘稿正常產出，以及純文字行數上限截斷。
+- **驗證結果**：15/15 測試通過（2.38s）。
+
 
 
 

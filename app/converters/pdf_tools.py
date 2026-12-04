@@ -787,11 +787,26 @@ def _tool_extract_office_media(src_path: Path, output_path: Path, job: JobRecord
                     raise JobCancelledError("任務已手動中止。")
                 if extracted >= MAX_EXTRACT_IMAGES:
                     break
-                if info.file_size > 25 * 1024 * 1024 or total_bytes + info.file_size > MAX_EXTRACT_TOTAL_BYTES:
+                per_entry_limit = min(25 * 1024 * 1024, MAX_EXTRACT_TOTAL_BYTES - total_bytes)
+                if info.file_size > per_entry_limit or per_entry_limit <= 0:
                     continue
-                data = zin.read(info)
-                if len(data) > 25 * 1024 * 1024 or total_bytes + len(data) > MAX_EXTRACT_TOTAL_BYTES:
+                # 64 KB 分塊串流讀取，即時阻斷偽造 file_size 標頭的 Office ZIP 炸彈 OOM
+                chunks: list[bytes] = []
+                got_len = 0
+                oversized = False
+                with zin.open(info, "r") as mfp:
+                    while True:
+                        buf = mfp.read(65536)
+                        if not buf:
+                            break
+                        got_len += len(buf)
+                        if got_len > per_entry_limit:
+                            oversized = True
+                            break
+                        chunks.append(buf)
+                if oversized:
                     continue
+                data = b"".join(chunks)
                 base_name = Path(info.filename).name or f"media_{idx + 1}.bin"
                 name = base_name
                 dup = 2

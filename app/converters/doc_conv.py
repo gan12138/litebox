@@ -33,6 +33,27 @@ from app.runtime_config import runtime_config
 
 MAX_OOXML_ENTRIES = 5000
 MAX_OOXML_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB 解壓上限，杜絕 ZIP 炸彈癱瘓 1C1G 記憶體
+MAX_PDF_TO_PPTX_PAGES = 120
+MAX_PDF_TO_PPTX_LONG_EDGE_PX = 2048
+MAX_TXT_TO_DOCX_LINES = 20_000
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _read_zip_member_bounded(zin: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """分塊（64 KB）串流讀取 ZIP 項目，一旦實際展開位元組超過 max_bytes 即刻中止，防偽造標頭壓縮炸彈 OOM。"""
+    limit = max(0, int(max_bytes))
+    chunks: list[bytes] = []
+    total = 0
+    with zin.open(info, "r") as fp:
+        while True:
+            buf = fp.read(65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > limit:
+                raise ValueError("檔案解壓後實際體積超過安全上限（疑似偽造標頭壓縮炸彈），為保護 1C1G 記憶體已即時中止。")
+            chunks.append(buf)
+    return b"".join(chunks)
 
 
 def _effective_doc_timeout() -> int:
@@ -281,13 +302,16 @@ def _compress_pdf(
 
     gs_candidate = dst.with_name("_gs_out.pdf")
     engine = "PyMuPDF 智慧壓縮"
-    used_gs = _compress_pdf_ghostscript(src, gs_candidate, cfg["gs"], job=job)
-    if used_gs:
-        engine = f"Ghostscript ({cfg['gs']})"
-        shutil.move(str(gs_candidate), str(dst))
-    else:
+    try:
+        used_gs = _compress_pdf_ghostscript(src, gs_candidate, cfg["gs"], job=job)
+        if used_gs:
+            engine = f"Ghostscript ({cfg['gs']})"
+            shutil.move(str(gs_candidate), str(dst))
+        else:
+            gs_candidate.unlink(missing_ok=True)
+            _compress_pdf_pymupdf(src, dst, cfg["dpi"], cfg["jpeg_q"], job=job)
+    finally:
         gs_candidate.unlink(missing_ok=True)
-        _compress_pdf_pymupdf(src, dst, cfg["dpi"], cfg["jpeg_q"], job=job)
 
     # 若原檔已經是極精簡的純文字向量 PDF，壓完反而變大就自動保留較小版本
     if dst.stat().st_size >= orig_size:
@@ -327,10 +351,9 @@ def _compress_ooxml(
                 if item.file_size > MAX_OOXML_UNCOMPRESSED_BYTES or (total_uncompressed + item.file_size) > MAX_OOXML_UNCOMPRESSED_BYTES:
                     raise ValueError("檔案解壓後體積過大（疑似壓縮炸彈），為保護 1C1G 記憶體已中止處理。")
 
-                data = zin.read(item.filename)
+                remaining_budget = MAX_OOXML_UNCOMPRESSED_BYTES - total_uncompressed
+                data = _read_zip_member_bounded(zin, item, remaining_budget)
                 total_uncompressed += len(data)
-                if total_uncompressed > MAX_OOXML_UNCOMPRESSED_BYTES:
-                    raise ValueError("檔案解壓後實際體積超過安全上限（256 MB），已中止處理。")
 
                 lower_name = norm_member.lower()
                 is_media = lower_name.startswith(("word/media/", "ppt/media/"))
@@ -418,6 +441,11 @@ def _pdf_to_pptx(src: Path, dst: Path, *, job: JobRecord | None = None) -> tuple
         total_pages = len(pdf)
         if total_pages == 0:
             raise ValueError("PDF 沒有任何頁面。")
+        if total_pages > MAX_PDF_TO_PPTX_PAGES:
+            raise ValueError(
+                f"PDF 共 {total_pages} 頁，超過單次轉簡報上限（{MAX_PDF_TO_PPTX_PAGES} 頁），"
+                "為保護 1C1G 記憶體請先至「PDF 工具箱 → 每 N 頁拆檔」分批處理。"
+            )
 
         first_rect = pdf[0].rect
         w_in = max(4.0, min(13.333, first_rect.width / 72.0))
@@ -429,16 +457,18 @@ def _pdf_to_pptx(src: Path, dst: Path, *, job: JobRecord | None = None) -> tuple
         prs.slide_height = Inches(h_in)
         blank_layout = prs.slide_layouts[6]
 
-        # 頁數過多時自動微調 DPI 保護 1C1G 記憶體與檔案體積
-        dpi = 150 if total_pages <= 25 else 120
-        zoom = dpi / 72.0
-        matrix = fitz.Matrix(zoom, zoom)
+        # 頁數過多時自動微調 DPI 並夾緊超大工程海報長邊 ≤ 2048 px，保護 1C1G 記憶體
+        base_dpi = 150 if total_pages <= 25 else 120
 
         for idx, page in enumerate(pdf):
             if job is not None and job.is_cancelled():
                 raise JobCancelledError("任務已手動中止。")
+            prect = page.rect
+            long_pt = max(1.0, prect.width, prect.height)
+            zoom = min(base_dpi / 72.0, MAX_PDF_TO_PPTX_LONG_EDGE_PX / long_pt)
+            zoom = max(0.25, zoom)
             slide = prs.slides.add_slide(blank_layout)
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
             img_bytes = pix.tobytes("jpeg", jpg_quality=85)
             slide.shapes.add_picture(
                 io.BytesIO(img_bytes),
@@ -447,7 +477,7 @@ def _pdf_to_pptx(src: Path, dst: Path, *, job: JobRecord | None = None) -> tuple
                 width=prs.slide_width,
                 height=prs.slide_height,
             )
-            extracted_text = (page.get_text("text") or "").strip()
+            extracted_text = _XML_CTRL_RE.sub("", (page.get_text("text") or "")).strip()
             if extracted_text:
                 slide.notes_slide.notes_text_frame.text = extracted_text[:4000]
             pix = None
@@ -1043,12 +1073,21 @@ def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
         out_pdf.close()
 
 
-def _extract_to_txt(src: Path, src_ext: str, dst: Path, work_dir: Path) -> tuple[str, str]:
+def _extract_to_txt(
+    src: Path,
+    src_ext: str,
+    dst: Path,
+    work_dir: Path,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str]:
     if src_ext == "pdf":
         doc = _open_unlocked_pdf(src)
         try:
             parts = []
             for idx, page in enumerate(doc):
+                if job is not None and idx % 10 == 0 and job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
                 t = (page.get_text("text") or "").strip()
                 parts.append(f"=== 第 {idx + 1} 頁 ===\n{t}" if len(doc) > 1 else t)
             text_out = "\n\n".join(parts).strip()
@@ -1059,7 +1098,7 @@ def _extract_to_txt(src: Path, src_ext: str, dst: Path, work_dir: Path) -> tuple
 
     if src_ext == "doc":
         mid_docx = work_dir / "txt_bridge.docx"
-        _convert_doc_to_docx(src, mid_docx, work_dir)
+        _convert_doc_to_docx(src, mid_docx, work_dir, job=job)
         src = mid_docx
         src_ext = "docx"
 
@@ -1145,12 +1184,21 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
         doc.save(str(dst))
         return "CSV → Word 表格引擎", f"已建立 {len(rows)} 列原生 Word 表格"
 
-    # txt -> docx
-    raw_txt = xml_ctrl_re.sub("", _read_text_smart(src))
-    for ln in raw_txt.splitlines():
+    # txt -> docx（設 20,000 行上限防惡意超大純文字撐爆 1C1G 記憶體）
+    raw_txt = _XML_CTRL_RE.sub("", _read_text_smart(src))
+    all_lines = raw_txt.splitlines()
+    truncated = len(all_lines) > MAX_TXT_TO_DOCX_LINES
+    for ln in all_lines[:MAX_TXT_TO_DOCX_LINES]:
         doc.add_paragraph(ln)
+    if truncated:
+        doc.add_paragraph(f"（已達單次安全上限 {MAX_TXT_TO_DOCX_LINES:,} 行，後續內容已省略）")
     doc.save(str(dst))
-    return "純文字 → Word 引擎", "已轉換為繁體中文相容 Word 文件"
+    note = (
+        f"已轉換前 {MAX_TXT_TO_DOCX_LINES:,} 行為繁體中文相容 Word 文件"
+        if truncated
+        else "已轉換為繁體中文相容 Word 文件"
+    )
+    return "純文字 → Word 引擎", note
 
 
 def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
@@ -1214,7 +1262,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
     try:
         # 0) 任意支援文件輸出純文字 .txt（極低耗能毫秒級）
         if target_ext == "txt":
-            engine_used, note = _extract_to_txt(job.input_path, src_ext, output_path, work_dir)
+            engine_used, note = _extract_to_txt(job.input_path, src_ext, output_path, work_dir, job=job)
 
         # 0.5) TXT / CSV / HTML 來源互轉（PDF / DOCX / DOC / 壓縮整理）
         elif src_ext in ("txt", "csv", "html"):
@@ -1235,7 +1283,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
             elif target_ext == "doc":
                 mid_docx = work_dir / "txt_mid.docx"
                 eng1, _ = _text_source_to_docx(job.input_path, src_ext, mid_docx)
-                eng2, note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                eng2, note = _convert_docx_to_doc(mid_docx, output_path, work_dir, job=job)
                 engine_used = f"{eng1} → {eng2}"
             else:
                 raise ValueError(f"暫不支援 .{src_ext} 轉換為 .{target_ext}（建議輸出 PDF、DOCX 或 TXT）。")
