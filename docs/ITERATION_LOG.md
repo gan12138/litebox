@@ -580,6 +580,21 @@
   4. **跨語言驗證（`tests/test_stage36_client_audio_dsp_and_merge.py`）**：於 JSC 套用 `+6 dB` 增益、0.1s 淡入淡出與 0.5s 間隔合併兩段音軌並輸出 WAV，由 Python `wave` 逐樣本驗證精確長度、振幅與靜音區段。
 - **驗證結果**：12/12 測試通過（1.30s）。
 
+---
+
+## Stage 37：縱深安全加固（CSRF `Origin: null`／`Sec-Fetch-Site`／`Referer`、COOP/CORP/HSTS 與 SQLite `0600` 檔案權限）
+
+- **時間**：2026-12-05 04:42 (+08:00)
+- **備份分支**：`backup/stage-37-security-defense-in-depth`
+- **目標**：補齊直連與代理部署環境的 CSRF 邊界防禦、跨源資源隔離與多用戶主機資料庫磁碟權限收緊，零 CPU／RAM 額外消耗。
+- **核心變更**：
+  1. **縱深 CSRF 防護（`app/main.py`, `app/auth.py`）**：修補 `Origin: null`（沙箱 iframe 攻擊）因 `netloc` 為空被略過之缺口，新增 `Sec-Fetch-Site: cross-site` 與跨站 `Referer` 阻擋，並將 `X-Forwarded-Host` 限定僅於受信任反向代理來源（`auth_manager.is_trusted_proxy_request`）才採信。
+  2. **跨源隔離與 HSTS 標頭（`app/main.py`）**：全域加上 `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Resource-Policy: same-origin`，並於 HTTPS 或受信任代理 `X-Forwarded-Proto: https` 環境自動啟用 `Strict-Transport-Security`。
+  3. **SQLite 擁有者專屬權限（`app/db.py`）**：初始化與 `VACUUM` 後於 POSIX 環境自動收緊資料庫目錄 `0700` 與主檔／WAL／SHM `0600`，防範旁路讀取密文 API Key 與密碼雜湊。
+  4. **自動化驗證（`tests/test_stage37_security_defense_in_depth.py`）**：實測 `Origin: null`、`Sec-Fetch-Site: cross-site`、跨站 `Referer` 全數 403，驗證 COOP/CORP/HSTS 與 `0700`/`0600` 權限。
+- **驗證結果**：11/11 測試通過（2.16s）。
+
+
 
 
 

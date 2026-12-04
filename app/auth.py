@@ -210,14 +210,14 @@ class AuthManager:
             val = val.split(":", 1)[0]
         return val[:64]
 
-    def client_ip(self, request: Request) -> str:
+    def is_trusted_proxy_request(self, request: Request) -> bool:
         peer = request.client.host if request.client and request.client.host else "unknown"
         mode = getattr(self.cfg, "trust_proxy_headers", "auto")
-        trust = (
-            mode == "always"
-            or (mode == "auto" and self._is_trusted_proxy_peer(peer))
-        )
-        if trust:
+        return mode == "always" or (mode == "auto" and self._is_trusted_proxy_peer(peer))
+
+    def client_ip(self, request: Request) -> str:
+        peer = request.client.host if request.client and request.client.host else "unknown"
+        if self.is_trusted_proxy_request(request):
             forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
             if forwarded:
                 cleaned = self._clean_ip_str(forwarded)

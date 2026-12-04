@@ -177,23 +177,49 @@ async def security_and_csrf_middleware(request: Request, call_next):
     req_id = raw_rid if _REQ_ID_RE.match(raw_rid) else uuid.uuid4().hex[:12]
     request.state.request_id = req_id
 
-    # 1. 對跨站偽造的可變 API 請求進行 Origin 同源檢驗（補充 SameSite=Lax Cookie 防護）
+    # 1. 對跨站偽造的可變 API 請求進行縱深 CSRF 檢驗（Origin / Origin: null / Sec-Fetch-Site / Referer）
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
+        trusted_proxy = auth_manager.is_trusted_proxy_request(request)
+        expected_host = (
+            (request.headers.get("x-forwarded-host") if trusted_proxy else "")
+            or request.headers.get("host")
+            or request.url.netloc
+            or ""
+        ).split(",")[0].strip().lower()
+
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                headers={"X-Request-ID": req_id},
+                content={"detail": "拒絕跨站來源請求（Sec-Fetch-Site: cross-site）。"},
+            )
+
         origin = (request.headers.get("origin") or "").strip()
         if origin:
-            parsed_origin = urlparse(origin)
-            origin_host = (parsed_origin.netloc or "").lower()
-            expected_host = (
-                request.headers.get("x-forwarded-host")
-                or request.headers.get("host")
-                or request.url.netloc
-                or ""
-            ).split(",")[0].strip().lower()
-            if origin_host and expected_host and origin_host != expected_host:
+            if origin.lower() == "null":
                 return JSONResponse(
                     status_code=403,
+                    headers={"X-Request-ID": req_id},
+                    content={"detail": "拒絕匿名沙箱跨站來源請求（Origin: null）。"},
+                )
+            origin_host = (urlparse(origin).netloc or "").lower()
+            if not origin_host or (expected_host and origin_host != expected_host):
+                return JSONResponse(
+                    status_code=403,
+                    headers={"X-Request-ID": req_id},
                     content={"detail": "拒絕跨站來源請求（Origin 與主機位址不相符）。"},
                 )
+        else:
+            referer = (request.headers.get("referer") or "").strip()
+            if referer:
+                ref_host = (urlparse(referer).netloc or "").lower()
+                if ref_host and expected_host and ref_host != expected_host:
+                    return JSONResponse(
+                        status_code=403,
+                        headers={"X-Request-ID": req_id},
+                        content={"detail": "拒絕跨站來源請求（Referer 與主機位址不相符）。"},
+                    )
 
     resp = await call_next(request)
     # 2. 附加標準安全防護標頭與智慧靜態快取策略（降低重複請求消耗 1C1G 資源）
@@ -209,8 +235,19 @@ async def security_and_csrf_middleware(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
     resp.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    is_https = (
+        request.url.scheme == "https"
+        or (
+            auth_manager.is_trusted_proxy_request(request)
+            and request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+        )
+    )
+    if is_https:
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
 
 

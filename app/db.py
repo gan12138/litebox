@@ -174,6 +174,23 @@ class Database:
         self._lock = threading.RLock()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.init_schema()
+        self._tighten_file_permissions()
+
+    def _tighten_file_permissions(self) -> None:
+        """POSIX 主機上收緊資料庫目錄（0700）與 SQLite 主檔／WAL（0600），防其他系統帳號讀取密文金鑰。"""
+        if os.name != "posix":
+            return
+        try:
+            os.chmod(self.db_path.parent, 0o700)
+        except OSError:
+            pass
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self.db_path}{suffix}")
+            if p.exists():
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
@@ -1211,6 +1228,7 @@ class Database:
                 quick_ok = bool(row and str(row[0]).lower() == "ok")
             finally:
                 conn.close()
+        self._tighten_file_permissions()
         after_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
         wal_after = wal_path.stat().st_size if wal_path.exists() else 0
         return {
