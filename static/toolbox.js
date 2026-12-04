@@ -7,6 +7,7 @@ import {
   buildZipStoredBlob,
   captureVideoFrameLocally,
   clampCanvasDimensions,
+  computeAbCompareLayout,
   computeAspectCropRect,
   computeAutoTrimBounds,
   computeCollageLayout,
@@ -34,7 +35,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=17";
+} from "./local-engines.js?v=18";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -57,6 +58,7 @@ import {
   explainCronZh,
   flattenJsonPaths,
   formatSubtitles,
+  formatZhTypeset,
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
@@ -72,7 +74,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=13";
+} from "./text-tools.js?v=14";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -187,15 +189,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 38 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 40 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 38 項工具（例：表格互轉、拍立得相框、條碼、JSON Diff、AES 加密）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 40 項工具（例：盤古排版、前後對比、表格互轉、拍立得、條碼、AES 加密）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (38)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (40)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -219,6 +221,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="favicon-kit" data-tb-cat="image" data-tb-kw="favicon ico icon 網站 圖示 apple manifest">Favicon 全套圖示包</button>
       <button type="button" class="tb-tab" data-tb="social-kit" data-tb-cat="image" data-tb-kw="社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip">社群多尺寸裁切包</button>
       <button type="button" class="tb-tab" data-tb="border-frame" data-tb-cat="image" data-tb-kw="相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片">無裁切留白／拍立得相框</button>
+      <button type="button" class="tb-tab" data-tb="ab-compare" data-tb-cat="image" data-tb-kw="對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後">Before/After 前後對比圖</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -231,6 +234,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="table-forge" data-tb-cat="doc" data-tb-kw="表格 excel tsv csv markdown html sql insert 互轉 轉換 報表">萬用表格互轉工坊</button>
       <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
       <button type="button" class="tb-tab" data-tb="text-clean" data-tb-cat="doc" data-tb-kw="pdf 斷行 修復 合併 全形 半形 去重 排序 文字 整理">斷行修復・去重排序</button>
+      <button type="button" class="tb-tab" data-tb="zh-typeset" data-tb-cat="doc" data-tb-kw="盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line">繁中盤古排版・AI 淨化</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -1326,6 +1330,47 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <canvas id="tb-bf-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
       </div>
       <div id="tb-bf-status" class="tb-hint">完整保留整張照片不裁掉邊角，自動以純色／暖白相紙或高斯模糊延伸填滿目標社群比例（0% VPS）。</div>
+    </div>
+
+    <!-- 39. 繁中盤古之白・全形標點校正・AI 貼文淨化排版器 -->
+    <div class="tb-pane hidden" data-tb-pane="zh-typeset">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="inline-check"><input type="checkbox" id="tb-zh-pangu" checked /><span>中英數間補盤古空白</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-zh-punct" checked /><span>半形標點轉繁中全形（護網址／小數）</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-zh-stripmd" checked /><span>清除 AI Markdown 記號（適合貼 LINE/Word）</span></label>
+        <button type="button" id="tb-zh-run" class="btn btn-primary btn-sm">一鍵自動排版</button>
+        <button type="button" id="tb-zh-copy" class="btn btn-ghost btn-sm">複製乾淨貼文</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-zh-in" rows="7" class="text-input" placeholder="貼上從 ChatGPT / Gemini / Claude 或網頁複製的中文草稿：&#10;### 使用LiteBox指南&#10;- 支援**PDF轉Word**,速度很快(實測3.14秒)!&#10;- 網址: https://example.com/a?x=1"></textarea>
+        <textarea id="tb-zh-out" rows="7" class="text-input" readonly placeholder="自動整理好的繁體中文乾淨文字將顯示於此（100% 離線不傳送草稿）"></textarea>
+      </div>
+      <div id="tb-zh-status" class="tb-hint">自動保護網址與數字小數點，一鍵將中英夾雜與 AI Markdown 草稿整理成出版級繁中排版（0% VPS）。</div>
+    </div>
+
+    <!-- 40. Before / After 前後對比圖產生器 -->
+    <div class="tb-pane hidden" data-tb-pane="ab-compare">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇 Before 圖（修改前）
+          <input type="file" id="tb-ab-a" accept="image/*" hidden />
+        </label>
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇 After 圖（修改後）
+          <input type="file" id="tb-ab-b" accept="image/*" hidden />
+        </label>
+        <select id="tb-ab-mode" class="select-input select-sm" aria-label="對比版型">
+          <option value="side" selected>左右並排（1440×900）</option>
+          <option value="stack">上下對比（1080×1350）</option>
+        </select>
+        <input type="text" id="tb-ab-la" class="text-input" style="width:105px;" value="修改前" maxlength="20" aria-label="第一張標籤" />
+        <input type="text" id="tb-ab-lb" class="text-input" style="width:105px;" value="修改後" maxlength="20" aria-label="第二張標籤" />
+        <button type="button" id="tb-ab-dl" class="btn btn-primary btn-sm" disabled>下載對比圖 (.JPG)</button>
+      </div>
+      <div style="margin-top:10px; text-align:center;">
+        <canvas id="tb-ab-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
+      </div>
+      <div id="tb-ab-status" class="tb-hint">挑選前後兩張照片即可自動等比置中對齊、加上清晰膠囊標籤與分隔線，適合修圖／裝潢／產品改版展示（0% VPS）。</div>
     </div>
   `;
 
@@ -4590,5 +4635,133 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     recordLocalSavings(bfFile.size);
     onSavingsUpdate?.();
     showToast("已於本地匯出無裁切相框卡片 (.JPG)");
+  });
+
+  // === 工具 39：繁中盤古之白・標點校正・AI 輸出淨化（0% VPS） ===
+  const zhPangu = container.querySelector("#tb-zh-pangu");
+  const zhPunct = container.querySelector("#tb-zh-punct");
+  const zhStripMd = container.querySelector("#tb-zh-stripmd");
+  const zhIn = container.querySelector("#tb-zh-in");
+  const zhOut = container.querySelector("#tb-zh-out");
+  const zhStatus = container.querySelector("#tb-zh-status");
+
+  const runZhTypeset = () => {
+    const res = formatZhTypeset(zhIn.value, {
+      panguSpace: Boolean(zhPangu.checked),
+      zhPunct: Boolean(zhPunct.checked),
+      stripAiMarkdown: Boolean(zhStripMd.checked),
+      tidyBlankLines: true,
+    });
+    zhOut.value = res.output;
+    zhStatus.textContent = `排版完成（共 ${res.stats.chars} 字 · 補盤古空白 ${res.stats.spacesAdded} 處 · 標點校正 ${res.stats.punctFixed} 處 · 0% VPS）。`;
+  };
+  container.querySelector("#tb-zh-run").addEventListener("click", runZhTypeset);
+  container.querySelector("#tb-zh-copy").addEventListener("click", async () => {
+    if (!zhOut.value && zhIn.value.trim()) runZhTypeset();
+    if (!zhOut.value) return;
+    const ok = await copyTextSafe(zhOut.value);
+    showToast(ok ? "已複製乾淨繁中貼文" : "無法寫入剪貼簿", !ok);
+  });
+
+  // === 工具 40：Before / After 前後對比圖產生器（0% VPS） ===
+  const abInA = container.querySelector("#tb-ab-a");
+  const abInB = container.querySelector("#tb-ab-b");
+  const abMode = container.querySelector("#tb-ab-mode");
+  const abLa = container.querySelector("#tb-ab-la");
+  const abLb = container.querySelector("#tb-ab-lb");
+  const abDl = container.querySelector("#tb-ab-dl");
+  const abCanvas = container.querySelector("#tb-ab-canvas");
+  const abStatus = container.querySelector("#tb-ab-status");
+  let abBmpA = null;
+  let abBmpB = null;
+
+  const drawBadge = (ctx, text, x, y) => {
+    const label = String(text || "").trim();
+    if (!label) return;
+    ctx.save();
+    ctx.font = '700 22px "PingFang TC", "Noto Sans TC", system-ui, sans-serif';
+    const tw = Math.ceil(ctx.measureText(label).width);
+    const pw = tw + 26;
+    const ph = 38;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, pw, ph, 19);
+    else ctx.rect(x, y, pw, ph);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 13, y + ph / 2);
+    ctx.restore();
+  };
+
+  const renderAbCompare = () => {
+    if (!abBmpA || !abBmpB) return;
+    const mode = abMode.value || "side";
+    const targetW = mode === "stack" ? 1080 : 1440;
+    const targetH = mode === "stack" ? 1350 : 900;
+    const safeDim = clampCanvasDimensions(targetW, targetH);
+    const layout = computeAbCompareLayout(safeDim.width, safeDim.height, mode, 6);
+    abCanvas.width = layout.canvasW;
+    abCanvas.height = layout.canvasH;
+    const ctx = abCanvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, layout.canvasW, layout.canvasH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    const cropA = computeCoverCropRect(abBmpA.width, abBmpA.height, layout.a.w, layout.a.h);
+    ctx.drawImage(abBmpA, cropA.sx, cropA.sy, cropA.sw, cropA.sh, layout.a.x, layout.a.y, layout.a.w, layout.a.h);
+    const cropB = computeCoverCropRect(abBmpB.width, abBmpB.height, layout.b.w, layout.b.h);
+    ctx.drawImage(abBmpB, cropB.sx, cropB.sy, cropB.sw, cropB.sh, layout.b.x, layout.b.y, layout.b.w, layout.b.h);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(layout.divider.x, layout.divider.y, layout.divider.w, layout.divider.h);
+    drawBadge(ctx, abLa.value, layout.a.x + 18, layout.a.y + 18);
+    drawBadge(ctx, abLb.value, layout.b.x + 18, layout.b.y + 18);
+
+    abCanvas.classList.remove("hidden");
+    abDl.disabled = false;
+    abStatus.textContent = `已即時合成前後對比圖（${layout.canvasW}×${layout.canvasH} · 0% VPS）。`;
+  };
+
+  abInA.addEventListener("change", async () => {
+    const f = abInA.files?.[0];
+    abInA.value = "";
+    if (!f) return;
+    try {
+      const next = await decodeImageBitmapSafe(f);
+      abBmpA?.close?.();
+      abBmpA = next;
+      if (abBmpB) renderAbCompare();
+      else abStatus.textContent = `已載入 Before 圖「${f.name}」，請再選取 After 圖。`;
+    } catch (err) {
+      showToast(err.message || "無法讀取 Before 圖", true);
+    }
+  });
+  abInB.addEventListener("change", async () => {
+    const f = abInB.files?.[0];
+    abInB.value = "";
+    if (!f) return;
+    try {
+      const next = await decodeImageBitmapSafe(f);
+      abBmpB?.close?.();
+      abBmpB = next;
+      if (abBmpA) renderAbCompare();
+      else abStatus.textContent = `已載入 After 圖「${f.name}」，請再選取 Before 圖。`;
+    } catch (err) {
+      showToast(err.message || "無法讀取 After 圖", true);
+    }
+  });
+  [abMode, abLa, abLb].forEach((el) => el.addEventListener("input", renderAbCompare));
+  abMode.addEventListener("change", renderAbCompare);
+
+  abDl.addEventListener("click", async () => {
+    if (!abBmpA || !abBmpB) return;
+    const blob = await new Promise((resolve) => abCanvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob) return;
+    downloadBlob(blob, "litebox_before_after.jpg");
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+    showToast("已於本地下載前後對比圖 (.JPG)");
   });
 }

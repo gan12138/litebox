@@ -2087,3 +2087,89 @@ export function convertTableToFormat(table, targetFmt, opts = {}) {
 
   throw new Error(`不支援的目標表格格式：${targetFmt}`);
 }
+
+// === 工具 #39：繁中盤古之白・全形標點校正・AI 輸出淨化排版器（0% VPS） ===
+export function formatZhTypeset(rawText, opts = {}) {
+  const panguSpace = opts.panguSpace !== false;
+  const zhPunct = opts.zhPunct !== false;
+  const stripAiMarkdown = Boolean(opts.stripAiMarkdown);
+  const tidyBlankLines = opts.tidyBlankLines !== false;
+
+  let text = String(rawText ?? "").replace(/\r\n?/g, "\n");
+  let mdStripped = 0;
+  let spacesAdded = 0;
+  let punctFixed = 0;
+
+  // 1. 暫時保護 URL 不受標點／空格替換誤傷
+  const protectedTokens = [];
+  const protect = (re) => {
+    text = text.replace(re, (m) => {
+      const idx = protectedTokens.length;
+      protectedTokens.push(m);
+      return `\uE000TOK${idx}\uE001`;
+    });
+  };
+  protect(/https?:\/\/[^\s)）\]】"'>]+/g);
+
+  // 2. 可選：清除 ChatGPT / Gemini / Claude 常見的 Markdown 記號轉乾淨 LINE/Word 貼文
+  if (stripAiMarkdown) {
+    const beforeMd = text;
+    text = text
+      .replace(/^#{1,6}\s+(.+)$/gm, "$1")
+      .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+      .replace(/__([^_\n]+)__/g, "$1")
+      .replace(/`([^`\n]+)`/g, "$1")
+      .replace(/^(\s*)[-*]\s+/gm, "$1• ");
+    if (text !== beforeMd) mdStripped = 1;
+  }
+
+  // 3. 盤古之白：中文與英數之間補 1 個半形空白（完全冪等，重複執行不疊加空格）
+  if (panguSpace) {
+    text = text.replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, (_, a, b) => {
+      spacesAdded++;
+      return `${a} ${b}`;
+    });
+    text = text.replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, (_, a, b) => {
+      spacesAdded++;
+      return `${a} ${b}`;
+    });
+  }
+
+  // 4. 臺灣繁中標點校正（保護 3.14 小數點、10:30 時間、純英文句與網址）
+  if (zhPunct) {
+    // 先將含中文內容的括號轉全形，使後續「）!」能被正確辨識
+    text = text.replace(/\(([^()\n]*[\u4e00-\u9fff][^()\n]*)\)/g, (_, inner) => {
+      punctFixed += 2;
+      return `（${inner.trim()}）`;
+    });
+    const map = { ",": "，", ";": "；", ":": "：", "!": "！", "?": "？" };
+    // (a) 緊接在中文字或全形右括號／引號後的半形標點
+    text = text.replace(/([\u4e00-\u9fff）》」』】])\s*([,;:!?])(?=\s*[\u4e00-\u9fffA-Za-z0-9\n]|$)/g, (_, ch, p) => {
+      punctFixed++;
+      return `${ch}${map[p]}`;
+    });
+    // (b) 中英混排中「英數字＋半形標點＋中文字」（如 Word,速度 -> Word，速度）
+    text = text.replace(/([A-Za-z0-9])\s*([,;!?:])\s*(?=[\u4e00-\u9fff])/g, (_, ch, p) => {
+      punctFixed++;
+      return `${ch}${map[p]}`;
+    });
+  }
+
+  // 5. 整理行尾空白與過多空行
+  if (tidyBlankLines) {
+    text = text
+      .split("\n")
+      .map((ln) => ln.replace(/[ \t]+$/g, ""))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  // 還原受保護的 URL
+  text = text.replace(/\uE000TOK(\d+)\uE001/g, (_, idx) => protectedTokens[Number(idx)] ?? "");
+
+  return {
+    output: text,
+    stats: { spacesAdded, punctFixed, mdStripped, chars: text.length },
+  };
+}

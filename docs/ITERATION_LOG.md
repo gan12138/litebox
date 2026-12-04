@@ -1125,6 +1125,23 @@
   5. **真實 FFmpeg 自動化驗證（`tests/test_stage70_ffmpeg_speed_trim_and_stream_copy.py`）**：以真實 FFmpeg 實測 0.5x 慢動作剪輯影片與音訊完整倍增片長、AAC→M4A 命中 `-c:a copy` 與 24k MP3 壓縮保底保留原檔。
 - **驗證結果**：8/8 影音測試全數通過（2.73s）。
 
+---
+
+## Stage 71：突破 70 項專精工具里程碑（#39 繁中盤古之白與 AI 貼文淨化排版＋#40 Before/After 前後對比圖）
+
+- **時間**：2026-12-05 06:33 (+08:00)
+- **備份分支**：`backup/stage-71-zh-typeset-and-ab-compare`
+- **目標**：將本地零算力百寶箱推升至 **40 項**（全站累積 **30 項 PDF 瑞士刀＋40 項零算力百寶箱＝70 項專精工具**），解決日常整理 AI 生成中文草稿與製作前後對比展示圖兩大高頻痛點，消耗 0% VPS 算力。
+- **核心變更**：
+  1. **#39 繁中盤古排版・AI 淨化器（`zh-typeset`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - `formatZhTypeset()` 實作完全冪等的中英數「盤古之白」補空、臺灣全形標點校正（含中英混排逗號與全形括號後標點，同時自動保護 URL、`3.14` 小數點與 `10:30` 時間戳不被誤傷），並可一鍵剝除 ChatGPT/Gemini/Claude 的 `###`／`**粗體**`／反引號與列表符號，直接貼至 LINE／Word／社群。
+  2. **#40 Before / After 前後對比圖產生器（`ab-compare`）（`static/local-engines.js`, `static/toolbox.js`）**：
+     - `computeAbCompareLayout()` 支援左右並排（`1440×900`）與上下對比（`1080×1350`）兩款展示版型，自動等比置中裁切對齊、繪製白線分隔與可自訂膠囊標籤（「修改前」／「修改後」），全於瀏覽器 Canvas 匯出高清 JPG（0% VPS）。
+  3. **⌘K 指令清單與快取版本同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 40 項，升級至 `litebox-shell-v53`（`app.js?v=50`, `local-engines.js?v=18`, `toolbox.js?v=30`, `text-tools.js?v=14`）。
+  4. **自動化驗證（`tests/test_stage71_zh_typeset_and_ab_compare.py`）**：於 JSC 實測盤古空白、URL／時間／小數保護、AI Markdown 淨化與重複執行冪等性，並以測試即時發現與補齊中英混排逗號與右括號後標點規則；驗證 `30 + 40 = 70` 工具完整同步。
+- **驗證結果**：24/24 測試通過（1.46s）。
+
+
 
 
 

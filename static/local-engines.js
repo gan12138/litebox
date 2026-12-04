@@ -2717,3 +2717,30 @@ export function computeLetterboxLayout(srcW, srcH, dstW, dstH, padRatio = 0.06, 
   const dy = Math.round(padTop + (availH - dh) / 2);
   return { dx, dy, dw, dh, canvasW: cw, canvasH: ch, captionY: dy + dh + Math.round((ch - (dy + dh)) / 2) };
 }
+
+/** 前後對比圖（Before / After）雙格拼圖幾何運算（支援左右並排與上下對比，0% VPS）。 */
+export function computeAbCompareLayout(outW, outH, mode = "side", gap = 6) {
+  const cw = Math.max(120, Math.round(Number(outW) || 1440));
+  const ch = Math.max(120, Math.round(Number(outH) || 900));
+  const g = Math.max(0, Math.min(32, Math.round(Number(gap) || 0)));
+  if (mode === "stack") {
+    const h1 = Math.floor((ch - g) / 2);
+    const h2 = ch - g - h1;
+    return {
+      canvasW: cw,
+      canvasH: ch,
+      a: { x: 0, y: 0, w: cw, h: h1 },
+      b: { x: 0, y: h1 + g, w: cw, h: h2 },
+      divider: { x: 0, y: h1, w: cw, h: g },
+    };
+  }
+  const w1 = Math.floor((cw - g) / 2);
+  const w2 = cw - g - w1;
+  return {
+    canvasW: cw,
+    canvasH: ch,
+    a: { x: 0, y: 0, w: w1, h: ch },
+    b: { x: w1 + g, y: 0, w: w2, h: ch },
+    divider: { x: w1, y: 0, w: g, h: ch },
+  };
+}

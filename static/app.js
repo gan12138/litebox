@@ -13,14 +13,14 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=17";
+} from "./local-engines.js?v=18";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
   getQuickScenarioPresets,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=13";
+} from "./text-tools.js?v=14";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1128,7 +1128,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=29");
+        const mod = await import("./toolbox.js?v=30");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3129,6 +3129,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "favicon-kit", title: "Favicon 全套圖示包", desc: "一鍵產出 8 檔網站 Favicon + Apple Touch + Manifest ZIP", kw: "favicon ico icon 網站 圖示 apple manifest" },
   { id: "social-kit", title: "社群多尺寸裁切包", desc: "1 張主圖秒切 YouTube / IG / Reels / OG / 頭像打包 ZIP", kw: "社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip" },
   { id: "border-frame", title: "無裁切留白／拍立得相框", desc: "完整保留照片不裁角，套用藝廊純白／模糊背景／拍立得卡片", kw: "相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片" },
+  { id: "ab-compare", title: "Before/After 前後對比圖", desc: "左右並排或上下拼接前後兩張照片並加上對比標籤", kw: "對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後" },
   { id: "watermark", title: "證件防盜浮水印", desc: "身分證／文件影本全圖斜向平鋪防盜字樣", kw: "證件 浮水印 防盜 身分證 影本" },
   { id: "mic-rec", title: "本地語音錄音機", desc: "瀏覽器麥克風即時錄音匯出 WAV", kw: "錄音 麥克風 語音 wav" },
   { id: "audio-trim", title: "音訊波形剪輯", desc: "視覺化波形剪輯與自動切除頭尾靜音", kw: "音訊 波形 剪輯 靜音 wav mp3" },
@@ -3141,6 +3142,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "table-forge", title: "萬用表格互轉工坊", desc: "Excel TSV / CSV / Markdown 表格 / HTML / JSON / SQL 雙向互轉", kw: "表格 excel tsv csv markdown html sql insert 互轉 轉換 報表" },
   { id: "md-viewer", title: "Markdown 預覽匯出", desc: "離線安全即時預覽並匯出可列印獨立 HTML", kw: "markdown md 預覽 html 列印" },
   { id: "text-clean", title: "斷行修復・去重排序", desc: "修復 PDF 複製斷行、全半形轉換與行去重排序", kw: "pdf 斷行 修復 全形 半形 去重 排序" },
+  { id: "zh-typeset", title: "繁中盤古排版・AI 淨化", desc: "中英數自動補盤古空白、全形標點校正並清除 AI Markdown 記號", kw: "盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },
