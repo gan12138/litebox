@@ -1078,6 +1078,21 @@
   4. **永久回歸守衛（`tests/test_stage67_http_clipboard_and_blob_lifecycle.py`）**：於 JSC 模擬無 `navigator.clipboard` 內網環境實測降級複製，並永久守衛 `app.js` 與 `toolbox.js` 零裸呼叫。
 - **驗證結果**：17/17 測試通過（1.38s）。
 
+---
+
+## Stage 68：認證安全深化（`X-Forwarded-For` 右向防偽、限流表抗洪水淘汰與超大 Cookie 攔截）
+
+- **時間**：2026-12-05 06:27 (+08:00)
+- **備份分支**：`backup/stage-68-auth-xff-hardening`
+- **目標**：封堵反向代理後方透過偽造最左端 `X-Forwarded-For` 繞過訪客限額與暴力破解封鎖的漏洞、強化限流表滿載時抗洪水淘汰邏輯，並補齊登出 Cookie 安全屬性與超大 Token 前置攔截。
+- **核心變更**：
+  1. **標準由右至左 `X-Forwarded-For` 防偽解析（`app/auth.py`）**：受信任代理後方先以 `ipaddress.ip_address()` 嚴格驗證每一段 IP（濾除 XSS／非法字串），再由右至左略過受信任私網代理取第一個真實客戶端 IP，徹底阻斷偽造最左端假 IP 繞過訪客配額與防爆破，同時完整相容多層私網代理與純 LAN 自架環境。
+  2. **抗單次假 IP 洪水淘汰策略（`app/auth.py`）**：限流桶超過 512 筆時改依 `(失敗次數, 最後時間)` 排序，優先淘汰單次探測鍵，杜絕攻擊者以隨機假 IP 洪水把自己已鎖定的高頻暴力破解紀錄擠出快取。
+  3. **超大 Cookie 前置 256 字元攔截與一致登出屬性（`app/auth.py`, `app/main.py`）**：`verify_token` / `verify_user_token` / `verify_guest_token` 於 HMAC 計算前即拒收超過 256 字元的異常 Token；`clear_session_cookie` 補齊 `httponly` / `samesite="lax"` / `secure` 一致屬性。
+  4. **自動化驗證（`tests/test_stage68_auth_xff_and_bucket_hardening.py`）**：實測最左端偽造 XFF、多層私網代理、非法字串注入、LAN 回退、600 筆單次洪水壓測下保留真實暴力破解鎖定，以及 5 KB 惡意 Cookie 拒收。
+- **驗證結果**：14/14 認證與安全測試全數通過（2.47s）。
+
+
 
 
 

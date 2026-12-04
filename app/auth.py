@@ -103,7 +103,7 @@ class AuthManager:
     def verify_token(self, token: str | None) -> bool:
         if not self.enabled:
             return True
-        if not token:
+        if not token or len(token) > 256:
             return False
         parts = token.split(".")
         if len(parts) != 3:
@@ -132,7 +132,7 @@ class AuthManager:
         return f"{payload}.{sig}"
 
     def verify_user_token(self, token: str | None) -> dict[str, Any] | None:
-        if not token:
+        if not token or len(token) > 256:
             return None
         parts = token.split(".")
         if len(parts) != 6 or parts[0] != "u":
@@ -170,7 +170,7 @@ class AuthManager:
         return gid, f"{payload}.{sig}"
 
     def verify_guest_token(self, token: str | None) -> str | None:
-        if not token:
+        if not token or len(token) > 256:
             return None
         parts = token.split(".")
         if len(parts) != 3 or parts[0] != "g":
@@ -211,6 +211,16 @@ class AuthManager:
             val = val.split(":", 1)[0]
         return val[:64]
 
+    @staticmethod
+    def _parse_valid_ip(raw: str) -> str | None:
+        cleaned = AuthManager._clean_ip_str(raw)
+        if not cleaned:
+            return None
+        try:
+            return str(ipaddress.ip_address(cleaned))
+        except ValueError:
+            return None
+
     def is_trusted_proxy_request(self, request: Request) -> bool:
         peer = request.client.host if request.client and request.client.host else "unknown"
         mode = getattr(self.cfg, "trust_proxy_headers", "auto")
@@ -219,16 +229,19 @@ class AuthManager:
     def client_ip(self, request: Request) -> str:
         peer = request.client.host if request.client and request.client.host else "unknown"
         if self.is_trusted_proxy_request(request):
-            forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-            if forwarded:
-                cleaned = self._clean_ip_str(forwarded)
-                if cleaned:
-                    return cleaned
-            real_ip = request.headers.get("x-real-ip", "").strip()
+            raw_xff = request.headers.get("x-forwarded-for", "")
+            if raw_xff:
+                # 嚴格驗證 IP 語法並「由右至左」略過受信任私網代理，徹底阻斷攻擊者夾帶偽造最左端 X-Forwarded-For 繞過限流與配額
+                valid_ips = [ip for part in raw_xff.split(",") if (ip := self._parse_valid_ip(part))]
+                if valid_ips:
+                    for candidate in reversed(valid_ips):
+                        if not self._is_trusted_proxy_peer(candidate):
+                            return candidate
+                    # 若整條鏈皆為內網位址（如純 LAN 自架環境），回退取最左端合法內網 IP
+                    return valid_ips[0]
+            real_ip = self._parse_valid_ip(request.headers.get("x-real-ip", ""))
             if real_ip:
-                cleaned = self._clean_ip_str(real_ip)
-                if cleaned:
-                    return cleaned
+                return real_ip
         return self._clean_ip_str(peer) or "unknown"
 
     def _guest_quota_key(self, ip: str) -> str:
@@ -250,9 +263,9 @@ class AuthManager:
                 else:
                     bucket.pop(k, None)
             if len(bucket) > _MAX_RATE_BUCKETS:
-                # 仍超標時淘汰最舊的一半鍵值
-                oldest = sorted(bucket.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
-                for k, _ in oldest[: len(bucket) // 2]:
+                # 仍超標時優先淘汰低頻單次探測鍵（防止假 IP 洪水擠掉已被鎖定的高頻暴力破解者）
+                evict_order = sorted(bucket.items(), key=lambda kv: (len(kv[1]), kv[1][-1] if kv[1] else 0.0))
+                for k, _ in evict_order[: len(bucket) // 2]:
                     bucket.pop(k, None)
 
     def check_login_rate_limit(self, request: Request, username: str = "") -> str:
@@ -375,8 +388,14 @@ class AuthManager:
         )
         return gid
 
-    def clear_session_cookie(self, response: Response) -> None:
-        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    def clear_session_cookie(self, response: Response, request: Request | None = None) -> None:
+        response.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=self._is_https(request) if request is not None else False,
+        )
 
     def resolve_actor(self, request: Request, response: Response | None = None) -> Actor:
         ip = self.client_ip(request)

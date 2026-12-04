@@ -576,8 +576,8 @@ async def auth_login(
 
 
 @app.post("/api/auth/logout")
-async def auth_logout(response: Response) -> dict[str, bool]:
-    auth_manager.clear_session_cookie(response)
+async def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    auth_manager.clear_session_cookie(response, request)
     return {"ok": True}
 
 
