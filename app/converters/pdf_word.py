@@ -339,14 +339,16 @@ def _run_ocr_subprocess(
         if job is not None:
             job.unregister_process(proc)
 
-    if proc.returncode != 0 or not out_json.is_file():
-        err_lines = (stderr_txt or stdout_txt or "").strip().splitlines()
-        tail = err_lines[-1] if err_lines else "OCR 子行程執行失敗"
-        raise RuntimeError(f"OCR 辨識失敗：{tail}")
+    try:
+        if proc.returncode != 0 or not out_json.is_file():
+            err_lines = (stderr_txt or stdout_txt or "").strip().splitlines()
+            tail = err_lines[-1] if err_lines else "OCR 子行程執行失敗"
+            raise RuntimeError(f"OCR 辨識失敗：{tail}")
 
-    payload = json.loads(out_json.read_text(encoding="utf-8"))
-    out_json.unlink(missing_ok=True)
-    return {int(k): v for k, v in payload.get("pages", {}).items()}
+        payload = json.loads(out_json.read_text(encoding="utf-8"))
+        return {int(k): v for k, v in payload.get("pages", {}).items()}
+    finally:
+        out_json.unlink(missing_ok=True)
 
 
 def _order_items_columns(items: list[dict[str, Any]], page_width: float) -> list[dict[str, Any]]:
@@ -883,14 +885,15 @@ def _append_native_page_to_docx(doc: DocxDocument, page: pymupdf.Page, body_font
                 n_cols = max(len(r) for r in grid)
                 tbl = doc.add_table(rows=n_rows, cols=n_cols)
                 _set_table_borders(tbl)
-                for r_idx, row in enumerate(grid):
+                for row, tbl_row in zip(grid, tbl.rows):
+                    row_cells = tbl_row.cells
                     for c_idx in range(n_cols):
                         raw_cell = row[c_idx] if c_idx < len(row) else ""
                         lines = [_clean_text(x).strip() for x in (raw_cell or "").splitlines() if x.strip()]
                         joined = ""
                         for seg in lines:
                             joined = _smart_join(joined, seg)
-                        cell = tbl.cell(r_idx, c_idx)
+                        cell = row_cells[c_idx]
                         cell.text = ""
                         p = cell.paragraphs[0]
                         run = p.add_run(joined)
@@ -1175,6 +1178,12 @@ def convert_pdf_to_docx(
         if ocr_pages and not allow_ocr:
             raise PermissionError(
                 "此 PDF 含有掃描頁或亂碼字型，需要啟用離線 OCR 辨識；目前身分未開放 OCR，請登入或註冊帳號後再試。"
+            )
+
+        max_ocr_pages = 60
+        if len(ocr_pages) > max_ocr_pages:
+            raise ValueError(
+                f"單次離線 OCR 最多處理 {max_ocr_pages} 頁（此檔偵測需辨識 {len(ocr_pages)} 頁），建議先至「PDF 工具箱 → 每 N 頁批次拆檔」分批處理以維持伺服器穩定。"
             )
 
         ocr_dpi = 220 if mode == "ocr" else 205

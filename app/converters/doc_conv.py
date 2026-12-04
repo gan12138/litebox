@@ -1122,8 +1122,10 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
         doc.save(str(dst))
         return "HTML → Word 排版引擎", "已安全濾除腳本並轉換為可編輯 Word 文件"
 
+    xml_ctrl_re = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
     if src_ext == "csv":
-        raw_csv = _read_text_smart(src)
+        raw_csv = xml_ctrl_re.sub("", _read_text_smart(src))
         rows = list(csv.reader(io.StringIO(raw_csv)))[:3000]
         if not rows:
             doc.add_paragraph("(空白 CSV)")
@@ -1131,10 +1133,11 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
             max_cols = max(1, min(30, max(len(r) for r in rows)))
             tbl = doc.add_table(rows=len(rows), cols=max_cols)
             tbl.style = "Table Grid"
-            for r_idx, r in enumerate(rows):
+            for r_idx, (r, tbl_row) in enumerate(zip(rows, tbl.rows)):
+                row_cells = tbl_row.cells
                 for c_idx in range(max_cols):
                     val = r[c_idx].strip() if c_idx < len(r) else ""
-                    cell = tbl.cell(r_idx, c_idx)
+                    cell = row_cells[c_idx]
                     cell.text = val
                     if r_idx == 0:
                         for run in cell.paragraphs[0].runs:
@@ -1143,7 +1146,7 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
         return "CSV → Word 表格引擎", f"已建立 {len(rows)} 列原生 Word 表格"
 
     # txt -> docx
-    raw_txt = _read_text_smart(src)
+    raw_txt = xml_ctrl_re.sub("", _read_text_smart(src))
     for ln in raw_txt.splitlines():
         doc.add_paragraph(ln)
     doc.save(str(dst))

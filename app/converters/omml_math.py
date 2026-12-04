@@ -11,8 +11,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from lxml import etree
+
+_OMML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MAX_MATH_TOKENS = 8000
+_MAX_MATH_DEPTH = 32
 
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -200,9 +205,10 @@ def _make_m_run(text: str, upright: bool = False, bold: bool = False) -> etree._
             sty.set(f"{M}val", "b" if upright else "bi")
     r.append(_make_w_rPr(bold=bold))
     t = etree.SubElement(r, f"{M}t")
-    if text != text.strip():
+    safe_text = _OMML_CTRL_RE.sub("", text or "")
+    if safe_text != safe_text.strip():
         t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-    t.text = text
+    t.text = safe_text
     return r
 
 
@@ -216,10 +222,11 @@ def _wrap_nodes(parent: etree._Element, nodes: list[etree._Element]) -> None:
 
 class _OMMLParser:
     def __init__(self, tokens: list[_Tok], display: bool = False) -> None:
-        self.tokens = tokens
+        self.tokens = tokens[:_MAX_MATH_TOKENS]
         self.pos = 0
         self.display = display
         self._in_script_depth = 0  # 在上下標內部保持精簡（j=1、n−1 不加多餘寬空格）
+        self._depth = 0
 
     def _peek(self) -> _Tok | None:
         return self.tokens[self.pos] if self.pos < len(self.tokens) else None
@@ -240,21 +247,33 @@ class _OMMLParser:
         return _make_m_run(sym, upright=True)
 
     def parse_seq(self, stop_at: set[str] | None = None) -> list[etree._Element]:
-        out: list[etree._Element] = []
-        stop = stop_at or set()
-        while self.pos < len(self.tokens):
-            tok = self._peek()
-            if tok is None or tok.kind in stop:
-                break
-            if tok.kind == "CMD" and tok.val == "right" and "RIGHT" in stop:
-                break
-            elem = self._parse_atom_with_scripts()
-            if elem is not None:
-                if isinstance(elem, list):
-                    out.extend(elem)
-                else:
-                    out.append(elem)
-        return out
+        if self._depth >= _MAX_MATH_DEPTH:
+            # 防止惡意或畸形極深巢狀公式觸發 RecursionError：略過超深層並回退安全純文字
+            if self.pos < len(self.tokens):
+                self._next()
+            return []
+        self._depth += 1
+        try:
+            out: list[etree._Element] = []
+            stop = stop_at or set()
+            while self.pos < len(self.tokens):
+                tok = self._peek()
+                if tok is None or tok.kind in stop:
+                    break
+                if tok.kind == "CMD" and tok.val == "right" and "RIGHT" in stop:
+                    break
+                prev_pos = self.pos
+                elem = self._parse_atom_with_scripts()
+                if elem is not None:
+                    if isinstance(elem, list):
+                        out.extend(elem)
+                    else:
+                        out.append(elem)
+                elif self.pos == prev_pos:
+                    self._next()
+            return out
+        finally:
+            self._depth -= 1
 
     def _parse_summand_term(self) -> list[etree._Element]:
         """為 \\sum / \\prod / \\int 抓取緊隨其後的完整乘積項（直到頂層 +, -, =, , 等分隔符），符合 Word 原生 `<m:nary><m:e>` 結構。"""
@@ -288,6 +307,11 @@ class _OMMLParser:
         return out
 
     def _parse_group_nodes(self, as_script: bool = False) -> list[etree._Element]:
+        if self._depth >= _MAX_MATH_DEPTH:
+            if self.pos < len(self.tokens):
+                self._next()
+            return []
+        self._depth += 1
         if as_script:
             self._in_script_depth += 1
         try:
@@ -307,6 +331,7 @@ class _OMMLParser:
         finally:
             if as_script:
                 self._in_script_depth -= 1
+            self._depth -= 1
 
     def _parse_raw_text_group(self) -> str:
         tok = self._peek()

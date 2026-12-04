@@ -54,8 +54,29 @@ def _preprocess_for_ocr(pil_img: Image.Image) -> np.ndarray:
     return np.asarray(enhanced)
 
 
+_MAX_OCR_EDGE_PX = 2800
+_MAX_OCR_PIXELS = 6_000_000
+
+
+def compute_safe_ocr_dpi(page_width_pt: float, page_height_pt: float, target_dpi: int) -> int:
+    """針對超大尺寸工程圖／海報 PDF 自動降算安全 DPI，避免單頁光柵化耗盡 1C1G 記憶體。"""
+    w_pt = max(1.0, float(page_width_pt or 595.0))
+    h_pt = max(1.0, float(page_height_pt or 842.0))
+    dpi = max(72, min(260, int(target_dpi)))
+    w_px = (w_pt / 72.0) * dpi
+    h_px = (h_pt / 72.0) * dpi
+    scale = 1.0
+    longest = max(w_px, h_px)
+    if longest > _MAX_OCR_EDGE_PX:
+        scale = min(scale, _MAX_OCR_EDGE_PX / longest)
+    if (w_px * scale) * (h_px * scale) > _MAX_OCR_PIXELS:
+        scale = min(scale, (_MAX_OCR_PIXELS / max(1.0, w_px * h_px)) ** 0.5)
+    return max(72, int(dpi * scale))
+
+
 def _ocr_page_items(engine: RapidOCR, page: pymupdf.Page, dpi: int) -> dict[str, Any]:
-    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    safe_dpi = compute_safe_ocr_dpi(page.rect.width, page.rect.height, dpi)
+    pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
     try:
         pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         arr = _preprocess_for_ocr(pil_img)

@@ -64,6 +64,16 @@ class _Node:
     children: list[_Node] = field(default_factory=list)
 
 
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MAX_DOM_DEPTH = 48
+_MAX_TABLE_COLS = 24
+_MAX_TABLE_ROWS = 200
+
+
+def _xml_safe_text(s: str) -> str:
+    return _XML_CTRL_RE.sub("", s or "")
+
+
 class _DOMBuilder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -82,6 +92,9 @@ class _DOMBuilder(HTMLParser):
             self._skip_depth += 1
             return
         if self._skip_depth > 0:
+            return
+        # 超過深層巢狀上限時直接攤平，防止惡意／畸形 HTML 觸發 RecursionError
+        if len(self._stack) >= _MAX_DOM_DEPTH:
             return
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         node = _Node(t, attrs=attr_map)
@@ -354,7 +367,7 @@ def _split_inline_nodes_by_breaks(nodes: list[_Node]) -> list[tuple[list[_Node],
 
 def _append_inline(paragraph: Any, node: _Node, fmt: dict[str, Any]) -> None:
     if node.tag == "#text":
-        txt = _normalize_inline_ws(node.text).replace("\u00a0", " ")
+        txt = _xml_safe_text(_normalize_inline_ws(node.text).replace("\u00a0", " "))
         if not txt:
             return
         if not paragraph.runs and len(paragraph._p) <= 1 and txt.startswith(" "):
@@ -450,10 +463,12 @@ def _emit_paragraph_segments(
         if total_left > 0.5:
             p.paragraph_format.left_indent = Pt(min(200.0, round(total_left, 1)))
         if i == 0 and first_line_indent_pt is not None and abs(first_line_indent_pt) > 0.5:
-            p.paragraph_format.first_line_indent = Pt(round(first_line_indent_pt, 1))
+            clamped_fli = max(-72.0, min(120.0, first_line_indent_pt))
+            p.paragraph_format.first_line_indent = Pt(round(clamped_fli, 1))
         if i == 0 and space_before_pt is not None and space_before_pt > 0:
             p.paragraph_format.space_before = Pt(min(36.0, round(space_before_pt, 1)))
-        p.paragraph_format.space_after = Pt(space_after_pt if i == last_idx else 1.8)
+        safe_after = max(0.0, min(36.0, space_after_pt))
+        p.paragraph_format.space_after = Pt(safe_after if i == last_idx else 1.8)
         for nd in seg_nodes:
             _append_inline(p, nd, base_fmt)
 
@@ -490,6 +505,9 @@ def _render_table(container: Any, table_node: _Node, nested: bool = False) -> No
     tr_nodes = _collect_table_rows(table_node)
     if not tr_nodes:
         return
+    truncated_rows = len(tr_nodes) > _MAX_TABLE_ROWS
+    if truncated_rows:
+        tr_nodes = tr_nodes[:_MAX_TABLE_ROWS]
 
     occupied: list[list[bool]] = []
     placements: list[tuple[int, int, int, int, _Node, str | None]] = []
@@ -508,19 +526,27 @@ def _render_table(container: Any, table_node: _Node, nested: bool = False) -> No
         c_idx = 0
         cell_nodes = [ch for ch in tr.children if ch.tag in ("td", "th")]
         for cell_node in cell_nodes:
+            if c_idx >= _MAX_TABLE_COLS:
+                break
             _ensure_grid(r_idx, c_idx)
             while c_idx < len(occupied[r_idx]) and occupied[r_idx][c_idx]:
                 c_idx += 1
+                if c_idx >= _MAX_TABLE_COLS:
+                    break
                 _ensure_grid(r_idx, c_idx)
+            if c_idx >= _MAX_TABLE_COLS:
+                break
 
             try:
                 colspan = max(1, min(20, int(cell_node.attrs.get("colspan") or 1)))
             except ValueError:
                 colspan = 1
+            colspan = min(colspan, _MAX_TABLE_COLS - c_idx)
             try:
                 rowspan = max(1, min(30, int(cell_node.attrs.get("rowspan") or 1)))
             except ValueError:
                 rowspan = 1
+            rowspan = min(rowspan, max(1, _MAX_TABLE_ROWS - r_idx))
 
             for rr in range(r_idx, r_idx + rowspan):
                 _ensure_grid(rr, c_idx + colspan - 1)
@@ -544,10 +570,14 @@ def _render_table(container: Any, table_node: _Node, nested: bool = False) -> No
     if not nested:
         _set_table_width_pct(tbl, 5000)
 
+    # 預先一次性快取每一列的 _Cell 參照（O(rows*cols)），避免 python-docx 的 tbl.cell(r, c)
+    # 在大表迴圈中每次重掃全表造成 O((rows*cols)^2) 級別 CPU 阻塞！
+    cell_grid = [list(row.cells) for row in tbl.rows]
+
     for r, c, rs, cs, cell_node, tr_bg in placements:
-        cell = tbl.cell(r, c)
+        cell = cell_grid[r][c]
         if rs > 1 or cs > 1:
-            end_cell = tbl.cell(min(total_rows - 1, r + rs - 1), min(max_cols - 1, c + cs - 1))
+            end_cell = cell_grid[min(total_rows - 1, r + rs - 1)][min(max_cols - 1, c + cs - 1)]
             cell.merge(end_cell)
 
         cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER if (nested or cell_node.tag == "th") else WD_ALIGN_VERTICAL.TOP
@@ -581,6 +611,13 @@ def _render_table(container: Any, table_node: _Node, nested: bool = False) -> No
             in_table_cell=True,
             base_indent_pt=0.0,
         )
+
+    if truncated_rows and not nested:
+        note = container.add_paragraph()
+        r = note.add_run(f"（表格列數過多，為確保記憶體安全已保留前 {_MAX_TABLE_ROWS} 列。）")
+        r.italic = True
+        r.font.size = Pt(9.5)
+        _set_east_asia_font(r)
 
 
 def _format_ol_marker(index: int, list_type: str) -> str:
@@ -780,7 +817,8 @@ def _render_container_children(
             h_style = _parse_style(node.attrs.get("style", ""))
             h_fmt = dict(base_fmt)
             h_fmt["bold"] = True
-            h_fmt["size"] = _parse_css_pt(h_style.get("font-size")) or size_map[t]
+            h_fsize = _parse_css_pt(h_style.get("font-size"))
+            h_fmt["size"] = h_fsize if (h_fsize and 6.0 <= h_fsize <= 36.0) else size_map[t]
             _emit_paragraph_segments(
                 container,
                 node.children,

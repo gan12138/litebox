@@ -971,6 +971,29 @@
   5. **自動化驗證（`tests/test_stage61_smart_drop_and_presets.py`）**：於 JSC 實測全部 11 種本地格式導流與 14 組情境參數套用（含 `MOV → MP4` 切換與音訊本地 WAV 濾鏡歸零），並驗證後端 `.zip`/`.md` 仍回 400。
 - **驗證結果**：22/22 測試通過（1.39s）。
 
+---
+
+## Stage 62：文件／OCR／數學方程式管線 OOM／遞迴崩潰防護與 Word 表格千倍效能修復
+
+- **時間**：2026-12-05 06:13 (+08:00)
+- **備份分支**：`backup/stage-62-doc-ocr-math-resilience`
+- **目標**：針對 `html_docx.py`、`omml_math.py`、`ocr_worker.py`、`pdf_word.py` 與 `doc_conv.py` 執行深度邊界與爆記憶體（OOM / DoS）稽核，根除實戰中會讓 1C1G VPS 卡死或崩潰的隱患。
+- **核心變更**：
+  1. **根除 `python-docx` 巨型表格 $O(N^2)$ CPU 凍結缺陷（`app/converters/html_docx.py`, `app/converters/pdf_word.py`, `app/converters/doc_conv.py`）**：
+     - 實測揭露 `tbl.cell(r, c)` 每次存取皆重掃整張表 XML，導致大表耗時高達 **18 分 39 秒（1,119s）**；
+     - 全面改為一次性快取 `row.cells` 格線（$O(N)$），實測將 200×24 HTML 表格與 500×10 CSV 轉 Word 縮短至 **< 1 秒（超過千倍加速）**，並對單一 HTML 表格加上 `200 列 × 24 欄` 防爆記憶體上限。
+  2. **XML 非法控制字元淨化與樣式邊界夾緊（`app/converters/html_docx.py`, `app/converters/omml_math.py`, `app/converters/doc_conv.py`）**：
+     - 統一剝除 `\x00-\x08\x0b\x0c\x0e-\x1f\x7f`，杜絕畸形 TXT/CSV/HTML/LaTeX 觸發 `lxml` `ValueError: All strings must be XML compatible`；
+     - 夾緊 `h1`–`h4` 字級（`6–36pt`）、負邊距與首行縮排，杜絕負值 OOXML 屬性。
+  3. **防惡意深層巢狀 `RecursionError`（`app/converters/html_docx.py`, `app/converters/omml_math.py`）**：
+     - DOM 解析樹限制最大深度 `48`，OMML LaTeX 解析器限制最大深度 `32` 與 `8,000` Token 上限，實測 800 層 `<div>` 與 500 層 `{{...}}` 皆安全通過不崩潰。
+  4. **OCR 超大工程海報 DPI 自適應與單次頁數上限（`app/converters/ocr_worker.py`, `app/converters/pdf_word.py`）**：
+     - 新增 `compute_safe_ocr_dpi()`（最長邊 ≤ 2800 px、總像素 ≤ 600 萬），標準 A4 維持 210 DPI 不降質，超大圖紙自動降算防單頁 >600 MB OOM；
+     - 限制單次離線 OCR 最多 60 頁並提供「PDF 工具箱 → 每 N 頁拆檔」繁中引導，並將 `_ocr_result.json` 刪除移入 `finally` 確保零殘留。
+  5. **自動化驗證（`tests/test_stage62_doc_ocr_math_resilience.py`）**：實測 XML 控制字元、800 層 HTML、500 層 LaTeX、200×24 HTML 表格與 500×10 CSV 表格 < 5s 效能回歸、海報 DPI 夾緊與 65 頁 OCR 攔截。
+- **驗證結果**：18/18 測試通過（2.79s）。
+
+
 
 
 
