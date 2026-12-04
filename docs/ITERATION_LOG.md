@@ -1110,6 +1110,22 @@
   4. **自動化驗證（`tests/test_stage69_table_forge_and_border_frame.py`）**：於 JSC 實測 TSV → Markdown → JSON / SQL 注入淨化 / HTML 跳脫 / CSV 含逗號往返，與橫直圖無裁切幾何驗算。
 - **驗證結果**：24/24 測試通過（1.41s）。
 
+---
+
+## Stage 70：FFmpeg 影音管線升級（剪輯＋倍速輸入裁切修復、影片零重編碼直抽音軌與音訊壓縮防變大）
+
+- **時間**：2026-12-05 06:31 (+08:00)
+- **備份分支**：`backup/stage-70-ffmpeg-speed-trim-and-stream-copy`
+- **目標**：修復剪輯搭配 0.5x 慢動作時被錯誤腰斬時長的隱藏缺陷、進一步為 1C1G 影片抽音軌啟用零重編碼直出，並補齊音訊壓縮防變大與中繼檔零殘留保護。
+- **核心變更**：
+  1. **剪輯＋倍速精準輸入裁切（`app/converters/video_conv.py`, `app/converters/audio_conv.py`）**：將 `-t` 移至 `-i` 前方作為輸入段長裁切，實測剪輯 1.5 秒並開 0.5x 慢動作完整輸出 3.0 秒（不再於 1.5 秒被腰斬），同時少解碼尾段多餘影格更省 CPU。
+  2. **影片零重編碼直抽音軌 `-c:a copy`（`app/converters/video_conv.py`）**：當影片音軌編碼與目標格式一致（AAC→`.m4a`、MP3→`.mp3`、Opus→`.opus`）且無變速／單聲道需求時，直接走 `-vn -map 0:a:0 -c:a copy`（近 0% CPU、零音質損耗，相容性不足時自動無縫退回重編碼）。
+  3. **明確串流映射與同路徑防呆（`app/converters/video_conv.py`, `app/converters/audio_conv.py`）**：標準轉碼明確指定 `-map 0:v:0 -map 0:a:0?` 避開內嵌封面圖／GoPro `gpmd`／iPhone `tmcd` 軌道干擾；新增同路徑輸入／輸出防碰撞保護。
+  4. **音訊壓縮防越壓越大與 `afconvert` 中繼檔清理（`app/converters/audio_conv.py`）**：純同格式壓縮若輸出反大於原檔，自動保留最小原檔；將 macOS `afconvert` 暫存 WAV 刪除移入 `finally` 確保零殘留。
+  5. **真實 FFmpeg 自動化驗證（`tests/test_stage70_ffmpeg_speed_trim_and_stream_copy.py`）**：以真實 FFmpeg 實測 0.5x 慢動作剪輯影片與音訊完整倍增片長、AAC→M4A 命中 `-c:a copy` 與 24k MP3 壓縮保底保留原檔。
+- **驗證結果**：8/8 影音測試全數通過（2.73s）。
+
+
 
 
 

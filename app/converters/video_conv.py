@@ -454,17 +454,16 @@ def _run_ffmpeg_video(
 
 
 def _trim_args(trim_start: float | None, trim_end: float | None) -> tuple[list[str], list[str]]:
-    """將起點置於 `-i` 前實現毫秒級快速定位，終點改用 `-t` 確保剪輯時長準確。"""
+    """將起點與輸入段長皆置於 `-i` 前實現毫秒級定位與精準輸入裁切（搭配 0.5x/2x 倍速不腰斬輸出）。"""
     pre_input: list[str] = []
-    post_input: list[str] = []
     if trim_start is not None and trim_start > 0:
         pre_input += ["-ss", f"{trim_start:.3f}"]
     if trim_end is not None:
         dur = trim_end - (trim_start or 0.0)
         if dur <= 0:
             raise ValueError("剪輯結束時間必須大於開始時間。")
-        post_input += ["-t", f"{dur:.3f}"]
-    return pre_input, post_input
+        pre_input += ["-t", f"{dur:.3f}"]
+    return pre_input, []
 
 
 def build_video_ffmpeg_cmd(
@@ -485,6 +484,8 @@ def build_video_ffmpeg_cmd(
     target_size_mb: float = 0.0,
     eff_duration: float | None = None,
     has_audio: bool = True,
+    audio_codec: str = "",
+    audio_stream_copy: bool = False,
     video_aspect: str = "",
     video_flip: str = "",
 ) -> tuple[list[str], str, str]:
@@ -516,9 +517,19 @@ def build_video_ffmpeg_cmd(
     flip_filter = video_flip if video_flip in ("hflip", "vflip") else ""
     crop_filter = _aspect_crop_filter(video_aspect)
 
-    # 1. 影片抽音軌（極低耗能）
+    # 1. 影片抽音軌（同編碼支援無損 -c:a copy 近 0% CPU；其餘低載轉碼）
     if target_ext in VIDEO_AUDIO_EXTRACT_EXTS:
-        cmd += ["-vn"]
+        cmd += ["-vn", "-map", "0:a:0"]
+        if audio_stream_copy and abs(video_speed - 1.0) < 0.01 and not preset["mono"]:
+            cmd += ["-c:a", "copy"]
+            if target_ext == "m4a":
+                cmd += ["-movflags", "+faststart"]
+            cmd.append(str(dst))
+            return (
+                cmd,
+                "FFmpeg 無損直抽音軌 (-c:a copy · 近 0% CPU)",
+                f"已無損直接抽出 .{target_ext.upper()} 原生音軌（未重編碼，零音質損耗）",
+            )
         if abs(video_speed - 1.0) >= 0.01:
             cmd += ["-af", f"atempo={video_speed:.2f}"]
         if preset["mono"]:
@@ -675,6 +686,9 @@ def build_video_ffmpeg_cmd(
     if eff_fps > 0:
         vf_parts.append(f"fps={max(10, min(60, eff_fps))}")
 
+    cmd += ["-map", "0:v:0"]
+    if not mute_video:
+        cmd += ["-map", "0:a:0?"]
     cmd += ["-vf", ",".join(vf_parts), "-max_muxing_queue_size", "512"]
 
     if not eff_mute and abs(video_speed - 1.0) >= 0.01:
@@ -859,6 +873,18 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     )
     output_filename = f"{stem}{suffix_tag}.{target_ext}"
     output_path = job.job_dir / output_filename
+    if output_path.resolve() == src_path.resolve():
+        output_filename = f"{stem}_out.{target_ext}"
+        output_path = job.job_dir / output_filename
+
+    _EXTRACT_COPY_CODEC = {"m4a": "aac", "mp3": "mp3", "opus": "opus"}
+    use_audio_copy = (
+        target_ext in _EXTRACT_COPY_CODEC
+        and probe.has_audio
+        and probe.audio_codec == _EXTRACT_COPY_CODEC[target_ext]
+        and abs(video_speed - 1.0) < 0.01
+        and not VIDEO_PRESETS.get(preset_key, VIDEO_PRESETS["balanced"])["mono"]
+    )
 
     cmd, engine_used, note = build_video_ffmpeg_cmd(
         ffmpeg_bin,
@@ -877,20 +903,22 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         target_size_mb=target_size_mb,
         eff_duration=out_duration or eff_duration,
         has_audio=probe.has_audio,
+        audio_codec=probe.audio_codec,
+        audio_stream_copy=use_audio_copy,
         video_aspect=video_aspect,
         video_flip=video_flip,
     )
     returncode, stderr_text = _run_ffmpeg_video(cmd, job=job, expected_duration=out_duration or eff_duration)
 
-    # 若快速無損換殼因罕見封裝參數失敗，自動無縫退回 1C1G 低載重新編碼
-    if returncode != 0 and use_remux:
+    # 若快速無損換殼或音軌直抽因罕見封裝參數失敗，自動無縫退回 1C1G 低載重新編碼
+    if (returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0) and (use_remux or use_audio_copy):
         output_path.unlink(missing_ok=True)
         cmd2, engine_used, note = build_video_ffmpeg_cmd(
             ffmpeg_bin,
             src_path,
             output_path,
             target_ext,
-            preset_key="balanced",
+            preset_key="balanced" if use_remux else preset_key,
             max_height=max_height,
             video_fps=video_fps,
             mute_video=mute_video,
@@ -902,6 +930,8 @@ def process_video(job: JobRecord) -> dict[str, Any]:
             target_size_mb=target_size_mb,
             eff_duration=out_duration or eff_duration,
             has_audio=probe.has_audio,
+            audio_codec=probe.audio_codec,
+            audio_stream_copy=False,
             video_aspect=video_aspect,
             video_flip=video_flip,
         )

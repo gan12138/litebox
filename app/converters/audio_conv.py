@@ -179,17 +179,18 @@ def _build_ffmpeg_args(
     if trim_start is not None and trim_start > 0:
         cmd += ["-ss", f"{trim_start:.3f}"]
 
+    if trim_end is not None:
+        dur = trim_end - (trim_start or 0.0)
+        if dur <= 0:
+            raise ValueError("剪輯結束時間必須大於開始時間。")
+        # 置於 -i 前精準裁切輸入片段，搭配 atempo 0.5x/2x 倍速時不會截斷輸出
+        cmd += ["-t", f"{dur:.3f}"]
+
     cmd += [
         "-i",
         str(src),
         "-vn",  # 僅處理音軌，忽略異常封面軌導致封裝失敗
     ]
-
-    if trim_end is not None:
-        dur = trim_end - (trim_start or 0.0)
-        if dur <= 0:
-            raise ValueError("剪輯結束時間必須大於開始時間。")
-        cmd += ["-t", f"{dur:.3f}"]
 
     if stream_copy:
         cmd += ["-c:a", "copy"]
@@ -461,6 +462,9 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     output_path = job.job_dir / output_filename
 
     src_path = job.input_path
+    if output_path.resolve() == src_path.resolve():
+        output_filename = f"{stem}_out.{target_ext}"
+        output_path = job.job_dir / output_filename
     total_duration = _probe_audio_duration(ffmpeg_bin, src_path)
     eff_duration = total_duration
     if trim_start is not None or trim_end is not None:
@@ -543,28 +547,32 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
             timeout=af_timeout,
         )
         if af_proc.returncode == 0 and intermediate_wav.is_file():
-            cmd2, format_note = _build_ffmpeg_args(
-                ffmpeg_bin,
-                intermediate_wav,
-                output_path,
-                target_ext,
-                bitrate,
-                sample_rate,
-                mono,
-                preset_key=preset_key,
-                with_progress=True,
-                trim_start=trim_start,
-                trim_end=trim_end,
-                audio_normalize=audio_normalize,
-                audio_speed=audio_speed,
-                audio_fade=audio_fade,
-                audio_gain_db=audio_gain_db,
-                eff_duration=eff_duration,
-                stream_copy=False,
-            )
-            returncode, stderr_text = _run_ffmpeg_with_progress(
-                cmd2, job=job, total_duration=eff_duration
-            )
+            try:
+                cmd2, format_note = _build_ffmpeg_args(
+                    ffmpeg_bin,
+                    intermediate_wav,
+                    output_path,
+                    target_ext,
+                    bitrate,
+                    sample_rate,
+                    mono,
+                    preset_key=preset_key,
+                    with_progress=True,
+                    trim_start=trim_start,
+                    trim_end=trim_end,
+                    audio_normalize=audio_normalize,
+                    audio_speed=audio_speed,
+                    audio_fade=audio_fade,
+                    audio_gain_db=audio_gain_db,
+                    eff_duration=eff_duration,
+                    stream_copy=False,
+                )
+                returncode, stderr_text = _run_ffmpeg_with_progress(
+                    cmd2, job=job, total_duration=eff_duration
+                )
+            finally:
+                intermediate_wav.unlink(missing_ok=True)
+        else:
             intermediate_wav.unlink(missing_ok=True)
 
     if returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
@@ -574,6 +582,29 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         err_tail = (stderr_text or "").strip().splitlines()
         reason = err_tail[-1] if err_tail else "FFmpeg 轉檔失敗"
         raise RuntimeError(f"語音處理失敗：{reason}")
+
+    # 若為單純同格式壓縮（無剪輯／變速／增益／淡入淡出／響度調整）且輸出反大於原檔，自動保留原檔避免越壓越大
+    no_audio_edits = (
+        trim_start is None
+        and trim_end is None
+        and not audio_normalize
+        and abs(audio_speed - 1.0) < 0.01
+        and audio_fade < 0.1
+        and abs(audio_gain_db) < 0.1
+    )
+    if (
+        is_compress
+        and no_audio_edits
+        and target_ext == source_ext
+        and output_path.stat().st_size >= src_path.stat().st_size
+    ):
+        shutil.copy2(src_path, output_path)
+        return {
+            "output_path": output_path,
+            "output_filename": output_filename,
+            "engine_used": "FFmpeg 智慧保底壓縮",
+            "note": "此音訊已高度壓縮，自動保留最小原始版本",
+        }
 
     notes = [format_note] if format_note else [preset["label"]]
     if auto_promoted:
