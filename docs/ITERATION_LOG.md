@@ -811,6 +811,21 @@
   4. **自動化驗證（`tests/test_stage51_file_vault_and_screen_rec.py`）**：於 JSC 驗證 `LBXV1` 繁中檔名＋256-byte 二進位往返無損、截斷／魔數竄改／非法版本／異常中繼資料長度全數攔截，並確認 32 項頁籤與面板一對一對齊。
 - **驗證結果**：19/19 測試通過（1.35s）。
 
+---
+
+## Stage 52：PDF 瑞士刀推升至 26 項（#25 雙面掃描奇偶交錯合併＋#26 無損向量統一標準 A4／Letter）
+
+- **時間**：2026-12-05 05:29 (+08:00)
+- **備份分支**：`backup/stage-52-pdf-interleave-normalize`
+- **目標**：解決單面送紙掃描器掃雙面文件後的組頁惡夢，以及多份不同尺寸 PDF（簡報＋收據＋A4）合併後無法整齊列印的高頻痛點，全程採純 PyMuPDF 向量無損引擎。
+- **核心變更**：
+  1. **#25 雙面掃描奇偶交錯合併（`interleave`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：上傳奇數頁正面 PDF 與偶數頁背面 PDF，預設自動反轉背面頁序（支援奇數總頁數如正面 3 頁＋背面 2 頁交錯成 1–5 頁），毫秒級無損組頁並支援 `↑↓` 快速對調兩檔順序。
+  2. **#26 無損向量統一標準紙張 A4／Letter（`normalize_a4`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：透過 PyMuPDF `show_pdf_page(..., keep_proportion=True)` 無損置中縮放至 A4／US Letter（支援依原頁自動直橫向或強制統一縱向裝訂），完整保留可選取向量文字清晰度。
+  3. **快取與 PWA 資訊同步（`static/sw.js`, `static/index.html`, `static/manifest.json`）**：升級至 `litebox-shell-v43`（`app.js?v=41`），更新清單至「26 項 PDF 瑞士刀與 32 項本地零算力百寶箱」。
+  4. **自動化驗證（`tests/test_stage52_pdf_interleave_and_normalize.py`）**：端對端透過 `TestClient` 驗證 5 頁奇偶交錯反轉精確排序 `PAGE_1..PAGE_5`、單檔 400 攔截、以及寬投影片＋長收據統一為 `a4-auto` 與 `a4-portrait` 且向量文字零失真。
+- **驗證結果**：15/15 測試通過（1.52s）。
+
+
 
 
 

@@ -53,6 +53,8 @@ VALID_PDF_TOOLS = (
     "strip_meta",
     "edit_meta",
     "repair_clean",
+    "interleave",
+    "normalize_a4",
     "images_to_pdf",
 )
 
@@ -1095,6 +1097,100 @@ def _tool_repair_clean(
     )
 
 
+def _tool_interleave(
+    input_paths: list[Path],
+    output_path: Path,
+    reverse_second: bool,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """雙面掃描奇偶頁自動交錯合併：解決單面送紙掃描器分別掃出正面與反序背面 PDF 的組頁痛點。"""
+    if len(input_paths) != 2:
+        raise ValueError("雙面掃描交錯合併請剛好上傳 2 份 PDF 檔案（第 1 份為奇數頁正面，第 2 份為偶數頁背面）。")
+    doc_odd = _open_pdf_unlocked(input_paths[0], password)
+    try:
+        doc_even = _open_pdf_unlocked(input_paths[1], password)
+        try:
+            n_odd = len(doc_odd)
+            n_even = len(doc_even)
+            if n_odd == 0 and n_even == 0:
+                raise ValueError("兩份 PDF 皆沒有任何頁面。")
+            even_order = list(reversed(range(n_even))) if reverse_second else list(range(n_even))
+            out = fitz.open()
+            try:
+                pairs = max(n_odd, n_even)
+                for i in range(pairs):
+                    if job.is_cancelled():
+                        raise JobCancelledError("任務已手動中止。")
+                    if i < n_odd:
+                        out.insert_pdf(doc_odd, from_page=i, to_page=i)
+                    if i < n_even:
+                        ep = even_order[i]
+                        out.insert_pdf(doc_even, from_page=ep, to_page=ep)
+                    job.progress_pct = min(95, max(5, int(((i + 1) / max(1, pairs)) * 95)))
+                out.save(str(output_path), garbage=4, deflate=True)
+                total_out = len(out)
+            finally:
+                out.close()
+        finally:
+            doc_even.close()
+    finally:
+        doc_odd.close()
+    mode_tag = "已自動反轉背面頁序" if reverse_second else "維持背面原頁序"
+    return "PyMuPDF 雙面掃描交錯引擎", f"已交錯合併奇偶頁共 {total_out} 頁（正面 {n_odd} 頁＋背面 {n_even} 頁 · {mode_tag}）"
+
+
+def _tool_normalize_a4(
+    src_path: Path,
+    output_path: Path,
+    paper_size: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純向量無損統一紙張尺寸（A4 / Letter）：保留原 PDF 文字層與向量銳利度，專治合併檔大小不一。"""
+    presets = {
+        "a4-auto": (595.28, 841.89, True, "A4（自動直橫向）"),
+        "a4-portrait": (595.28, 841.89, False, "A4 統一縱向"),
+        "letter-auto": (612.0, 792.0, True, "Letter（自動直橫向）"),
+        "letter-portrait": (612.0, 792.0, False, "Letter 統一縱向"),
+    }
+    key = (paper_size or "a4-auto").lower().strip()
+    base_w, base_h, auto_orient, label = presets.get(key, presets["a4-auto"])
+
+    src = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供縮放對齊。")
+        indices = parse_page_spec(page_range, total) if page_range.strip() else list(range(total))
+        out = fitz.open()
+        try:
+            margin = 10.0
+            for idx_i, pno in enumerate(indices):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                sr = src[pno].rect
+                is_landscape = sr.width > sr.height
+                tw, th = (base_h, base_w) if (auto_orient and is_landscape) else (base_w, base_h)
+                new_page = out.new_page(width=tw, height=th)
+                avail_w = max(72.0, tw - margin * 2)
+                avail_h = max(72.0, th - margin * 2)
+                scale = min(avail_w / max(1.0, sr.width), avail_h / max(1.0, sr.height))
+                dw = sr.width * scale
+                dh = sr.height * scale
+                x0 = (tw - dw) / 2.0
+                y0 = (th - dh) / 2.0
+                new_page.show_pdf_page(fitz.Rect(x0, y0, x0 + dw, y0 + dh), src, pno, keep_proportion=True)
+                job.progress_pct = min(95, max(5, int(((idx_i + 1) / max(1, len(indices))) * 95)))
+            out.save(str(output_path), garbage=4, deflate=True)
+        finally:
+            out.close()
+    finally:
+        src.close()
+    return "PyMuPDF 向量標準紙張引擎", f"已將 {len(indices)} 頁無損置中統一為 {label}（保留向量文字清晰度）"
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1429,6 +1525,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "strip_meta": "_clean",
         "edit_meta": "_meta",
         "repair_clean": "_repaired",
+        "interleave": "_interleaved",
+        "normalize_a4": "_normalized",
         "images_to_pdf": "_bundle",
     }
 
@@ -1555,6 +1653,23 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         )
     elif tool == "repair_clean":
         eng, note = _tool_repair_clean(job.input_path, output_path, password)
+    elif tool == "interleave":
+        eng, note = _tool_interleave(
+            all_inputs,
+            output_path,
+            bool(opts.get("reverse_second", True)),
+            password,
+            job,
+        )
+    elif tool == "normalize_a4":
+        eng, note = _tool_normalize_a4(
+            job.input_path,
+            output_path,
+            str(opts.get("paper_size") or "a4-auto"),
+            page_range,
+            password,
+            job,
+        )
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,

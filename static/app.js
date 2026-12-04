@@ -2607,7 +2607,7 @@ async function runPdfQuickInspect(file) {
 
 function syncPdfToolUi() {
   const tool = state.pdfTool;
-  const isMultiPdf = tool === "merge" || tool === "compare_diff";
+  const isMultiPdf = tool === "merge" || tool === "compare_diff" || tool === "interleave";
   const isImages = tool === "images_to_pdf";
   const isOffice = tool === "extract_office_media";
   const input = $("#pt-file-input");
@@ -2625,6 +2625,8 @@ function syncPdfToolUi() {
     ? "＋ 選擇 1 份 DOCX 或 PPTX 檔案"
     : tool === "compare_diff"
     ? "＋ 選擇 2 份 PDF 檔案（#1 舊版、#2 新版）"
+    : tool === "interleave"
+    ? "＋ 選擇 2 份 PDF 檔案（#1 奇數頁正面、#2 偶數頁背面）"
     : tool === "merge"
     ? "＋ 選擇 2–20 份 PDF 檔案（合併自動建書籤）"
     : "＋ 選擇 1 份 PDF 檔案";
@@ -2639,6 +2641,7 @@ function syncPdfToolUi() {
       "nup",
       "booklet",
       "crop_margins",
+      "normalize_a4",
       "grayscale",
       "flatten_text",
       "sign_stamp",
@@ -2659,6 +2662,8 @@ function syncPdfToolUi() {
   $("#pt-opt-stamp")?.classList.toggle("hidden", tool !== "sign_stamp");
   $("#pt-opt-redact")?.classList.toggle("hidden", tool !== "redact_text");
   $("#pt-opt-edit-meta")?.classList.toggle("hidden", tool !== "edit_meta");
+  $("#pt-opt-interleave")?.classList.toggle("hidden", tool !== "interleave");
+  $("#pt-opt-paper")?.classList.toggle("hidden", tool !== "normalize_a4");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -2673,8 +2678,9 @@ function renderPdfToolFiles() {
   if (!listEl || !runBtn) return;
 
   const tool = state.pdfTool;
-  const minNeed = tool === "merge" || tool === "compare_diff" ? 2 : 1;
-  runBtn.disabled = tool === "compare_diff" ? state.pdfFiles.length !== 2 : state.pdfFiles.length < minNeed;
+  const isTwoExact = tool === "compare_diff" || tool === "interleave";
+  const minNeed = tool === "merge" || isTwoExact ? 2 : 1;
+  runBtn.disabled = isTwoExact ? state.pdfFiles.length !== 2 : state.pdfFiles.length < minNeed;
 
   const canLocalBundle =
     tool === "images_to_pdf" &&
@@ -2690,6 +2696,8 @@ function renderPdfToolFiles() {
     listEl.textContent =
       tool === "compare_diff"
         ? "請依序選擇 2 份 PDF（#1 為舊版、#2 為新版），並可用 ↑↓ 互換順序。"
+        : tool === "interleave"
+        ? "請依序選擇 2 份 PDF（#1 為奇數頁正面、#2 為偶數頁背面），預設自動反轉背面頁序。"
         : tool === "merge"
         ? "請選擇至少 2 份 PDF，並可透過 ↑↓ 調整合併先後順序（自動建立分檔書籤目錄）。"
         : "尚未選取檔案。";
@@ -2697,7 +2705,7 @@ function renderPdfToolFiles() {
   }
 
   listEl.className = "tb-mini-list";
-  const allowReorder = tool === "merge" || tool === "images_to_pdf" || tool === "compare_diff";
+  const allowReorder = tool === "merge" || tool === "images_to_pdf" || tool === "compare_diff" || tool === "interleave";
   listEl.innerHTML = state.pdfFiles
     .map(
       (f, i) => `
@@ -2725,9 +2733,9 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
   const nextTool = btn.dataset.pdfTool;
   const kindOf = (t) => (t === "images_to_pdf" ? "img" : t === "extract_office_media" ? "office" : "pdf");
   if (kindOf(state.pdfTool) !== kindOf(nextTool)) state.pdfFiles = [];
-  if (nextTool === "compare_diff" && state.pdfFiles.length > 2) {
+  if ((nextTool === "compare_diff" || nextTool === "interleave") && state.pdfFiles.length > 2) {
     state.pdfFiles = state.pdfFiles.slice(0, 2);
-  } else if (!["merge", "images_to_pdf", "compare_diff"].includes(nextTool) && state.pdfFiles.length > 1) {
+  } else if (!["merge", "images_to_pdf", "compare_diff", "interleave"].includes(nextTool) && state.pdfFiles.length > 1) {
     state.pdfFiles = state.pdfFiles.slice(0, 1);
   }
   state.pdfTool = nextTool;
@@ -2760,7 +2768,7 @@ $("#pt-file-input")?.addEventListener("change", (e) => {
   if (!picked.length) return;
   if (state.pdfTool === "merge" || state.pdfTool === "images_to_pdf") {
     state.pdfFiles.push(...picked.slice(0, Math.max(0, 20 - state.pdfFiles.length)));
-  } else if (state.pdfTool === "compare_diff") {
+  } else if (state.pdfTool === "compare_diff" || state.pdfTool === "interleave") {
     state.pdfFiles.push(...picked);
     state.pdfFiles = state.pdfFiles.slice(0, 2);
   } else {
@@ -2896,6 +2904,12 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
     fd.append("meta_author", $("#pt-meta-author")?.value.trim() || "");
     fd.append("meta_subject", $("#pt-meta-subject")?.value.trim() || "");
     fd.append("meta_keywords", $("#pt-meta-keywords")?.value.trim() || "");
+  }
+  if (tool === "interleave") {
+    fd.append("reverse_second", $("#pt-reverse-second")?.checked !== false ? "true" : "false");
+  }
+  if (tool === "normalize_a4") {
+    fd.append("paper_size", $("#pt-paper-size")?.value || "a4-auto");
   }
 
   try {

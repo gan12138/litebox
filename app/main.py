@@ -1186,6 +1186,8 @@ async def create_pdf_tool_job(
     meta_author: str = Form(""),
     meta_subject: str = Form(""),
     meta_keywords: str = Form(""),
+    reverse_second: bool = Form(True),
+    paper_size: str = Form("a4-auto"),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1217,6 +1219,9 @@ async def create_pdf_tool_job(
     if clean_tool == "compare_diff" and len(files) != 2:
         await _close_all()
         raise HTTPException(status_code=400, detail="PDF 文字差異比對請剛好上傳 2 份 PDF 檔案（舊版與新版）。")
+    if clean_tool == "interleave" and len(files) != 2:
+        await _close_all()
+        raise HTTPException(status_code=400, detail="雙面掃描交錯合併請剛好上傳 2 份 PDF 檔案（正面奇數頁與背面偶數頁）。")
     if clean_tool == "sign_stamp" and len(files) != 2:
         await _close_all()
         raise HTTPException(status_code=400, detail="PDF 電子簽名／蓋章請提供 1 份 PDF 與 1 張簽名／印章圖檔。")
@@ -1397,6 +1402,8 @@ async def create_pdf_tool_job(
                 "meta_author": meta_author.strip()[:200],
                 "meta_subject": meta_subject.strip()[:200],
                 "meta_keywords": meta_keywords.strip()[:200],
+                "reverse_second": bool(reverse_second),
+                "paper_size": paper_size.strip()[:32],
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)
