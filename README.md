@@ -1,103 +1,116 @@
-# 輕匣 LiteBox — 專為 1C1G 低階 VPS 與個人日常打造的轉檔與壓縮工具箱
+# LiteBox (輕匣)
 
-> 本專案為個人自用工具（未附加開源授權條款，建議存放於私有 GitHub 倉庫）。
+English | [繁體中文](./README.zh-TW.md)
 
-**輕匣（LiteBox）** 是一套專為個人日常使用與 **1 vCPU / 1 GB RAM 低階 VPS** 設計的輕量自架網頁與桌面啟動應用（支援 PWA 安裝至桌面與手機），整合三大高頻檔案處理能力：
+**Lightweight self-hosted file converter & compressor built for 1 vCPU / 1 GB RAM VPS.**  
+Convert and compress **Documents** (`PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`), **Photos** (including Apple `HEIC`/`HEIF`, `AVIF`, `WebP`, `JPG`, `PNG`, `ICO`), and **Audio** (including Apple `CAF`, `M4A`, `AAC`, `MP3`, `WAV`, `Opus`, `FLAC`) — with browser-side offload, automatic file cleanup, PIN lock, and optional Vision LLM high-fidelity PDF/Photo → Word reconstruction.
 
-| 類別 | 支援格式 | 壓縮與特色 |
+> Personal self-hosted project (no open-source license attached).
+
+---
+
+## Quick Start (One-Command Deploy)
+
+### Option 1: 1C1G VPS — One-Line Docker Run (Pre-built GHCR Image, Zero Build on VPS)
+```bash
+docker run -d --name litebox --restart unless-stopped \
+  -p 8000:8000 \
+  -e APP_PASSWORD="change-your-password" \
+  --memory=850m --memory-swap=1700m --cpus=0.9 \
+  --log-opt max-size=5m --log-opt max-file=2 \
+  ghcr.io/gan12138/litebox:latest
+```
+> **Private repo note:** If `gan12138/litebox` is private, authenticate once on your VPS first:
+> ```bash
+> echo "<YOUR_GITHUB_PAT>" | docker login ghcr.io -u gan12138 --password-stdin
+> ```
+> Then open `http://<YOUR_VPS_IP>:8000`.
+
+### Option 2: 1C1G VPS — Interactive Setup Script (Auto 1.5 GB Swap + `.env` + Build)
+```bash
+git clone https://github.com/gan12138/litebox.git && cd litebox && chmod +x deploy/vps-setup.sh && sudo ./deploy/vps-setup.sh
+```
+
+### Option 3: 1C1G VPS — Docker Compose with Pre-built GHCR Image
+```bash
+git clone https://github.com/gan12138/litebox.git && cd litebox && cp .env.example .env
+# Edit .env: set APP_PASSWORD and LITEBOX_IMAGE=ghcr.io/gan12138/litebox:latest
+docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d
+```
+
+### Option 4: Local macOS / Linux (One Command via `uv`)
+```bash
+git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv run litebox
+```
+* Opens `http://127.0.0.1:8000` automatically.
+* Run `uv run litebox check` to inspect local engines and limits.
+* **macOS double-click app:** run `./scripts/build_mac_app.sh` to create `dist/輕匣 LiteBox.app` (drag to `/Applications`; stop with `./scripts/stop_litebox.sh`).
+
+---
+
+## Supported Formats & Real Capabilities
+
+| Category | Formats | Key Features |
 | --- | --- | --- |
-| **文件** | `PDF`、`DOC`、`DOCX`、`PPT`、`PPTX` 全面互轉 | PDF 轉 Word 支援**智慧高精度（本地免費：PyMuPDF＋PP-OCRv6）**、**AI 視覺高還原（選配外部 LLM：精準還原框線、合併儲存格、巢狀格線、灰底表頭、原生 Word OMML 數學方程式與複雜 OCR）**、版面還原與強制 OCR 四種按需模式；PDF／DOCX／PPTX 深度壓縮 |
-| **照片** | Apple `HEIC / HEIF`、`JPG`、`PNG`、`WebP`、`AVIF`、`GIF`、`BMP`、`TIFF`、`ICO`（並支援直接 OCR 轉 `.DOCX`） | 自動校正 iPhone 直拍 EXIF 旋轉、清除 EXIF 隱私資訊、自訂長邊縮放；常見照片支援瀏覽器本地零上傳處理；亦可直接將照片透過本地 OCR 或外部 Vision LLM 轉為可編輯 Word |
-| **語音** | Apple `M4A`、`CAF`、`AAC`、`AIFF`、`MP3`、`WAV`、`OGG`、`Opus`、`FLAC`、`AMR`、`WMA`、`WebM` | 內建 64k / 32k 單聲道「語音極致壓縮」，錄音備忘錄可輕鬆瘦身 80% 以上 |
+| **Documents** | `PDF`, `DOC`, `DOCX`, `PPT`, `PPTX` | Mutual conversion across all 5 formats; PDF compression (Ghostscript / PyMuPDF); lossless-structure DOCX/PPTX embedded media compression; PDF → PPTX embeds page text in Speaker Notes |
+| **PDF → Word** | `PDF` → `DOCX` / `DOC` | 4 selectable modes: **Smart Local** (PyMuPDF + auto per-page offline `PP-OCRv6` for scans/garbled fonts + LaTeX `CMEX` math recovery), **External Vision LLM** (tables, nested grids, shading, native Word OMML equations), **Layout (`pdf2docx`)**, and **Force Local OCR** |
+| **Photos** | `HEIC`, `HEIF`, `JPG`, `PNG`, `WebP`, `AVIF`, `GIF`, `BMP`, `TIFF`, `ICO` → any image or `.DOCX` | Auto-fixes iPhone EXIF rotation, strips EXIF privacy data, resizes max edge; common `JPG/PNG/WebP` run **directly in browser Canvas (0 upload, 0 VPS CPU)**; photos can also OCR directly into editable `.DOCX` |
+| **Audio / Voice** | `M4A`, `CAF`, `AAC`, `AIFF`, `MP3`, `WAV`, `OGG`, `Opus`, `FLAC`, `AMR`, `WMA`, `WebM`, `3GP` | Full cross-format conversion including Apple Voice Memos (`CAF` / `M4A`); built-in `64k` / `32k` mono speech compression presets (typically shrinks voice recordings by 80%+) |
 
 ---
 
-## 為何能在 1C1G VPS 穩穩跑？
+## Built for 1C1G Low-End VPS (Real Numbers)
 
-1. **前端本地分流（Hybrid Offload）**：常見照片轉換與壓縮直接在瀏覽器 Canvas 完成，零上傳、零 VPS CPU 與硬碟開銷。
-2. **嚴格單工排隊佇列（Concurrency = 1）**：批次多檔上傳時一次只處理 1 個檔案，FFmpeg 強制單執行緒（`-threads 1`），離線 PP-OCRv6 採孤立子行程（峰值 ~341 MB、結束 100% 退還記憶體），LibreOffice 採按需喚起，待機僅約 **55 MB**。
-3. **四道防爆硬碟防線**：
-   - 轉檔完成**立即刪除原始上傳檔**（現省 50% 暫存空間）。
-   - 預設開啟**下載後閱後即焚**，並提供頂部一鍵**清空暫存**。
-   - 背景排程每 60 秒巡檢清除超過 `FILE_TTL_MINUTES`（預設 20 分鐘）的檔案；服務啟動自動清空殘留檔；上傳前檢查硬碟剩餘水位與暫存區上限。
-   - 容器日誌限制 `max-size: 5m`（最多 2 份），杜絕日誌塞爆硬碟。
-4. **單人存取密碼鎖**：設定 `APP_PASSWORD` 後，未授權訪客無法使用（支援 30 天 HttpOnly Cookie 記住登入與防暴力破解限流）。
-
----
-
-## 本機使用方式（CLI 指令與 macOS 雙擊應用程式）
-
-### 方式一：指令列程序（`litebox`）
-```bash
-# 安裝依賴與註冊 litebox 指令
-uv sync
-
-# 檢查轉檔引擎就緒狀態
-uv run litebox check
-
-# 一鍵啟動並自動開啟瀏覽器（預設 http://127.0.0.1:8000）
-uv run litebox
-
-# 若需安裝為全域工具指令（任何目錄直接打 litebox）
-uv tool install .
-```
-
-### 方式二：macOS 雙擊桌面應用（`輕匣 LiteBox.app`）
-```bash
-# 產生 dist/輕匣 LiteBox.app（含原生 .icns 圖示，可直接雙擊啟動或拖進 /Applications）
-./scripts/build_mac_app.sh
-
-# 需要關閉背景服務時執行
-./scripts/stop_litebox.sh
-```
+* **Idle RAM:** `~55 MB` (single Uvicorn worker, ONNX OCR never loaded in main process).
+* **Serial Queue (`concurrency = 1`):** Batch uploads process one-by-one; FFmpeg pinned to `-threads 1`; LibreOffice (`writer-nogui` + `impress-nogui` only) spawns on-demand and exits immediately after each job; offline `PP-OCRv6` runs in an isolated subprocess (`~341 MB` peak, `0 MB` after exit).
+* **4-Layer Anti-Disk-Full Protection:**
+  1. Original uploaded file is deleted the moment conversion finishes (50% instant space savings).
+  2. **Burn-after-download** toggle enabled by default + one-click **Purge Temp** button in top bar.
+  3. Background sweeper purges expired jobs every `60s` (default TTL: `20 min`) + full temp wipe on startup.
+  4. Pre-upload disk guard refuses writes when free disk < `500 MB`, temp usage > `512 MB`, or single file > `100 MB`.
+* **Container Log Rotation:** Capped at `5 MB × 2` files in `docker-compose.yml`.
 
 ---
 
-## 部署至 1C1G 低階 VPS（支援免編譯直拉 GHCR 映像）
+## Optional External Vision LLM Mode (Zero VPS Compute)
 
-### 方式 A（最省 1C1G 資源，推薦）：由 GitHub Actions 自動打包，VPS 免編譯直接拉取
-推送至你的私有 GitHub 倉庫後，`.github/workflows/ci-and-docker.yml` 會自動跑完測試並建置 1C1G 映像檔推送到 **GHCR（GitHub Container Registry）**：
+For complex bordered forms, nested grids (e.g. character boxes), shaded tables, math formulas (converted to real editable Microsoft Word `<m:oMath>` equations), or difficult scans:
 
-```bash
-# 1. 在 VPS 上登入私有 GHCR（使用具備 read:packages 權限的 GitHub Token）
-echo "<YOUR_GITHUB_PAT>" | docker login ghcr.io -u <你的GitHub帳號> --password-stdin
-
-# 2. 準備 .env（設定 APP_PASSWORD 與 LITEBOX_IMAGE=ghcr.io/<帳號>/<倉庫名>:latest）
-cp .env.example .env
-nano .env
-
-# 3. 直接拉取啟動（完全不需在 1C1G VPS 上編譯！）
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
-```
-
-### 方式 B：在 VPS 本機建置啟動
-```bash
-chmod +x deploy/vps-setup.sh
-sudo ./deploy/vps-setup.sh
-```
-腳本會協助檢查／配置 **1.5 GB Swap**、產生 `.env` 與存取密碼，並執行 `docker compose up -d --build`。
-
-> 建議在前方搭配 **Caddy**（自動申請 HTTPS）反向代理至 `localhost:8000`，開啟 HTTPS 後在 iPhone Safari「加入主畫面」或 Chrome「安裝應用程式」即可當原生小軟體使用。
+1. Click **`AI 引擎`** in the top bar (or configure `LLM_*` in `.env` so no key is needed in the browser).
+2. Choose protocol: **OpenAI-compatible** (OpenAI, OpenRouter, Qwen-VL, NewAPI, Ollama), **Google Gemini**, or **Anthropic Claude**.
+3. Enter your Base URL, Vision Model ID, and API Key → click **Test Connection**.
+4. Only invoked when you manually select **AI Vision High-Fidelity** on a PDF or photo → Word job. API keys are never written to VPS disk and are wiped from RAM right after each job.
 
 ---
 
-## 環境變數說明（`.env`）
+## HTTPS Reverse Proxy Example (Caddy — Enables Mobile/Desktop PWA)
 
-| 變數 | 預設值 | 說明 |
+```caddyfile
+convert.yourdomain.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+> If using **Nginx**, add `client_max_body_size 110m;` inside your `server {}` block to match the 100 MB upload limit.
+
+---
+
+## Environment Variables (`.env`)
+
+| Variable | Default | Description |
 | --- | --- | --- |
-| `APP_PASSWORD` | 空（不鎖定） | 公網 VPS 務必設定的存取密碼或 PIN 碼 |
-| `APP_SECRET_KEY` | 隨機產生 | Cookie 簽章密鑰（設定固定長字串可避免重啟後需重登） |
-| `FILE_TTL_MINUTES` | `20` | 檔案最長保存分鐘數，逾期由背景排程自動清除 |
-| `CLEANUP_INTERVAL_SECONDS` | `60` | 背景巡檢清理間隔（秒） |
-| `MAX_FILE_SIZE_MB` | `100` | 單檔上傳大小上限（MB，若前方使用 Nginx 反向代理請同步設定 `client_max_body_size 110m;`） |
-| `MAX_TEMP_DIR_MB` | `512` | 暫存資料夾總容量上限（MB） |
-| `MIN_FREE_DISK_MB` | `500` | 硬碟最低安全保留空間（MB），低於此值停止接收上傳 |
-| `JOB_TIMEOUT_SECONDS` | `180` | 單一任務逾時中止秒數 |
-| `MAX_QUEUE_SIZE` | `12` | 最大同時排隊等候檔案數 |
-| `LLM_PROVIDER` | `openai` | 選配外部 LLM 協議：`openai`（相容中轉站／Ollama）、`gemini`、`anthropic` |
-| `LLM_BASE_URL` | 依協議預設 | 選配自訂外部 LLM API Base URL |
-| `LLM_API_KEY` | 空（未啟用） | 選配伺服器端外部 LLM 金鑰（不會外洩至前端；未設定時亦可於網頁右上角「AI 引擎」按需填入） |
-| `LLM_MODEL` | 空 | 選配支援視覺的模型 ID（如 `gpt-4.1-mini`、`gemini-2.5-flash`、`claude-opus-4-8`） |
-| `LLM_MAX_PAGES` | `15` | AI 視覺高還原模式單檔最大頁數防呆上限 |
-| `LITEBOX_IMAGE` | （GHCR 專用） | 使用 `docker-compose.ghcr.yml` 時的映像檔路徑（`ghcr.io/<帳號>/<倉庫名>:latest`） |
+| `APP_PASSWORD` | *(empty)* | Set a PIN/password for public VPS deployments (30-day HttpOnly cookie + rate limit) |
+| `APP_SECRET_KEY` | *(random)* | Fixed random string to keep logins valid across restarts |
+| `PORT` | `8000` | Listen port |
+| `MAX_FILE_SIZE_MB` | `100` | Max single upload size (MB) |
+| `MAX_TEMP_DIR_MB` | `512` | Max total temp folder size (MB) |
+| `MIN_FREE_DISK_MB` | `500` | Minimum free disk safety floor (MB) |
+| `FILE_TTL_MINUTES` | `20` | Auto-delete timeout for un-downloaded files (minutes) |
+| `CLEANUP_INTERVAL_SECONDS` | `60` | Background sweeper interval (seconds) |
+| `JOB_TIMEOUT_SECONDS` | `180` | Max seconds per job before aborting |
+| `MAX_QUEUE_SIZE` | `12` | Max queued tasks |
+| `LLM_PROVIDER` | `openai` | Optional default LLM protocol: `openai`, `gemini`, or `anthropic` |
+| `LLM_BASE_URL` | *(official)* | Optional custom relay / Ollama endpoint |
+| `LLM_API_KEY` | *(empty)* | Optional server-side API key (never exposed to browser) |
+| `LLM_MODEL` | *(empty)* | Optional Vision model ID (e.g. `gpt-4.1-mini`, `gemini-2.5-flash`, `claude-opus-4-8`) |
+| `LLM_MAX_PAGES` | `15` | Max PDF pages per Vision LLM job (protects token spend) |
+| `LITEBOX_IMAGE` | — | Image URI for `docker-compose.ghcr.yml` (`ghcr.io/gan12138/litebox:latest`) |
