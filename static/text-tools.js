@@ -2938,3 +2938,440 @@ export function convertIntegerBases(rawStr, fromBase = 10) {
     bitLength: n === 0n ? 1 : bin.length,
   };
 }
+
+// === 工具 #47：離線報價單／請款單純淨列印引擎（0% VPS，機密報價絕不離機） ===
+function _escInvoiceHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function _roundMoney(n, decimals = 0) {
+  const f = 10 ** decimals;
+  return Math.round((Number(n) + Number.EPSILON) * f) / f;
+}
+
+function _fmtMoney(n, currency = "NT$", decimals = 0) {
+  const rounded = _roundMoney(Number.isFinite(n) ? n : 0, decimals);
+  const fixed = decimals > 0 ? rounded.toFixed(decimals) : String(Math.round(rounded));
+  const [intPart, decPart] = fixed.split(".");
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const body = decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
+  return `${currency} ${body}`;
+}
+
+export function parseInvoiceItemLines(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const items = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    let parts;
+    if (line.includes("|")) {
+      parts = line.split("|").map((s) => s.trim());
+    } else if (line.includes("\t")) {
+      parts = line.split("\t").map((s) => s.trim());
+    } else {
+      parts = line.split(",").map((s) => s.trim());
+    }
+    const name = parts[0] || "";
+    if (!name) continue;
+    let qty = 1;
+    let unit = "式";
+    let unitPrice = 0;
+    if (parts.length >= 4) {
+      qty = Number(String(parts[1]).replace(/,/g, ""));
+      unit = parts[2] || "式";
+      unitPrice = Number(String(parts[3]).replace(/,/g, ""));
+    } else if (parts.length === 3) {
+      qty = Number(String(parts[1]).replace(/,/g, ""));
+      unitPrice = Number(String(parts[2]).replace(/,/g, ""));
+    } else if (parts.length === 2) {
+      unitPrice = Number(String(parts[1]).replace(/,/g, ""));
+    }
+    if (!Number.isFinite(qty) || qty < 0) qty = 0;
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) unitPrice = 0;
+    items.push({ name, qty, unit, unitPrice });
+  }
+  return items;
+}
+
+export function computeInvoiceTotals(items, opts = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const rawRate = Number(opts.taxRate ?? 5);
+  const taxRate = Number.isFinite(rawRate) ? Math.max(0, Math.min(30, rawRate)) : 5;
+  const taxIncluded = Boolean(opts.taxIncluded);
+  const decimals = opts.decimals ? Math.max(0, Math.min(2, Math.trunc(Number(opts.decimals)))) : 0;
+  const rawDiscount = Number(opts.discount ?? 0);
+  const discount = Number.isFinite(rawDiscount) ? Math.max(0, rawDiscount) : 0;
+
+  const computedItems = list.map((it) => {
+    const qty = Number.isFinite(Number(it.qty)) ? Math.max(0, Number(it.qty)) : 0;
+    const unitPrice = Number.isFinite(Number(it.unitPrice)) ? Math.max(0, Number(it.unitPrice)) : 0;
+    const amount = _roundMoney(qty * unitPrice, decimals);
+    return {
+      name: String(it.name || "").trim(),
+      qty,
+      unit: String(it.unit || "式").trim() || "式",
+      unitPrice,
+      amount,
+    };
+  });
+
+  const subtotal = _roundMoney(
+    computedItems.reduce((acc, it) => acc + it.amount, 0),
+    decimals
+  );
+  const appliedDiscount = _roundMoney(Math.min(subtotal, discount), decimals);
+  const afterDiscount = _roundMoney(Math.max(0, subtotal - appliedDiscount), decimals);
+
+  let taxableBase = afterDiscount;
+  let taxAmount = 0;
+  let grandTotal = afterDiscount;
+
+  if (taxRate > 0) {
+    if (taxIncluded) {
+      taxableBase = _roundMoney(afterDiscount / (1 + taxRate / 100), decimals);
+      taxAmount = _roundMoney(afterDiscount - taxableBase, decimals);
+      grandTotal = afterDiscount;
+    } else {
+      taxableBase = afterDiscount;
+      taxAmount = _roundMoney(afterDiscount * (taxRate / 100), decimals);
+      grandTotal = _roundMoney(afterDiscount + taxAmount, decimals);
+    }
+  }
+
+  return {
+    items: computedItems,
+    subtotal,
+    discount: appliedDiscount,
+    taxRate,
+    taxIncluded,
+    taxableBase,
+    taxAmount,
+    grandTotal,
+    decimals,
+  };
+}
+
+export function buildInvoicePlainText(docData = {}) {
+  const currency = String(docData.currency || "NT$").trim() || "NT$";
+  const decimals = currency === "US$" ? 2 : 0;
+  const calc = computeInvoiceTotals(docData.items || [], {
+    taxRate: docData.taxRate,
+    taxIncluded: docData.taxIncluded,
+    discount: docData.discount,
+    decimals,
+  });
+  const lines = [
+    `【${docData.docTitle || "報價單"}】${docData.docNo ? `單號：${docData.docNo}` : ""}`.trim(),
+    `日期：${docData.issueDate || ""}${docData.dueDate ? `  ｜  有效／到期日：${docData.dueDate}` : ""}`.trim(),
+  ];
+  if (docData.sellerName) lines.push(`開立單位：${docData.sellerName}${docData.sellerTaxId ? `（統編 ${docData.sellerTaxId}）` : ""}`);
+  if (docData.buyerName) lines.push(`客戶名稱：${docData.buyerName}${docData.buyerTaxId ? `（統編 ${docData.buyerTaxId}）` : ""}`);
+  lines.push("----------------------------------------");
+  calc.items.forEach((it, idx) => {
+    lines.push(`${idx + 1}. ${it.name}｜${it.qty} ${it.unit} × ${_fmtMoney(it.unitPrice, currency, decimals)} ＝ ${_fmtMoney(it.amount, currency, decimals)}`);
+  });
+  lines.push("----------------------------------------");
+  lines.push(`小計：${_fmtMoney(calc.subtotal, currency, decimals)}`);
+  if (calc.discount > 0) lines.push(`折扣：-${_fmtMoney(calc.discount, currency, decimals)}`);
+  if (calc.taxRate > 0) {
+    lines.push(`${calc.taxIncluded ? "內含" : "營業"}稅（${calc.taxRate}%）：${_fmtMoney(calc.taxAmount, currency, decimals)}`);
+  }
+  lines.push(`合計總金額：${_fmtMoney(calc.grandTotal, currency, decimals)}`);
+  if (docData.notes && String(docData.notes).trim()) {
+    lines.push("", "備註／匯款資訊：", String(docData.notes).trim());
+  }
+  return lines.join("\n");
+}
+
+export function buildInvoiceHtml(docData = {}) {
+  const docTitle = String(docData.docTitle || "報價單 Quotation").trim() || "報價單";
+  const currency = String(docData.currency || "NT$").trim() || "NT$";
+  const decimals = currency === "US$" ? 2 : 0;
+  const calc = computeInvoiceTotals(docData.items || [], {
+    taxRate: docData.taxRate,
+    taxIncluded: docData.taxIncluded,
+    discount: docData.discount,
+    decimals,
+  });
+
+  const rowsHtml = calc.items.length
+    ? calc.items
+        .map(
+          (it, idx) => `
+      <tr>
+        <td class="c">${idx + 1}</td>
+        <td>${_escInvoiceHtml(it.name)}</td>
+        <td class="r">${_escInvoiceHtml(it.qty)} ${_escInvoiceHtml(it.unit)}</td>
+        <td class="r">${_escInvoiceHtml(_fmtMoney(it.unitPrice, currency, decimals))}</td>
+        <td class="r"><strong>${_escInvoiceHtml(_fmtMoney(it.amount, currency, decimals))}</strong></td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="c muted">（尚未填入明細項目）</td></tr>`;
+
+  const notesHtml = String(docData.notes || "").trim()
+    ? `<section class="notes"><h3>備註與匯款資訊</h3><p>${_escInvoiceHtml(docData.notes).replace(/\r?\n/g, "<br>")}</p></section>`
+    : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${_escInvoiceHtml(docTitle)}${docData.docNo ? ` - ${_escInvoiceHtml(docData.docNo)}` : ""}</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; color: #0f172a; background: #f8fafc; line-height: 1.55; }
+  .sheet { max-width: 794px; margin: 0 auto; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 34px 38px; box-shadow: 0 8px 24px rgba(15,23,42,0.06); }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-bottom: 2px solid #0f172a; padding-bottom: 16px; margin-bottom: 20px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: 0.04em; }
+  .meta { text-align: right; font-size: 13px; color: #334155; }
+  .meta div { margin-bottom: 3px; }
+  .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 22px; }
+  .party { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; font-size: 13px; }
+  .party h2 { margin: 0 0 6px; font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: 0.06em; }
+  .party .name { font-size: 15px; font-weight: 700; color: #0f172a; margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 18px; }
+  th { background: #0f172a; color: #ffffff; text-align: left; padding: 9px 10px; font-weight: 600; }
+  td { padding: 9px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  tr:nth-child(even) td { background: #f8fafc; }
+  .c { text-align: center; }
+  .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .muted { color: #64748b; }
+  .totals { width: 290px; margin-left: auto; font-size: 13px; }
+  .totals .row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid #e2e8f0; font-variant-numeric: tabular-nums; }
+  .totals .grand { font-size: 17px; font-weight: 700; color: #0f172a; border-bottom: 2px solid #0f172a; padding: 9px 0; }
+  .notes { margin-top: 22px; padding-top: 14px; border-top: 1px dashed #cbd5e1; font-size: 13px; color: #334155; }
+  .notes h3 { margin: 0 0 6px; font-size: 13px; color: #0f172a; }
+  .notes p { margin: 0; }
+  .sign-row { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 34px; font-size: 12px; color: #64748b; }
+  .sign-box { border-top: 1px solid #94a3b8; padding-top: 6px; }
+  @media print {
+    body { background: #ffffff; padding: 0; }
+    .sheet { border: 0; box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
+  }
+</style>
+</head>
+<body>
+  <article class="sheet">
+    <header class="head">
+      <div>
+        <h1>${_escInvoiceHtml(docTitle)}</h1>
+        ${docData.sellerName ? `<div style="margin-top:4px;font-size:13px;color:#475569;">${_escInvoiceHtml(docData.sellerName)}</div>` : ""}
+      </div>
+      <div class="meta">
+        ${docData.docNo ? `<div><strong>單據編號：</strong>${_escInvoiceHtml(docData.docNo)}</div>` : ""}
+        ${docData.issueDate ? `<div><strong>開立日期：</strong>${_escInvoiceHtml(docData.issueDate)}</div>` : ""}
+        ${docData.dueDate ? `<div><strong>有效／付款日：</strong>${_escInvoiceHtml(docData.dueDate)}</div>` : ""}
+      </div>
+    </header>
+    <section class="parties">
+      <div class="party">
+        <h2>賣方 / 開立單位</h2>
+        <div class="name">${_escInvoiceHtml(docData.sellerName || "—")}</div>
+        ${docData.sellerTaxId ? `<div>統一編號：${_escInvoiceHtml(docData.sellerTaxId)}</div>` : ""}
+        ${docData.sellerContact ? `<div>${_escInvoiceHtml(docData.sellerContact).replace(/\r?\n/g, "<br>")}</div>` : ""}
+      </div>
+      <div class="party">
+        <h2>買方 / 客戶資訊</h2>
+        <div class="name">${_escInvoiceHtml(docData.buyerName || "—")}</div>
+        ${docData.buyerTaxId ? `<div>統一編號：${_escInvoiceHtml(docData.buyerTaxId)}</div>` : ""}
+        ${docData.buyerContact ? `<div>${_escInvoiceHtml(docData.buyerContact).replace(/\r?\n/g, "<br>")}</div>` : ""}
+      </div>
+    </section>
+    <table>
+      <thead>
+        <tr>
+          <th class="c" style="width:44px;">#</th>
+          <th>項目與規格說明</th>
+          <th class="r" style="width:96px;">數量</th>
+          <th class="r" style="width:128px;">單價</th>
+          <th class="r" style="width:136px;">金額</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <section class="totals">
+      <div class="row"><span>小計</span><span>${_escInvoiceHtml(_fmtMoney(calc.subtotal, currency, decimals))}</span></div>
+      ${calc.discount > 0 ? `<div class="row"><span>折扣折讓</span><span>-${_escInvoiceHtml(_fmtMoney(calc.discount, currency, decimals))}</span></div>` : ""}
+      ${calc.taxRate > 0 ? `<div class="row"><span>${calc.taxIncluded ? "內含" : "營業"}稅（${calc.taxRate}%）</span><span>${_escInvoiceHtml(_fmtMoney(calc.taxAmount, currency, decimals))}</span></div>` : ""}
+      <div class="row grand"><span>總計金額</span><span>${_escInvoiceHtml(_fmtMoney(calc.grandTotal, currency, decimals))}</span></div>
+    </section>
+    ${notesHtml}
+    <footer class="sign-row">
+      <div class="sign-box">開立單位經手／用印</div>
+      <div class="sign-box">客戶確認簽章／日期</div>
+    </footer>
+  </article>
+</body>
+</html>`;
+  return { html, totals: calc };
+}
+
+// === 工具 #48：專案目錄樹 ASCII 產生器＋檔案批次改名規則引擎（0% VPS） ===
+const TREE_NOISE_NAMES = new Set([".git", "node_modules", "__pycache__", ".DS_Store", "Thumbs.db", ".venv", ".pytest_cache"]);
+
+export function buildAsciiDirectoryTree(rawPaths, opts = {}) {
+  const list = Array.isArray(rawPaths) ? rawPaths : String(rawPaths || "").split(/\r?\n/);
+  const rootName = String(opts.rootName || ".").trim() || ".";
+  const sortDirsFirst = opts.sortDirsFirst !== false;
+  const ignoreNoise = opts.ignoreNoise !== false;
+  const maxDepth = Math.max(1, Math.min(20, Number(opts.maxDepth) || 12));
+
+  const root = { name: rootName, isDir: true, children: new Map() };
+  let fileCount = 0;
+  let dirCount = 0;
+  let skippedNoise = 0;
+
+  for (const item of list) {
+    const normalized = String(item || "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\.\/+/, "")
+      .replace(/^\/+/, "")
+      .replace(/\/+/g, "/");
+    if (!normalized) continue;
+    const trailingSlash = normalized.endsWith("/");
+    const segs = normalized
+      .replace(/\/$/, "")
+      .split("/")
+      .filter((s) => s && s !== "." && s !== "..");
+    if (!segs.length) continue;
+    if (ignoreNoise && segs.some((s) => TREE_NOISE_NAMES.has(s))) {
+      skippedNoise++;
+      continue;
+    }
+    let cur = root;
+    const limit = Math.min(segs.length, maxDepth);
+    for (let i = 0; i < limit; i++) {
+      const seg = segs[i];
+      const isDir = i < segs.length - 1 || trailingSlash;
+      if (!cur.children.has(seg)) {
+        cur.children.set(seg, { name: seg, isDir, children: new Map() });
+        if (isDir) dirCount++;
+        else fileCount++;
+      } else if (isDir && !cur.children.get(seg).isDir) {
+        cur.children.get(seg).isDir = true;
+        fileCount = Math.max(0, fileCount - 1);
+        dirCount++;
+      }
+      cur = cur.children.get(seg);
+    }
+  }
+
+  const lines = [rootName];
+  function walk(node, prefix) {
+    const entries = [...node.children.values()].sort((a, b) => {
+      if (sortDirsFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name, "zh-Hant", { numeric: true });
+    });
+    entries.forEach((child, idx) => {
+      const isLast = idx === entries.length - 1;
+      const branch = isLast ? "└── " : "├── ";
+      lines.push(`${prefix}${branch}${child.name}${child.isDir ? "/" : ""}`);
+      if (child.isDir && child.children.size > 0) {
+        walk(child, prefix + (isLast ? "    " : "│   "));
+      }
+    });
+  }
+  walk(root, "");
+
+  return {
+    tree: lines.join("\n"),
+    markdown: `\`\`\`text\n${lines.join("\n")}\n\`\`\``,
+    dirCount,
+    fileCount,
+    skippedNoise,
+  };
+}
+
+function _sanitizeRenameFilename(name, fallback = "file") {
+  const cleaned = String(name || "")
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .trim()
+    .replace(/^\.+/, "");
+  return cleaned || fallback;
+}
+
+export function computeBatchRenamePlan(filenames, opts = {}) {
+  const list = Array.isArray(filenames) ? filenames : [];
+  const prefix = String(opts.prefix || "");
+  const suffix = String(opts.suffix || "");
+  const find = String(opts.find || "");
+  const replace = String(opts.replace ?? "");
+  const useRegex = Boolean(opts.useRegex);
+  const caseMode = String(opts.caseMode || "keep");
+  const numbering = Boolean(opts.numbering);
+  const numPos = opts.numPos === "prefix" ? "prefix" : "suffix";
+  const startNum = Number.isFinite(Number(opts.startNum)) ? Math.max(0, Math.trunc(Number(opts.startNum))) : 1;
+  const padWidth = Number.isFinite(Number(opts.padWidth)) ? Math.max(1, Math.min(6, Math.trunc(Number(opts.padWidth)))) : 3;
+  const newExtRaw = String(opts.newExt || "").trim().replace(/^\.+/, "");
+
+  let compiledRe = null;
+  if (find && useRegex) {
+    if (find.length > 160) throw new Error("正規表達式過長（上限 160 字元）。");
+    try {
+      compiledRe = new RegExp(find, "g");
+    } catch (e) {
+      throw new Error(`正規表達式語法錯誤：${e.message || e}`);
+    }
+  }
+
+  const used = new Set();
+  const plan = [];
+  let changedCount = 0;
+  let collisionCount = 0;
+
+  list.forEach((rawName, idx) => {
+    const baseOnly = String(rawName || "").split(/[\\/]/).pop() || `file_${idx + 1}`;
+    const dotIdx = baseOnly.lastIndexOf(".");
+    let stem = dotIdx > 0 ? baseOnly.slice(0, dotIdx) : baseOnly;
+    let ext = dotIdx > 0 ? baseOnly.slice(dotIdx + 1) : "";
+
+    if (find) {
+      stem = compiledRe ? stem.replace(compiledRe, replace) : stem.split(find).join(replace);
+    }
+    if (caseMode === "lower") stem = stem.toLowerCase();
+    else if (caseMode === "upper") stem = stem.toUpperCase();
+    else if (caseMode === "snake") stem = stem.trim().replace(/[\s-]+/g, "_").toLowerCase();
+    else if (caseMode === "kebab") stem = stem.trim().replace(/[\s_]+/g, "-").toLowerCase();
+
+    const seq = String(startNum + idx).padStart(padWidth, "0");
+    if (numbering) {
+      stem = numPos === "prefix" ? `${seq}_${stem}` : `${stem}_${seq}`;
+    }
+    stem = `${prefix}${stem}${suffix}`;
+    if (newExtRaw) ext = newExtRaw;
+    else if (caseMode === "lower") ext = ext.toLowerCase();
+    else if (caseMode === "upper") ext = ext.toUpperCase();
+
+    const safeStem = _sanitizeRenameFilename(stem, `file_${seq}`);
+    const safeExt = ext ? _sanitizeRenameFilename(ext, "") : "";
+    let candidate = safeExt ? `${safeStem}.${safeExt}` : safeStem;
+    let deduped = false;
+
+    if (used.has(candidate.toLowerCase())) {
+      deduped = true;
+      collisionCount++;
+      let n = 2;
+      while (used.has((safeExt ? `${safeStem}_${n}.${safeExt}` : `${safeStem}_${n}`).toLowerCase())) {
+        n++;
+      }
+      candidate = safeExt ? `${safeStem}_${n}.${safeExt}` : `${safeStem}_${n}`;
+    }
+    used.add(candidate.toLowerCase());
+    const changed = candidate !== baseOnly;
+    if (changed) changedCount++;
+    plan.push({ original: baseOnly, renamed: candidate, changed, deduped });
+  });
+
+  return { plan, changedCount, collisionCount };
+}

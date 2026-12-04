@@ -1478,4 +1478,23 @@
      - `litebox check` 正常、`litebox doctor` **0 fail / 0 warn**，冷啟動主行程 RSS **44.5 MB**、`ocr_isolated: true`。
 - **驗證結果**：242/242 全套測試通過（41.57s）。
 
+---
+
+## Stage 91：零算力百寶箱擴充至 48 項（#47 離線報價／請款單純淨列印＋#48 目錄樹與批次改名 ZIP 打包）
+
+- **時間**：2026-12-05 07:30 (+08:00)
+- **備份分支**：`backup/stage-91-invoice-and-tree-rename`
+- **目標**：將瀏覽器本地零算力百寶箱推進至 **48 項**（全站累積 **36 項 PDF 瑞士刀＋48 項零算力百寶箱＝84 項專精工具**），滿足自由工作者／中小企業離線產出含稅報價請款單，以及開發者／專案經理生成目錄樹與批次檔案改名打包需求，消耗 0% VPS 算力。
+- **核心變更**：
+  1. **#47 離線報價單／請款單純淨列印產生器（`invoice-gen`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `parseInvoiceItemLines()`（支援 `|`、Excel Tab 與逗號分隔貼入）、`computeInvoiceTotals()`（支援臺灣 5% 外加稅／內含稅回推、折扣折讓與多幣別小數精度）、`buildInvoiceHtml()`（100% XSS 安全跳脫、內建 A4 `@media print` 獨立樣式）與 `buildInvoicePlainText()`；
+     - 提供「列印 / 另存純淨 A4 PDF」（安全隱藏 iframe `Blob URL` 並於 `pagehide` 自動回收）、「下載獨立 `.HTML`」與「複製純文字明細（貼 LINE / Email）」，機密報價絕不離機。
+  2. **#48 專案目錄樹 ASCII 產生器＋檔案批次改名打包（`tree-rename`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `buildAsciiDirectoryTree()`，支援直接選取資料夾（`webkitdirectory`）、多檔或貼上路徑清單，自動濾除 `.git`/`node_modules`/`__pycache__`/`.DS_Store` 並阻斷 `..` 遍歷，產出標準 `├── / └──` ASCII 與 Markdown 程式碼區塊；
+     - 實作 `computeBatchRenamePlan()`，支援前綴／後綴、純文字／Regex 尋找取代、大小寫與 `snake_case`/`kebab-case`、補零流水號、非法檔名字元淨化與重複檔名自動去重（`_2`/`_3`），並整合 `buildZipStoredBlob()` 一鍵在瀏覽器端完成改名打包下載 `.ZIP`（0% VPS）。
+  3. **⌘K 指令清單與快取版號同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 48 項，升級至 `litebox-shell-v66`（`app.js?v=62`, `toolbox.js?v=39`, `text-tools.js?v=19`）。
+  4. **自動化驗證（`tests/test_stage91_invoice_and_tree_rename.py`）**：於 JSC 實測外加／內含 5% 營業稅與美元精度計算、`<script>` XSS 跳脫、ASCII 目錄樹濾噪與批次改名碰撞自動去重，並同步通過 Stage 43/47/67/78 全站靜態與 CSS 變數守衛。
+- **驗證結果**：20/20 測試通過（0.72s）。
+
+
 

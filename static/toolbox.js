@@ -41,14 +41,19 @@ import {
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   addBusinessDays,
+  buildAsciiDirectoryTree,
   buildCssGradient,
   buildFaviconKitMeta,
   buildIcsEventText,
+  buildInvoiceHtml,
+  buildInvoicePlainText,
   buildStandaloneMarkdownHtml,
   buildVcard3Text,
   calculateIpv4Cidr,
   cleanAndSortLines,
+  computeBatchRenamePlan,
   computeChmodFromOctal,
+  computeInvoiceTotals,
   computePrintSize,
   computeTextStats,
   computeTotp,
@@ -80,6 +85,7 @@ import {
   jsonToTypeScript,
   parseDataUriMeta,
   parseDelimitedOrMarkdownTable,
+  parseInvoiceItemLines,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
@@ -90,7 +96,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=18";
+} from "./text-tools.js?v=19";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -205,15 +211,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 46 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 48 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 46 項工具（例：名片 VCF、行事曆 ICS、CIDR、chmod、手寫簽名、TOTP 2FA、AES 加密）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 48 項工具（例：報價單、請款單、目錄樹、批次改名、名片 VCF、CIDR、手寫簽名、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (46)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (48)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -256,6 +262,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="zh-typeset" data-tb-cat="doc" data-tb-kw="盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line">繁中盤古排版・AI 淨化</button>
       <button type="button" class="tb-tab" data-tb="date-calc" data-tb-cat="doc" data-tb-kw="日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機">日期・工作天・時區・工時</button>
       <button type="button" class="tb-tab" data-tb="card-ics" data-tb-cat="doc" data-tb-kw="名片 vcard vcf 聯絡人 行事曆 行程 會議 邀請 ics ical 日曆">電子名片 VCF・行事曆 ICS</button>
+      <button type="button" class="tb-tab" data-tb="invoice-gen" data-tb-cat="doc" data-tb-kw="報價單 請款單 收據 發票 營業稅 5% 列印 pdf html quotation invoice">離線報價／請款單列印</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -269,6 +276,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="totp-auth" data-tb-cat="dev" data-tb-kw="2fa totp otp authenticator 驗證碼 兩步驟 base32 otpauth 安全">離線 2FA TOTP 驗證碼</button>
       <button type="button" class="tb-tab" data-tb="color-wcag" data-tb-cat="dev" data-tb-kw="wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計">WCAG 對比度・漸層工坊</button>
       <button type="button" class="tb-tab" data-tb="net-chmod" data-tb-cat="dev" data-tb-kw="ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin">CIDR 子網路・chmod・進制</button>
+      <button type="button" class="tb-tab" data-tb="tree-rename" data-tb-cat="dev" data-tb-kw="目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號">目錄樹・批次改名打包</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1611,6 +1619,120 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <input type="text" id="tb-base-in" class="text-input mono" style="flex:1; min-width:180px;" value="65535" aria-label="整數輸入" />
       </div>
       <div id="tb-base-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+    </div>
+
+    <!-- 47. 離線報價單／請款單純淨列印產生器 -->
+    <div class="tb-pane hidden" data-tb-pane="invoice-gen">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <select id="tb-inv-type" class="select-input select-sm" aria-label="單據類型">
+          <option value="報價單 Quotation" selected>報價單 Quotation</option>
+          <option value="請款單 Invoice">請款單 Invoice</option>
+          <option value="收據 Receipt">收據 Receipt</option>
+        </select>
+        <input type="text" id="tb-inv-no" class="text-input mono" style="width:155px;" placeholder="單號（例 Q-2026-001）" aria-label="單據編號" />
+        <input type="date" id="tb-inv-date" class="text-input" style="width:148px;" aria-label="開立日期" />
+        <input type="date" id="tb-inv-due" class="text-input" style="width:148px;" aria-label="有效或到期日" />
+        <select id="tb-inv-cur" class="select-input select-sm" aria-label="幣別">
+          <option value="NT$" selected>NT$ 新臺幣</option>
+          <option value="US$">US$ 美元</option>
+          <option value="HK$">HK$ 港幣</option>
+          <option value="¥">¥ 日圓</option>
+        </select>
+      </div>
+      <div class="form-grid" style="margin-top:8px;">
+        <div class="form-field">
+          <label class="field-label" for="tb-inv-seller">賣方 / 開立單位（名稱、統編、聯絡）</label>
+          <input id="tb-inv-seller" type="text" class="text-input" value="輕匣數位工作室" placeholder="公司或個人工作室名稱" />
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <input id="tb-inv-seller-tax" type="text" class="text-input mono" style="width:130px;" placeholder="統一編號" />
+            <input id="tb-inv-seller-contact" type="text" class="text-input" style="flex:1;" placeholder="電話 / Email / 地址" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tb-inv-buyer">買方 / 客戶資訊</label>
+          <input id="tb-inv-buyer" type="text" class="text-input" placeholder="客戶公司或聯絡人名稱" />
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <input id="tb-inv-buyer-tax" type="text" class="text-input mono" style="width:130px;" placeholder="客戶統編（選填）" />
+            <input id="tb-inv-buyer-contact" type="text" class="text-input" style="flex:1;" placeholder="客戶窗口 / Email" />
+          </div>
+        </div>
+      </div>
+      <div class="form-field" style="margin-top:8px;">
+        <label class="field-label" for="tb-inv-items">明細項目（每行一筆，格式：<code>項目名稱 | 數量 | 單位 | 單價</code>，亦支援直接貼入 Excel Tab 分隔）</label>
+        <textarea id="tb-inv-items" class="text-input mono" rows="4" style="font-size:12px;">網站首頁響應式切版設計 | 1 | 式 | 18000
+後端 API 整合與壓測優化 | 12 | 小時 | 1500
+SSL 憑證與 1C1G VPS 部署設定 | 1 | 式 | 4000</textarea>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <label class="field-label" style="margin:0;">稅率 (%)</label>
+        <input id="tb-inv-tax" type="number" class="text-input mono" style="width:72px;" min="0" max="30" step="0.5" value="5" />
+        <label class="inline-check"><input type="checkbox" id="tb-inv-tax-inc" /><span>金額已含稅</span></label>
+        <label class="field-label" style="margin:0;">折扣折讓</label>
+        <input id="tb-inv-disc" type="number" class="text-input mono" style="width:96px;" min="0" step="100" value="0" />
+        <input id="tb-inv-notes" type="text" class="text-input" style="flex:1; min-width:180px;" placeholder="匯款帳號、有效期限或付款條款備註（選填）" />
+      </div>
+      <div id="tb-inv-summary" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.7;"></div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap;">
+        <button type="button" id="tb-inv-print" class="btn btn-primary btn-sm">列印 / 另存純淨 A4 PDF</button>
+        <button type="button" id="tb-inv-dl" class="btn btn-subtle btn-sm">下載獨立 .HTML 單據</button>
+        <button type="button" id="tb-inv-copy" class="btn btn-ghost btn-sm">複製文字明細（貼 LINE / Email）</button>
+      </div>
+    </div>
+
+    <!-- 48. 專案目錄樹 ASCII 產生器＋檔案批次改名打包 ZIP -->
+    <div class="tb-pane hidden" data-tb-pane="tree-rename">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇資料夾
+          <input type="file" id="tb-tr-dir" webkitdirectory directory multiple hidden />
+        </label>
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇多個檔案
+          <input type="file" id="tb-tr-files" multiple hidden />
+        </label>
+        <input type="text" id="tb-tr-root" class="text-input mono" style="width:140px;" value="project/" placeholder="根目錄名稱" aria-label="目錄樹根節點名稱" />
+        <label class="inline-check"><input type="checkbox" id="tb-tr-noise" checked /><span>隱藏 .git / node_modules</span></label>
+        <button type="button" id="tb-tr-copy-tree" class="btn btn-primary btn-sm">複製目錄樹</button>
+        <button type="button" id="tb-tr-copy-md" class="btn btn-subtle btn-sm">複製 Markdown</button>
+      </div>
+      <div class="form-grid" style="margin-top:8px;">
+        <div class="form-field">
+          <label class="field-label" for="tb-tr-paths">路徑／檔名清單（可直接貼入，或點上方選取資料夾／多檔自動帶入）</label>
+          <textarea id="tb-tr-paths" class="text-input mono" rows="6" style="font-size:12px;">app/main.py
+app/auth.py
+app/converters/image_conv.py
+static/app.js
+static/toolbox.js
+README.md</textarea>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tb-tr-tree-out">ASCII 目錄樹預覽 <span id="tb-tr-tree-stats" class="mono" style="color:var(--ink-muted);"></span></label>
+          <textarea id="tb-tr-tree-out" class="text-input mono" rows="6" style="font-size:12px;" readonly></textarea>
+        </div>
+      </div>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">批次改名規則預覽＋本機打包 ZIP</strong>
+        <input type="text" id="tb-rn-prefix" class="text-input mono" style="width:110px;" placeholder="前綴（選填）" aria-label="檔名前綴" />
+        <input type="text" id="tb-rn-suffix" class="text-input mono" style="width:110px;" placeholder="後綴（選填）" aria-label="主檔名後綴" />
+        <input type="text" id="tb-rn-find" class="text-input mono" style="width:110px;" placeholder="尋找字串" aria-label="尋找字串" />
+        <input type="text" id="tb-rn-rep" class="text-input mono" style="width:110px;" placeholder="取代為" aria-label="取代為" />
+        <label class="inline-check"><input type="checkbox" id="tb-rn-regex" /><span>Regex</span></label>
+      </div>
+      <div class="tb-controls-row" style="margin-top:6px; flex-wrap:wrap; align-items:center;">
+        <select id="tb-rn-case" class="select-input select-sm" aria-label="大小寫格式">
+          <option value="keep" selected>保留原大小寫</option>
+          <option value="lower">全部小寫</option>
+          <option value="upper">全部大寫</option>
+          <option value="snake">snake_case</option>
+          <option value="kebab">kebab-case</option>
+        </select>
+        <label class="inline-check"><input type="checkbox" id="tb-rn-num" /><span>自動補零流水號</span></label>
+        <input type="text" id="tb-rn-ext" class="text-input mono" style="width:105px;" placeholder="統一副檔名" aria-label="統一副檔名" />
+        <button type="button" id="tb-rn-zip" class="btn btn-primary btn-sm" disabled>批次改名並打包 ZIP（0% VPS）</button>
+      </div>
+      <div id="tb-rn-preview" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; max-height:170px; overflow:auto; line-height:1.7;"></div>
     </div>
   `;
 
@@ -5625,6 +5747,251 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   baseIn.addEventListener("input", renderBase);
   renderBase();
 
+  // === 工具 47：離線報價單／請款單純淨列印產生器（0% VPS） ===
+  let invPrintUrl = null;
+  const invDate = container.querySelector("#tb-inv-date");
+  const invDue = container.querySelector("#tb-inv-due");
+  const invNo = container.querySelector("#tb-inv-no");
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const dueIso = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  invDate.value = todayIso;
+  invDue.value = dueIso;
+  invNo.value = `Q-${todayIso.replace(/-/g, "")}-01`;
+
+  const collectInvoiceData = () => ({
+    docTitle: container.querySelector("#tb-inv-type").value,
+    docNo: invNo.value.trim(),
+    issueDate: invDate.value,
+    dueDate: invDue.value,
+    currency: container.querySelector("#tb-inv-cur").value,
+    sellerName: container.querySelector("#tb-inv-seller").value.trim(),
+    sellerTaxId: container.querySelector("#tb-inv-seller-tax").value.trim(),
+    sellerContact: container.querySelector("#tb-inv-seller-contact").value.trim(),
+    buyerName: container.querySelector("#tb-inv-buyer").value.trim(),
+    buyerTaxId: container.querySelector("#tb-inv-buyer-tax").value.trim(),
+    buyerContact: container.querySelector("#tb-inv-buyer-contact").value.trim(),
+    items: parseInvoiceItemLines(container.querySelector("#tb-inv-items").value),
+    taxRate: Number(container.querySelector("#tb-inv-tax").value || 0),
+    taxIncluded: container.querySelector("#tb-inv-tax-inc").checked,
+    discount: Number(container.querySelector("#tb-inv-disc").value || 0),
+    notes: container.querySelector("#tb-inv-notes").value,
+  });
+
+  const invSummaryEl = container.querySelector("#tb-inv-summary");
+  const renderInvoiceSummary = () => {
+    const data = collectInvoiceData();
+    const cur = data.currency || "NT$";
+    const dec = cur === "US$" ? 2 : 0;
+    const t = computeInvoiceTotals(data.items, {
+      taxRate: data.taxRate,
+      taxIncluded: data.taxIncluded,
+      discount: data.discount,
+      decimals: dec,
+    });
+    const fmt = (v) => `${cur} ${Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })}`;
+    invSummaryEl.innerHTML =
+      `<div>共 <strong>${t.items.length}</strong> 項明細 · 小計 ${esc(fmt(t.subtotal))}` +
+      `${t.discount > 0 ? ` · 折扣 -${esc(fmt(t.discount))}` : ""}` +
+      `${t.taxRate > 0 ? ` · ${t.taxIncluded ? "內含" : "營業"}稅(${t.taxRate}%) ${esc(fmt(t.taxAmount))}` : ""}</div>` +
+      `<div style="font-size:14px; color:var(--ink-primary);"><strong>合計總金額：${esc(fmt(t.grandTotal))}</strong></div>`;
+  };
+  [
+    "#tb-inv-type",
+    "#tb-inv-no",
+    "#tb-inv-date",
+    "#tb-inv-due",
+    "#tb-inv-cur",
+    "#tb-inv-items",
+    "#tb-inv-tax",
+    "#tb-inv-tax-inc",
+    "#tb-inv-disc",
+  ].forEach((sel) => {
+    const el = container.querySelector(sel);
+    el.addEventListener("input", renderInvoiceSummary);
+    el.addEventListener("change", renderInvoiceSummary);
+  });
+  renderInvoiceSummary();
+
+  container.querySelector("#tb-inv-dl").addEventListener("click", () => {
+    const data = collectInvoiceData();
+    const { html } = buildInvoiceHtml(data);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const safeNo = (data.docNo || "litebox").replace(/[^a-zA-Z0-9_-]+/g, "_");
+    downloadBlob(blob, `單據_${safeNo}.html`);
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+    showToast("已於本地產生並下載純淨 A4 單據 (.HTML)");
+  });
+
+  container.querySelector("#tb-inv-print").addEventListener("click", () => {
+    const data = collectInvoiceData();
+    const { html } = buildInvoiceHtml(data);
+    if (invPrintUrl) {
+      try { URL.revokeObjectURL(invPrintUrl); } catch {}
+    }
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    invPrintUrl = URL.createObjectURL(blob);
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.opacity = "0";
+    iframe.src = invPrintUrl;
+    iframe.addEventListener("load", () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        showToast("瀏覽器限制自動列印，已改為下載 HTML 後可開啟列印", true);
+        downloadBlob(blob, "單據_litebox.html");
+      }
+      setTimeout(() => iframe.remove(), 60000);
+    });
+    document.body.appendChild(iframe);
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+  });
+
+  container.querySelector("#tb-inv-copy").addEventListener("click", async () => {
+    const txt = buildInvoicePlainText(collectInvoiceData());
+    const ok = await copyTextSafe(txt);
+    showToast(ok ? "已複製報價／請款單純文字明細" : "無法寫入剪貼簿", !ok);
+  });
+
+  // === 工具 48：專案目錄樹 ASCII 產生器＋檔案批次改名打包 ZIP（0% VPS） ===
+  let trSelectedFiles = [];
+  const trPathsEl = container.querySelector("#tb-tr-paths");
+  const trRootEl = container.querySelector("#tb-tr-root");
+  const trNoiseEl = container.querySelector("#tb-tr-noise");
+  const trTreeOut = container.querySelector("#tb-tr-tree-out");
+  const trStatsEl = container.querySelector("#tb-tr-tree-stats");
+  const rnPreviewEl = container.querySelector("#tb-rn-preview");
+  const rnZipBtn = container.querySelector("#tb-rn-zip");
+  let lastTreeRes = null;
+  let lastRenamePlan = [];
+
+  const renderTreeAndRename = () => {
+    const rawLines = trPathsEl.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    lastTreeRes = buildAsciiDirectoryTree(rawLines, {
+      rootName: trRootEl.value.trim() || ".",
+      ignoreNoise: trNoiseEl.checked,
+    });
+    trTreeOut.value = lastTreeRes.tree;
+    trStatsEl.textContent = `（${lastTreeRes.dirCount} 目錄 · ${lastTreeRes.fileCount} 檔案${lastTreeRes.skippedNoise ? ` · 已略過 ${lastTreeRes.skippedNoise} 噪音項` : ""}）`;
+
+    const names = trSelectedFiles.length ? trSelectedFiles.map((f) => f.name) : rawLines;
+    try {
+      const res = computeBatchRenamePlan(names, {
+        prefix: container.querySelector("#tb-rn-prefix").value,
+        suffix: container.querySelector("#tb-rn-suffix").value,
+        find: container.querySelector("#tb-rn-find").value,
+        replace: container.querySelector("#tb-rn-rep").value,
+        useRegex: container.querySelector("#tb-rn-regex").checked,
+        caseMode: container.querySelector("#tb-rn-case").value,
+        numbering: container.querySelector("#tb-rn-num").checked,
+        newExt: container.querySelector("#tb-rn-ext").value,
+      });
+      lastRenamePlan = res.plan;
+      rnZipBtn.disabled = trSelectedFiles.length === 0 || res.plan.length === 0;
+      if (!res.plan.length) {
+        rnPreviewEl.textContent = "尚無檔名可預覽。";
+      } else {
+        const head = `<div style="margin-bottom:4px; color:var(--ink-muted);">共 ${res.plan.length} 筆 · 異動 ${res.changedCount} 筆${res.collisionCount ? ` · 自動去重 ${res.collisionCount} 筆` : ""}${trSelectedFiles.length ? "（已載入本機檔案，可直接打包改名 ZIP）" : "（純文字預覽模式；選取上方多檔即可一鍵下載改名 ZIP）"}</div>`;
+        const rows = res.plan
+          .slice(0, 80)
+          .map(
+            (r) =>
+              `<div>${esc(r.original)} → <strong>${esc(r.renamed)}</strong>${r.deduped ? ' <span class="badge badge-local">自動去重</span>' : ""}</div>`
+          )
+          .join("");
+        const more = res.plan.length > 80 ? `<div style="color:var(--ink-muted);">…其餘 ${res.plan.length - 80} 筆已略過顯示</div>` : "";
+        rnPreviewEl.innerHTML = head + rows + more;
+      }
+    } catch (err) {
+      lastRenamePlan = [];
+      rnZipBtn.disabled = true;
+      rnPreviewEl.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+
+  const loadPickedFilesForTree = (fileList) => {
+    const arr = Array.from(fileList || []);
+    if (!arr.length) return;
+    trSelectedFiles = arr;
+    const rels = arr.map((f) => f.webkitRelativePath || f.name);
+    if (arr[0]?.webkitRelativePath && arr[0].webkitRelativePath.includes("/")) {
+      trRootEl.value = `${arr[0].webkitRelativePath.split("/")[0]}/`;
+      trPathsEl.value = rels.map((p) => p.replace(/^[^/]+\//, "")).join("\n");
+    } else {
+      trPathsEl.value = rels.join("\n");
+    }
+    renderTreeAndRename();
+    showToast(`已載入 ${arr.length} 個本機檔案（純本地處理，絕不上傳）`);
+  };
+  container.querySelector("#tb-tr-dir").addEventListener("change", (e) => {
+    loadPickedFilesForTree(e.target.files);
+    e.target.value = "";
+  });
+  container.querySelector("#tb-tr-files").addEventListener("change", (e) => {
+    loadPickedFilesForTree(e.target.files);
+    e.target.value = "";
+  });
+  [
+    "#tb-tr-paths",
+    "#tb-tr-root",
+    "#tb-tr-noise",
+    "#tb-rn-prefix",
+    "#tb-rn-suffix",
+    "#tb-rn-find",
+    "#tb-rn-rep",
+    "#tb-rn-regex",
+    "#tb-rn-case",
+    "#tb-rn-num",
+    "#tb-rn-ext",
+  ].forEach((sel) => {
+    const el = container.querySelector(sel);
+    el.addEventListener("input", () => {
+      if (sel === "#tb-tr-paths") trSelectedFiles = [];
+      renderTreeAndRename();
+    });
+    el.addEventListener("change", renderTreeAndRename);
+  });
+  container.querySelector("#tb-tr-copy-tree").addEventListener("click", async () => {
+    if (!lastTreeRes) return;
+    const ok = await copyTextSafe(lastTreeRes.tree);
+    showToast(ok ? "已複製 ASCII 目錄樹" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-tr-copy-md").addEventListener("click", async () => {
+    if (!lastTreeRes) return;
+    const ok = await copyTextSafe(lastTreeRes.markdown);
+    showToast(ok ? "已複製 Markdown 目錄樹程式碼區塊" : "無法寫入剪貼簿", !ok);
+  });
+  rnZipBtn.addEventListener("click", async () => {
+    if (!trSelectedFiles.length || lastRenamePlan.length !== trSelectedFiles.length) return;
+    rnZipBtn.disabled = true;
+    try {
+      const entries = [];
+      let totalBytes = 0;
+      for (let i = 0; i < trSelectedFiles.length; i++) {
+        const f = trSelectedFiles[i];
+        const buf = new Uint8Array(await f.arrayBuffer());
+        totalBytes += buf.byteLength;
+        entries.push({ name: lastRenamePlan[i].renamed, data: buf });
+      }
+      const zipBlob = buildZipStoredBlob(entries);
+      downloadBlob(zipBlob, `LiteBox_批次改名_${entries.length}檔.zip`);
+      recordLocalSavings(totalBytes);
+      onSavingsUpdate?.();
+      showToast(`已於本地完成 ${entries.length} 個檔案改名並打包下載 ZIP`);
+    } catch (err) {
+      showToast(err.message || "批次改名打包失敗", true);
+    } finally {
+      rnZipBtn.disabled = trSelectedFiles.length === 0;
+    }
+  });
+  renderTreeAndRename();
+
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {
     for (const u of [
@@ -5637,6 +6004,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       micResultUrl,
       amOutUrl,
       srecUrl,
+      invPrintUrl,
     ]) {
       if (u) {
         try { URL.revokeObjectURL(u); } catch {}
