@@ -1092,6 +1092,25 @@
   4. **自動化驗證（`tests/test_stage68_auth_xff_and_bucket_hardening.py`）**：實測最左端偽造 XFF、多層私網代理、非法字串注入、LAN 回退、600 筆單次洪水壓測下保留真實暴力破解鎖定，以及 5 KB 惡意 Cookie 拒收。
 - **驗證結果**：14/14 認證與安全測試全數通過（2.47s）。
 
+---
+
+## Stage 69：零算力百寶箱擴充至 38 項（#37 萬用表格互轉工坊＋#38 無裁切留白／拍立得相框）
+
+- **時間**：2026-12-05 06:29 (+08:00)
+- **備份分支**：`backup/stage-69-table-forge-and-border-frame`
+- **目標**：將本地零算力百寶箱推進至 **38 項**（全站累積 30 項 PDF 瑞士刀＋38 項零算力百寶箱＝**68 項專精工具**），補足 Excel/Markdown/SQL 表格離線互轉與社群攝影無裁切相框兩大高頻需求，0% VPS 負載。
+- **核心變更**：
+  1. **#37 萬用表格互轉工坊（`table-forge`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - `parseDelimitedOrMarkdownTable()` 自動辨識 Excel / Google Sheets 直接複製的 TSV、標準引號 CSV 與 Markdown 管線表格；
+     - `convertTableToFormat()` 支援雙向轉出 Markdown、自動辨識數值／布林的 JSON、XSS 跳脫 HTML 表格、安全表名淨化與單引號跳脫的 SQL `INSERT INTO`、TSV 與補上 UTF-8 BOM 防臺灣 Excel 亂碼的 `.CSV` 下載。
+  2. **#38 照片無裁切補邊相框／模糊延伸背景／拍立得卡片（`border-frame`）（`static/local-engines.js`, `static/toolbox.js`）**：
+     - `computeLetterboxLayout()` 精算 IG 1:1 / 4:5、拍立得 3:4、寬螢幕 16:9 的零裁切置中排布；
+     - 支援純白藝廊、暖米白相紙、霧黑相框與原圖高斯模糊延伸背景，並可加上底部拍立得字幕，全於瀏覽器 Canvas 匯出（0% VPS）。
+  3. **⌘K 指令清單與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 38 項，升級至 `litebox-shell-v52`（`app.js?v=49`, `local-engines.js?v=17`, `toolbox.js?v=29`, `text-tools.js?v=13`）。
+  4. **自動化驗證（`tests/test_stage69_table_forge_and_border_frame.py`）**：於 JSC 實測 TSV → Markdown → JSON / SQL 注入淨化 / HTML 跳脫 / CSV 含逗號往返，與橫直圖無裁切幾何驗算。
+- **驗證結果**：24/24 測試通過（1.41s）。
+
+
 
 
 

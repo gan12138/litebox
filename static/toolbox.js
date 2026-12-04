@@ -12,6 +12,7 @@ import {
   computeCollageLayout,
   computeCoverCropRect,
   computeIdPhotoSheetLayout,
+  computeLetterboxLayout,
   computeMockupFrameLayout,
   decodeImageBitmapSafe,
   decryptFileVaultLocally,
@@ -33,7 +34,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=16";
+} from "./local-engines.js?v=17";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -45,6 +46,7 @@ import {
   convertConfigFormat,
   convertFullHalfWidth,
   convertStorageBytes,
+  convertTableToFormat,
   copyTextSafe,
   csvToJson,
   decodeJwtLocal,
@@ -61,6 +63,7 @@ import {
   jsonToPythonDataclass,
   jsonToTypeScript,
   parseDataUriMeta,
+  parseDelimitedOrMarkdownTable,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
@@ -69,7 +72,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=12";
+} from "./text-tools.js?v=13";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -184,15 +187,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 36 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 38 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 36 項工具（例：條碼、JSON Diff、社群尺寸、.env、AES 加密、去背）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 38 項工具（例：表格互轉、拍立得相框、條碼、JSON Diff、AES 加密）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (36)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (38)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -215,6 +218,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="svg-lab" data-tb-cat="image" data-tb-kw="svg 精簡 向量 png 轉圖">SVG 精簡／轉圖</button>
       <button type="button" class="tb-tab" data-tb="favicon-kit" data-tb-cat="image" data-tb-kw="favicon ico icon 網站 圖示 apple manifest">Favicon 全套圖示包</button>
       <button type="button" class="tb-tab" data-tb="social-kit" data-tb-cat="image" data-tb-kw="社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip">社群多尺寸裁切包</button>
+      <button type="button" class="tb-tab" data-tb="border-frame" data-tb-cat="image" data-tb-kw="相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片">無裁切留白／拍立得相框</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -224,6 +228,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="subtitle" data-tb-cat="media" data-tb-kw="字幕 srt vtt lrc 歌詞 時間軸 調軸">字幕轉檔與調軸</button>
       <button type="button" class="tb-tab" data-tb="zip-lab" data-tb-cat="doc" data-tb-kw="zip 壓縮 解壓 檢視 打包">ZIP 檢視與打包</button>
       <button type="button" class="tb-tab" data-tb="csv-diff" data-tb-cat="doc" data-tb-kw="csv json 文字 比對 diff 字數 統計">CSV / 文字比對</button>
+      <button type="button" class="tb-tab" data-tb="table-forge" data-tb-cat="doc" data-tb-kw="表格 excel tsv csv markdown html sql insert 互轉 轉換 報表">萬用表格互轉工坊</button>
       <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
       <button type="button" class="tb-tab" data-tb="text-clean" data-tb-cat="doc" data-tb-kw="pdf 斷行 修復 合併 全形 半形 去重 排序 文字 整理">斷行修復・去重排序</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
@@ -1265,6 +1270,62 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <textarea id="tb-js-out" rows="7" class="text-input mono" style="margin-top:8px;" readonly placeholder="語意差異報告、TypeScript interface、Python @dataclass 或 JSON 扁平路徑將顯示於此（0% VPS）。"></textarea>
       <div id="tb-js-status" class="tb-hint">即使 JSON 鍵順序顛倒或壓成單行也能精準比出新增／刪除／變更欄位，私密 API 回應絕不外傳（0% VPS）。</div>
+    </div>
+
+    <!-- 37. 萬用表格互轉工坊（Excel TSV / CSV / Markdown 表格 / HTML / JSON / SQL INSERT） -->
+    <div class="tb-pane hidden" data-tb-pane="table-forge">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <select id="tb-tf-to" class="select-input select-sm" aria-label="表格輸出格式">
+          <option value="markdown" selected>轉為 Markdown 表格（GitHub / Notion）</option>
+          <option value="json">轉為 JSON 物件陣列（自動辨識數字）</option>
+          <option value="html">轉為乾淨 HTML 表格</option>
+          <option value="sql">轉為 SQL INSERT 語句</option>
+          <option value="csv">轉為標準 CSV（含 Excel UTF-8 BOM 下載）</option>
+          <option value="tsv">轉為 Excel 貼上用 TSV</option>
+        </select>
+        <input type="text" id="tb-tf-sqlname" class="text-input mono" style="width:130px;" value="records" placeholder="SQL 資料表名" aria-label="SQL 資料表名稱" />
+        <button type="button" id="tb-tf-run" class="btn btn-primary btn-sm">自動偵測並轉換</button>
+        <button type="button" id="tb-tf-copy" class="btn btn-ghost btn-sm">複製結果</button>
+        <button type="button" id="tb-tf-dl" class="btn btn-subtle btn-sm">下載檔案</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-tf-in" rows="7" class="text-input mono" placeholder="直接從 Excel / Google Sheets 複製貼上，或貼上 CSV / Markdown 表格：&#10;品名,單價,數量&#10;美式咖啡,95,2&#10;拿鐵,120,1"></textarea>
+        <textarea id="tb-tf-out" rows="7" class="text-input mono" readonly placeholder="轉換結果顯示於此（100% 離線本機處理，不傳送公司報表至伺服器）"></textarea>
+      </div>
+      <div id="tb-tf-status" class="tb-hint">支援從 Excel 複製貼上 TSV、標準 CSV 與 Markdown 表格雙向互轉，下載 CSV 自動補上 UTF-8 BOM 確保臺灣 Excel 零亂碼（0% VPS）。</div>
+    </div>
+
+    <!-- 38. 照片無裁切補邊相框／模糊延伸背景／拍立得卡片 -->
+    <div class="tb-pane hidden" data-tb-pane="border-frame">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇 1 張照片
+          <input type="file" id="tb-bf-input" accept="image/*" hidden />
+        </label>
+        <select id="tb-bf-ratio" class="select-input select-sm" aria-label="相框畫布比例">
+          <option value="1080x1080" selected>IG 正方形 1:1（1080×1080）</option>
+          <option value="1080x1350">IG 直式 4:5（1080×1350）</option>
+          <option value="1080x1440">拍立得卡片 3:4（1080×1440）</option>
+          <option value="1920x1080">寬螢幕 16:9（1920×1080）</option>
+        </select>
+        <select id="tb-bf-bg" class="select-input select-sm" aria-label="背景風格">
+          <option value="white" selected>純白藝廊相框</option>
+          <option value="cream">暖米白拍立得相紙</option>
+          <option value="dark">極致霧黑相框</option>
+          <option value="blur">原圖高斯模糊延伸背景</option>
+        </select>
+        <select id="tb-bf-pad" class="select-input select-sm" aria-label="留白寬度">
+          <option value="0.04">窄邊 4%</option>
+          <option value="0.08" selected>標準留白 8%</option>
+          <option value="0.14">大氣藝廊 14%</option>
+        </select>
+        <input type="text" id="tb-bf-caption" class="text-input" style="min-width:170px; flex:1;" maxlength="60" placeholder="底部拍立得字幕（選填，如 Taipei · 2026）" />
+        <button type="button" id="tb-bf-dl" class="btn btn-primary btn-sm" disabled>下載無裁切卡片 (.JPG)</button>
+      </div>
+      <div style="margin-top:10px; text-align:center;">
+        <canvas id="tb-bf-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
+      </div>
+      <div id="tb-bf-status" class="tb-hint">完整保留整張照片不裁掉邊角，自動以純色／暖白相紙或高斯模糊延伸填滿目標社群比例（0% VPS）。</div>
     </div>
   `;
 
@@ -4394,5 +4455,140 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     if (!jsOut.value) return;
     const ok = await copyTextSafe(jsOut.value);
     showToast(ok ? "已複製 JSON 工具輸出" : "無法寫入剪貼簿", !ok);
+  });
+
+  // === 工具 37：萬用表格互轉工坊（Excel TSV / CSV / Markdown / HTML / JSON / SQL，0% VPS） ===
+  const tfTo = container.querySelector("#tb-tf-to");
+  const tfSqlName = container.querySelector("#tb-tf-sqlname");
+  const tfIn = container.querySelector("#tb-tf-in");
+  const tfOut = container.querySelector("#tb-tf-out");
+  const tfStatus = container.querySelector("#tb-tf-status");
+
+  const runTableForge = () => {
+    try {
+      const parsed = parseDelimitedOrMarkdownTable(tfIn.value);
+      const out = convertTableToFormat(parsed, tfTo.value, { tableName: tfSqlName.value || "records" });
+      tfOut.value = out;
+      tfStatus.textContent = `已偵測來源為 ${parsed.detectedFormat.toUpperCase()}（${parsed.headers.length} 欄 × ${parsed.rows.length} 列）→ ${tfTo.value.toUpperCase()}（0% VPS）。`;
+    } catch (err) {
+      tfOut.value = "";
+      tfStatus.textContent = `轉換失敗：${err.message}`;
+    }
+  };
+  container.querySelector("#tb-tf-run").addEventListener("click", runTableForge);
+  container.querySelector("#tb-tf-copy").addEventListener("click", async () => {
+    if (!tfOut.value) runTableForge();
+    if (!tfOut.value) return;
+    const ok = await copyTextSafe(tfOut.value);
+    showToast(ok ? "已複製表格轉換結果" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-tf-dl").addEventListener("click", () => {
+    if (!tfOut.value) runTableForge();
+    if (!tfOut.value) return;
+    const fmt = tfTo.value;
+    const extMap = { markdown: "md", json: "json", html: "html", sql: "sql", csv: "csv", tsv: "tsv" };
+    const ext = extMap[fmt] || "txt";
+    const prefix = fmt === "csv" ? "\uFEFF" : "";
+    const blob = new Blob([prefix + tfOut.value], { type: "text/plain;charset=utf-8" });
+    downloadBlob(blob, `litebox_table.${ext}`);
+    showToast(`已於本地下載 .${ext.toUpperCase()} 檔案`);
+  });
+
+  // === 工具 38：照片無裁切補邊相框／模糊延伸背景／拍立得卡片（0% VPS） ===
+  const bfInput = container.querySelector("#tb-bf-input");
+  const bfRatio = container.querySelector("#tb-bf-ratio");
+  const bfBg = container.querySelector("#tb-bf-bg");
+  const bfPad = container.querySelector("#tb-bf-pad");
+  const bfCaption = container.querySelector("#tb-bf-caption");
+  const bfDlBtn = container.querySelector("#tb-bf-dl");
+  const bfCanvas = container.querySelector("#tb-bf-canvas");
+  const bfStatus = container.querySelector("#tb-bf-status");
+  let bfFile = null;
+  let bfBmp = null;
+
+  const renderBorderFrame = () => {
+    if (!bfBmp) return;
+    const [rw, rh] = (bfRatio.value || "1080x1080").split("x").map(Number);
+    const safeDim = clampCanvasDimensions(rw || 1080, rh || 1080);
+    const caption = (bfCaption.value || "").trim();
+    const extraBot = caption ? Math.round(safeDim.height * 0.11) : 0;
+    const layout = computeLetterboxLayout(
+      bfBmp.width,
+      bfBmp.height,
+      safeDim.width,
+      safeDim.height,
+      Number(bfPad.value) || 0.08,
+      extraBot
+    );
+    bfCanvas.width = layout.canvasW;
+    bfCanvas.height = layout.canvasH;
+    const ctx = bfCanvas.getContext("2d");
+    const bgMode = bfBg.value || "white";
+
+    if (bgMode === "blur") {
+      const cover = computeCoverCropRect(bfBmp.width, bfBmp.height, layout.canvasW, layout.canvasH);
+      ctx.save();
+      ctx.filter = "blur(28px) brightness(0.88)";
+      ctx.drawImage(bfBmp, cover.sx, cover.sy, cover.sw, cover.sh, -36, -36, layout.canvasW + 72, layout.canvasH + 72);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = bgMode === "dark" ? "#0f172a" : bgMode === "cream" ? "#faf6ee" : "#ffffff";
+      ctx.fillRect(0, 0, layout.canvasW, layout.canvasH);
+    }
+
+    ctx.save();
+    ctx.shadowColor = bgMode === "dark" ? "rgba(0,0,0,0.45)" : "rgba(15,23,42,0.16)";
+    ctx.shadowBlur = Math.round(layout.canvasW * 0.022);
+    ctx.shadowOffsetY = Math.round(layout.canvasW * 0.008);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bfBmp, layout.dx, layout.dy, layout.dw, layout.dh);
+    ctx.restore();
+
+    if (caption) {
+      ctx.save();
+      ctx.fillStyle = bgMode === "dark" || bgMode === "blur" ? "#f8fafc" : "#334155";
+      ctx.font = `600 ${Math.max(20, Math.round(layout.canvasW * 0.028))}px "PingFang TC", "Noto Sans TC", system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (bgMode === "blur") {
+        ctx.shadowColor = "rgba(0,0,0,0.55)";
+        ctx.shadowBlur = 8;
+      }
+      ctx.fillText(caption, Math.round(layout.canvasW / 2), layout.captionY, Math.round(layout.canvasW * 0.86));
+      ctx.restore();
+    }
+
+    bfCanvas.classList.remove("hidden");
+    bfDlBtn.disabled = false;
+    bfStatus.textContent = `已無裁切排入 ${layout.canvasW}×${layout.canvasH}（照片區 ${layout.dw}×${layout.dh} · 0% VPS）。`;
+  };
+
+  bfInput.addEventListener("change", async () => {
+    const f = bfInput.files?.[0];
+    bfInput.value = "";
+    if (!f) return;
+    try {
+      const nextBmp = await decodeImageBitmapSafe(f);
+      bfBmp?.close?.();
+      bfFile = f;
+      bfBmp = nextBmp;
+      renderBorderFrame();
+    } catch (err) {
+      showToast(err.message || "無法讀取圖片", true);
+    }
+  });
+  [bfRatio, bfBg, bfPad].forEach((el) => el.addEventListener("change", renderBorderFrame));
+  bfCaption.addEventListener("input", renderBorderFrame);
+
+  bfDlBtn.addEventListener("click", async () => {
+    if (!bfFile || !bfBmp) return;
+    const blob = await new Promise((resolve) => bfCanvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob) return;
+    const stem = bfFile.name.replace(/\.[^.]+$/, "");
+    downloadBlob(blob, `${stem}_framed.jpg`);
+    recordLocalSavings(bfFile.size);
+    onSavingsUpdate?.();
+    showToast("已於本地匯出無裁切相框卡片 (.JPG)");
   });
 }

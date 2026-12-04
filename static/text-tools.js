@@ -1934,3 +1934,156 @@ export async function copyTextSafe(text) {
   }
   return false;
 }
+
+// === 工具 #37：萬用表格互轉工坊（Excel TSV / CSV / Markdown 表格 / HTML / JSON / SQL INSERT，0% VPS） ===
+function _parseCsvLines(text, delimiter = ",") {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" && text[i + 1] === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      i++;
+    } else if (ch === "\n" || ch === "\r") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => c.trim() !== ""));
+}
+
+export function parseDelimitedOrMarkdownTable(rawText) {
+  const src = String(rawText || "").replace(/^\uFEFF/, "").trim();
+  if (!src) throw new Error("請先貼上 Excel 複製內容（TSV）、CSV 或 Markdown 表格。");
+  const lines = src.replace(/\r\n?/g, "\n").split("\n").filter((l) => l.trim() !== "");
+  if (lines.length === 0) throw new Error("未偵測到有效表格資料列。");
+
+  // 1. 偵測 Markdown 管線表格（第 2 列為 |---|---| 分隔線）
+  if (lines.length >= 2 && lines[0].includes("|") && /^\s*\|?[\s:|\-]+\|?\s*$/.test(lines[1]) && lines[1].includes("-")) {
+    const parseMdRow = (line) =>
+      line
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => c.trim().replace(/\\\|/g, "|"));
+    const headers = parseMdRow(lines[0]);
+    const rows = lines.slice(2).map(parseMdRow);
+    const colCount = Math.max(headers.length, ...rows.map((r) => r.length));
+    const normHeaders = Array.from({ length: colCount }, (_, i) => headers[i] || `col_${i + 1}`);
+    const normRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ""));
+    return { headers: normHeaders, rows: normRows, detectedFormat: "markdown" };
+  }
+
+  // 2. 自動判斷 TSV（Excel / Google Sheets 直接複製）或 CSV
+  const firstLine = lines[0];
+  const tabCount = (firstLine.match(/\t/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const delim = tabCount > 0 && tabCount >= commaCount ? "\t" : ",";
+  const parsed = _parseCsvLines(src, delim);
+  if (!parsed.length) throw new Error("無法解析表格內容。");
+  const colCount = Math.max(...parsed.map((r) => r.length));
+  const headers = Array.from({ length: colCount }, (_, i) => (parsed[0][i] || "").trim() || `col_${i + 1}`);
+  const rows = parsed.slice(1).map((r) => Array.from({ length: colCount }, (_, i) => (r[i] ?? "").trim()));
+  return { headers, rows, detectedFormat: delim === "\t" ? "tsv" : "csv" };
+}
+
+function _coerceScalar(v) {
+  if (v === "") return "";
+  if (v === "true") return true;
+  if (v === "false") return false;
+  if (v === "null") return null;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v) && v.length <= 15) return Number(v);
+  return v;
+}
+
+export function convertTableToFormat(table, targetFmt, opts = {}) {
+  const headers = table?.headers || [];
+  const rows = table?.rows || [];
+  if (!headers.length) throw new Error("表格缺少欄位標題。");
+
+  if (targetFmt === "markdown") {
+    const escMd = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
+    const head = `| ${headers.map(escMd).join(" | ")} |`;
+    const sep = `| ${headers.map(() => "---").join(" | ")} |`;
+    const body = rows.map((r) => `| ${r.map(escMd).join(" | ")} |`);
+    return [head, sep, ...body].join("\n");
+  }
+
+  if (targetFmt === "csv" || targetFmt === "tsv") {
+    const delim = targetFmt === "tsv" ? "\t" : ",";
+    const escCell = (v) => {
+      const s = String(v ?? "");
+      if (targetFmt === "tsv") return s.replace(/\t/g, " ").replace(/\r?\n/g, " ");
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    return [headers, ...rows].map((r) => r.map(escCell).join(delim)).join("\n");
+  }
+
+  if (targetFmt === "json") {
+    const objs = rows.map((r) => {
+      const o = {};
+      headers.forEach((h, i) => {
+        o[h] = opts.autoType !== false ? _coerceScalar(r[i] ?? "") : (r[i] ?? "");
+      });
+      return o;
+    });
+    return JSON.stringify(objs, null, 2);
+  }
+
+  if (targetFmt === "html") {
+    const thead = `  <thead>\n    <tr>${headers.map((h) => `<th>${_escHtmlMd(h)}</th>`).join("")}</tr>\n  </thead>`;
+    const tbody = `  <tbody>\n${rows
+      .map((r) => `    <tr>${r.map((c) => `<td>${_escHtmlMd(c)}</td>`).join("")}</tr>`)
+      .join("\n")}\n  </tbody>`;
+    return `<table>\n${thead}\n${tbody}\n</table>`;
+  }
+
+  if (targetFmt === "sql") {
+    const tblName = String(opts.tableName || "records").replace(/[^a-zA-Z0-9_]/g, "_") || "records";
+    const colsSql = headers.map((h) => `"${String(h).replace(/"/g, '""')}"`).join(", ");
+    return rows
+      .map((r) => {
+        const vals = r
+          .map((cell) => {
+            const c = _coerceScalar(cell ?? "");
+            if (c === null) return "NULL";
+            if (typeof c === "number") return String(c);
+            if (typeof c === "boolean") return c ? "TRUE" : "FALSE";
+            return `'${String(cell ?? "").replace(/'/g, "''")}'`;
+          })
+          .join(", ");
+        return `INSERT INTO ${tblName} (${colsSql}) VALUES (${vals});`;
+      })
+      .join("\n");
+  }
+
+  throw new Error(`不支援的目標表格格式：${targetFmt}`);
+}

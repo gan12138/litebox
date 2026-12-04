@@ -2696,3 +2696,24 @@ export function computeCoverCropRect(srcW, srcH, dstW, dstH) {
   const sy = Math.max(0, Math.floor((sh - cropH) / 2));
   return { sx, sy, sw: Math.min(cropW, sw - sx), sh: Math.min(cropH, sh - sy), dw: Math.round(dw), dh: Math.round(dh) };
 }
+
+/** 無裁切等比置中補邊相框幾何計算（0% VPS，支援留白比例與拍立得底部簽名區）。 */
+export function computeLetterboxLayout(srcW, srcH, dstW, dstH, padRatio = 0.06, polaroidExtraBottom = 0) {
+  const sw = Math.max(1, Number(srcW) || 1);
+  const sh = Math.max(1, Number(srcH) || 1);
+  const cw = Math.max(64, Math.round(Number(dstW) || 1080));
+  const ch = Math.max(64, Math.round(Number(dstH) || 1080));
+  const pad = Math.max(0, Math.min(0.25, Number(padRatio) || 0));
+  const padX = Math.round(cw * pad);
+  const padTop = Math.round(ch * pad);
+  const extraBot = Math.max(0, Math.min(Math.round(ch * 0.25), Math.round(Number(polaroidExtraBottom) || 0)));
+  const padBot = padTop + extraBot;
+  const availW = Math.max(16, cw - padX * 2);
+  const availH = Math.max(16, ch - padTop - padBot);
+  const scale = Math.min(availW / sw, availH / sh);
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const dx = Math.round((cw - dw) / 2);
+  const dy = Math.round(padTop + (availH - dh) / 2);
+  return { dx, dy, dw, dh, canvasW: cw, canvasH: ch, captionY: dy + dh + Math.round((ch - (dy + dh)) / 2) };
+}
