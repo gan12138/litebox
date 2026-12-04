@@ -72,27 +72,33 @@ async def _background_sweeper() -> None:
 
 
 def _refund_cancelled_job(job: JobRecord) -> None:
-    """當仍在排隊中尚未執行的任務被取消時，退還該使用者當日被扣減的配額。"""
-    if not job.quota_key or not job.quota_charge:
+    """當仍在排隊中尚未執行的任務被取消時，原子性退還一次該使用者當日被扣減的配額。"""
+    if not job.quota_key:
+        return
+    charge = job.claim_refund_charge()
+    if not charge:
         return
     db.refund_usage(
         job.quota_key,
-        server_jobs=int(job.quota_charge.get("server_jobs", 0)),
-        llm_jobs=int(job.quota_charge.get("llm_jobs", 0)),
-        llm_pages=int(job.quota_charge.get("llm_pages", 0)),
+        server_jobs=int(charge.get("server_jobs", 0)),
+        llm_jobs=int(charge.get("llm_jobs", 0)),
+        llm_pages=int(charge.get("llm_pages", 0)),
         day=job.quota_day or None,
     )
 
 
 def _refund_failed_non_llm_job(job: JobRecord) -> None:
-    """非外部付費 LLM 任務若於處理過程失敗或被中止，自動退還當日 server_jobs 次數避免使用者白損額度。"""
+    """非外部付費 LLM 任務若於處理過程失敗或被中止，原子性退還一次當日 server_jobs 次數避免使用者白損額度。"""
     if not job.quota_key or not job.quota_charge:
         return
     if int(job.quota_charge.get("llm_jobs", 0)) > 0:
         return
+    charge = job.claim_refund_charge()
+    if not charge:
+        return
     db.refund_usage(
         job.quota_key,
-        server_jobs=int(job.quota_charge.get("server_jobs", 0)),
+        server_jobs=int(charge.get("server_jobs", 0)),
         day=job.quota_day or None,
     )
 

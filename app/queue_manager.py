@@ -69,6 +69,22 @@ class JobRecord:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _active_proc: Any = field(default=None, repr=False)
     _proc_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _quota_refunded: bool = field(default=False, repr=False)
+
+    def scrub_secrets(self) -> None:
+        """立即抹除記憶體中敏感選項（外部 API Key、PDF 密碼、塗黑個資清單），避免取消或結束後殘留。"""
+        if self.options:
+            self.options.pop("llm_config", None)
+            self.options.pop("pdf_password", None)
+            self.options.pop("redact_terms", None)
+
+    def claim_refund_charge(self) -> dict[str, int] | None:
+        """原子性單次領取待退還配額明細，確保任何併發取消／逾時／關機競態下最多退還一次。"""
+        with self._proc_lock:
+            if self._quota_refunded or not self.quota_charge:
+                return None
+            self._quota_refunded = True
+            return dict(self.quota_charge)
 
     def register_process(self, proc: Any) -> None:
         with self._proc_lock:
@@ -240,6 +256,7 @@ class SerialJobQueue:
             pj = self.jobs.get(jid)
             if pj and pj.status == "queued":
                 pj.status = "cancelled"
+                pj.scrub_secrets()
                 if self._on_cancel_queued:
                     try:
                         self._on_cancel_queued(pj)
@@ -539,6 +556,7 @@ class SerialJobQueue:
         self.storage.delete_job_dir(job_id)
         job.status = "deleted"
         job.output_path = None
+        job.scrub_secrets()
         if was_queued and self._on_cancel_queued:
             try:
                 self._on_cancel_queued(job)
@@ -666,6 +684,8 @@ class SerialJobQueue:
                     asyncio.to_thread(self._executor_fn, job),
                     timeout=rt.job_timeout_seconds,
                 )
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
                 output_path = Path(result["output_path"])
                 if not output_path.is_file():
                     raise RuntimeError("轉檔完成但找不到輸出檔案。")
@@ -720,11 +740,9 @@ class SerialJobQueue:
             finally:
                 job.unregister_process()
                 # 任務結束立刻抹除記憶體中的外部 API Key、PDF 密碼與個資塗黑關鍵字，絕不殘留
+                job.scrub_secrets()
                 extra_paths: list[Path] = []
                 if job.options:
-                    job.options.pop("llm_config", None)
-                    job.options.pop("pdf_password", None)
-                    job.options.pop("redact_terms", None)
                     extra_paths = [Path(p) for p in (job.options.pop("extra_input_paths", None) or [])]
                 # 轉檔完立刻刪除所有原始上傳檔，直接省下 50% 以上暫存空間！
                 for src_p in [job.input_path, *extra_paths]:

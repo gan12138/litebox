@@ -1011,6 +1011,21 @@
   4. **自動化驗證（`tests/test_stage63_barcode_and_json_studio.py`）**：於 JSC 數學驗證全部 107 組 Code 128 碼表與真實 ISBN-13 `978-0-14-300723-4`，驗證 JSON 語意 Diff 與 TypeScript 輸出，並以 Python `ast.parse()` 驗證生成的 Python `@dataclass` 語法完全合法。
 - **驗證結果**：24/24 測試通過（1.46s）。
 
+---
+
+## Stage 64：多使用者併發佇列、原子防重複退額、取消期機密抹除與 SQLite WAL 壓測
+
+- **時間**：2026-12-05 06:18 (+08:00)
+- **備份分支**：`backup/stage-64-concurrency-and-soak`
+- **目標**：封堵多使用者併發排程下的取消競態、重複退額與排隊取消殘留記憶體機密風險，並以 8 執行緒壓測驗證 SQLite WAL 與暫存目錄零殘留。
+- **核心變更**：
+  1. **原子單次退額鎖 `JobRecord.claim_refund_charge()`（`app/queue_manager.py`, `app/main.py`）**：以鎖保護 `_quota_refunded` 旗標，確保任何取消／逾時／失敗／關機競態下同一筆任務最多退還一次每日配額。
+  2. **排隊取消即時抹除記憶體機密 `JobRecord.scrub_secrets()`（`app/queue_manager.py`）**：於 `delete_job()`、`stop()` 與 `_worker_loop_run()` `finally:` 皆立即抹除 `llm_config`、`pdf_password` 與 `redact_terms`。
+  3. **執行中臨界取消競態防護（`app/queue_manager.py`）**：在 `_executor_fn` 返回後立刻二次檢查 `job.is_cancelled()`，避免剛完成瞬間取消仍錯誤標為 `done` 且殘留暫存檔。
+  4. **多執行緒併發壓測（`tests/test_stage64_stress_and_soak.py`）**：實測多身分（`admin > user > guest`）插隊排序與跨身分匿名隱私隔離、臨界取消與排隊取消零殘留、8 執行緒 45 次併發搶 30 筆配額精準放行 30 筆零鎖死錯誤，以及 `PRAGMA quick_check`。
+- **驗證結果**：17/17 測試通過（2.48s）。
+
+
 
 
 
