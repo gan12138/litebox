@@ -351,8 +351,13 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     is_compress = job.action == "compress"
 
     target_ext = normalize_ext(job.target_ext)
+    auto_promoted = ""
     if target_ext not in AUDIO_OUTPUT_EXTS:
-        raise ValueError(f"不支援的目標語音格式：.{target_ext}")
+        if is_compress:
+            auto_promoted = f"原 .{target_ext.upper()} 格式已改採高相容 .M4A 壓縮輸出"
+            target_ext = "m4a"
+        else:
+            raise ValueError(f"不支援的目標語音格式：.{target_ext}")
 
     stem = Path(job.original_filename).stem
     suffix_tag = "_compressed" if is_compress and target_ext == normalize_ext(job.source_ext) else ""
@@ -413,6 +418,8 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         raise RuntimeError(f"語音處理失敗：{reason}")
 
     notes = [format_note] if format_note else [preset["label"]]
+    if auto_promoted:
+        notes.insert(0, auto_promoted)
     if mono and "單聲道" not in " ".join(notes):
         notes.append("單聲道語音最佳化")
 

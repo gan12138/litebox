@@ -37,10 +37,24 @@ AUDIO_INPUT_EXTS = (
     "aif",
     "amr",
     "wma",
-    "webm",
-    "3gp",
 )
 AUDIO_OUTPUT_EXTS = ("mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "caf", "aiff")
+
+VIDEO_INPUT_EXTS = (
+    "mp4",
+    "mov",
+    "mkv",
+    "webm",
+    "avi",
+    "m4v",
+    "flv",
+    "wmv",
+    "ts",
+    "mpeg",
+    "mpg",
+    "3gp",
+)
+VIDEO_OUTPUT_EXTS = ("mp4", "webm", "mov", "mkv", "gif", "webp", "mp3", "m4a", "opus", "wav")
 
 DOC_INPUT_EXTS = ("pdf", "doc", "docx", "ppt", "pptx")
 DOC_OUTPUT_EXTS = ("pdf", "docx", "doc", "pptx", "ppt")
@@ -50,6 +64,8 @@ EXT_ALIASES = {
     "heif": "heic",
     "tif": "tiff",
     "aif": "aiff",
+    "m4v": "mp4",
+    "mpg": "mpeg",
 }
 
 
@@ -66,9 +82,11 @@ def classify_extension(ext: str) -> str:
         return "image"
     if raw in AUDIO_INPUT_EXTS:
         return "audio"
+    if raw in VIDEO_INPUT_EXTS:
+        return "video"
     raise ValueError(
         f"不支援的檔案格式「.{raw or '未知'}」。目前支援文件（PDF/DOC/DOCX/PPT/PPTX）、"
-        "照片（HEIC/JPG/PNG/WebP/AVIF 等）與語音（M4A/CAF/MP3/WAV/Opus 等）。"
+        "照片（HEIC/JPG/PNG/WebP/AVIF 等）、語音（M4A/CAF/MP3/WAV/Opus 等）與影片（MP4/MOV/MKV/WebM/AVI 等）。"
     )
 
 
@@ -153,6 +171,10 @@ def detect_capabilities() -> dict[str, Any]:
                 "inputs": list(AUDIO_INPUT_EXTS),
                 "outputs": list(AUDIO_OUTPUT_EXTS),
             },
+            "video": {
+                "inputs": list(VIDEO_INPUT_EXTS),
+                "outputs": list(VIDEO_OUTPUT_EXTS),
+            },
         },
     }
 
@@ -161,11 +183,14 @@ def execute_job(job: JobRecord) -> dict[str, Any]:
     from app.converters.audio_conv import process_audio
     from app.converters.doc_conv import process_document
     from app.converters.image_conv import process_image
+    from app.converters.video_conv import process_video
 
     if job.category == "image":
         return process_image(job)
     if job.category == "audio":
         return process_audio(job)
+    if job.category == "video":
+        return process_video(job)
     if job.category == "document":
         return process_document(job)
     raise ValueError(f"不支援的分類：{job.category}")

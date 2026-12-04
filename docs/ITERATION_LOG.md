@@ -18,3 +18,24 @@
   4. **上傳前置保護與 OOXML ZIP 炸彈防禦（`app/storage.py`, `app/converters/doc_conv.py`, `app/main.py`）**：上傳前先以 `Content-Length` 攔截超大檔案回 `413`；串流落盤後以輕量魔術字檢驗攔截偽裝成文件的可執行檔／HTML 腳本；`_compress_ooxml` 加入項目上限（5000）與解壓總量上限（256 MB）及路徑穿越檢驗。
   5. **執行中任務即時中止與孤兒行程樹清理（`app/queue_manager.py`, `app/converters/audio_conv.py`, `app/converters/doc_conv.py`）**：改用 `start_new_session=True` + `os.killpg` 確保逾時或取消時整組子行程徹底回收；`audio_conv.py` 改以非阻塞 `select` 讀取 FFmpeg 進度，避免異常串流死鎖；新增 `POST /api/jobs/{id}/cancel` 並讓管理端 `/api/admin/queue/{id}/cancel` 可直接中止執行中的任務。
   6. **零依賴 1C1G 系統資源遙測與 SQLite WAL 定期收斂（`app/system_health.py`, `app/db.py`）**：純標準庫回報主行程 RSS、容器 cgroup/系統 RAM、Swap、CPU Loadavg 與 OCR 子行程隔離狀態；背景排程與清空暫存時執行 `PRAGMA wal_checkpoint(TRUNCATE)`。
+
+---
+
+## Stage 2：影片轉換、壓縮、無損換殼與音軌提取引擎（1C1G 低載最佳化）
+- **狀態**：已完成（24/24 測試全數通過）
+- **備份分支**：`backup/stage-2-video-engine`
+- **自我審查發現與修復**：
+  - 發現上傳舊封裝（如 `.avi`/`.flv`/`.3gp` 或 `.amr`/`.wma` 音檔）並選擇「僅壓縮」時，因來源副檔名不在輸出白名單而報錯；已於 `video_conv.py` 與 `audio_conv.py` 改為自動升級輸出高相容 `.mp4` / `.m4a` 並附註提示。
+  - 新增無聲影片提取音軌前的前置偵測，回傳明確繁體中文提示；並為同格式無結構編輯的壓縮加入「不越壓越大」保護。
+- **目標**：讓輕匣正式支援常見影片格式互轉、壓縮、剪輯、動態 GIF/WebP 製作與影片抽音軌，同時透過極速無損換殼與單核低優先權排程守住 1C1G 效能上限。
+- **核心變更**：
+  1. **影片引擎 `app/converters/video_conv.py`**：
+     - 支援輸入：`mp4`, `mov`, `mkv`, `webm`, `avi`, `m4v`, `flv`, `wmv`, `ts`, `mpeg`, `mpg`, `3gp`。
+     - 支援輸出：影片封裝（`mp4`, `webm`, `mov`, `mkv`）、動圖（高品質自適應調色盤 `gif`、體積減 60–80% 的動態 `webp`）、音軌直接提取（`mp3`, `m4a`, `opus`, `wav`）。
+     - **無損極速換殼（`-c copy`）**：自動透過輕量探測判定編碼與封裝相容性，僅改外殼時幾乎 0% CPU 完成轉換，不相容時自動無縫退回轉碼。
+     - **1C1G 友善轉碼設定**：嚴格 `-threads 1` + `os.nice(12)` + `yuv420p` + 偶數解析度對齊；WebM 採用 VP8 realtime (`-cpu-used 6`) 避免單核卡死；提供 `remux` / `high (1080p)` / `balanced (720p)` / `small (480p)` / `tiny (360p)` 五檔預設。
+     - **附加功能與保護**：毫秒級 `-ss`/`-t` 剪輯、一鍵靜音（`-an`）、自訂高度/FPS 上限、動態 GIF 60 秒與重編碼最長片長守衛（`video_max_duration_seconds`，預設 600 秒，無損換殼與抽音軌放寬至 3600 秒）、即時進度含轉碼倍率（如 `1.8x`）及 0.5 秒響應強制中止。
+  2. **三層權限與佇列整合（`app/runtime_config.py`, `app/queue_manager.py`, `app/main.py`）**：
+     - 新增 `video` 分類：預設對註冊會員與管理員開放，未登入訪客預設關閉（管理員可熱切換），保護低階 VPS 免遭匿名影片轉碼濫用。
+     - 新增管理端動態設定 `video_max_duration_seconds`，並擴充 `/api/jobs` 接收 `max_height`、`trim_start`、`trim_end`、`mute_video`、`video_fps`。
+

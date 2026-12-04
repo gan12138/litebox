@@ -28,6 +28,7 @@ DEFAULT_CATEGORY_SECONDS = {
     "image": 4.0,
     "audio": 7.0,
     "document": 10.0,
+    "video": 25.0,
 }
 
 
@@ -188,6 +189,7 @@ class SerialJobQueue:
             "image": deque(maxlen=10),
             "audio": deque(maxlen=10),
             "document": deque(maxlen=10),
+            "video": deque(maxlen=10),
         }
 
     def _rt(self):

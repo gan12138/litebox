@@ -270,7 +270,7 @@ def _build_usage_summary(actor: Actor, policy: dict[str, Any]) -> dict[str, Any]
 
 
 def _category_label(cat: str) -> str:
-    return {"document": "文件", "image": "照片", "audio": "語音"}.get(cat, cat)
+    return {"document": "文件", "image": "照片", "audio": "語音", "video": "影片"}.get(cat, cat)
 
 
 # ------------------------------------------------------------------
@@ -482,6 +482,7 @@ async def system_info(actor: Actor = Depends(require_portal_access)) -> dict[str
             "ttl_minutes": rt.file_ttl_minutes,
             "max_queue_size": rt.max_queue_size,
             "job_timeout_seconds": rt.job_timeout_seconds,
+            "video_max_duration_seconds": rt.video_max_duration_seconds,
         },
         "llm": {
             "server_configured": bool(policy["can_use_preset_llm"]),
@@ -621,6 +622,11 @@ async def create_job(
     mono: str = Form(""),
     compress_output: bool = Form(False),
     pdf_mode: str = Form("auto"),
+    max_height: int = Form(0),
+    trim_start: str = Form(""),
+    trim_end: str = Form(""),
+    mute_video: bool = Form(False),
+    video_fps: int = Form(0),
     llm_provider: str = Form(""),
     llm_base_url: str = Form(""),
     llm_api_key: str = Form(""),
@@ -839,6 +845,11 @@ async def create_job(
             "mono": mono_val,
             "compress_output": bool(compress_output),
             "pdf_mode": clean_pdf_mode,
+            "max_height": max(0, int(max_height or 0)),
+            "trim_start": trim_start.strip(),
+            "trim_end": trim_end.strip(),
+            "mute_video": bool(mute_video),
+            "video_fps": max(0, int(video_fps or 0)),
             "llm_config": llm_cfg,
             "allow_ocr": bool(policy["allow_ocr"]),
             "allow_server_llm": bool(use_server_llm),

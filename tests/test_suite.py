@@ -1029,7 +1029,7 @@ def test_registration_invite_codes_and_multi_user_isolation(client: TestClient):
     # 驗證註冊會員取得更高的單檔上限（100 MB）與全部分類權限
     a_info = alice.get("/api/info").json()
     assert a_info["limits"]["max_file_size_mb"] == 100
-    assert set(a_info["policy"]["allowed_categories"]) == {"document", "image", "audio"}
+    assert set(a_info["policy"]["allowed_categories"]) == {"document", "image", "audio", "video"}
     assert a_info["policy"]["allow_ocr"] is True
 
     # 3. 多使用者任務與檔案隱私隔離

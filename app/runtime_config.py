@@ -11,7 +11,7 @@ from typing import Any
 from app.config import Settings, settings as default_settings
 from app.db import Database, mask_secret
 
-ALL_CATEGORIES = ("document", "image", "audio")
+ALL_CATEGORIES = ("document", "image", "audio", "video")
 VALID_REG_MODES = ("open", "invite", "closed")
 VALID_LLM_PROVIDERS = ("openai", "gemini", "anthropic")
 VALID_QUEUE_MODES = ("fifo", "priority")
@@ -67,7 +67,7 @@ class RuntimeConfig:
     require_email: bool = False
     user_max_file_size_mb: int = 100
     user_daily_jobs: int = 50  # 0 = 不限
-    user_allowed_categories: list[str] = field(default_factory=lambda: ["document", "image", "audio"])
+    user_allowed_categories: list[str] = field(default_factory=lambda: ["document", "image", "audio", "video"])
     user_allow_ocr: bool = True
     user_allow_byok_llm: bool = True
     user_default_preset_llm: bool = True
@@ -89,6 +89,7 @@ class RuntimeConfig:
     max_temp_dir_mb: int = 512
     min_free_disk_mb: int = 500
     job_timeout_seconds: int = 600
+    video_max_duration_seconds: int = 600
     max_queue_size: int = 12
     # 共用排隊模式設定（單一共享後端進程排程）
     queue_mode: str = "priority"  # fifo（先到先處理）| priority（管理員 > 會員 > 訪客）
@@ -147,6 +148,7 @@ class RuntimeConfig:
             "max_temp_dir_mb": self.max_temp_dir_mb,
             "min_free_disk_mb": self.min_free_disk_mb,
             "job_timeout_seconds": self.job_timeout_seconds,
+            "video_max_duration_seconds": self.video_max_duration_seconds,
             "max_queue_size": self.max_queue_size,
             "queue_mode": self.queue_mode,
             "queue_public_status": self.queue_public_status,
@@ -290,6 +292,7 @@ class RuntimeConfigManager:
             max_temp_dir_mb=_clamp_int(raw.get("max_temp_dir_mb"), base.max_temp_dir_mb, 64, 4096),
             min_free_disk_mb=_clamp_int(raw.get("min_free_disk_mb"), base.min_free_disk_mb, 100, 10240),
             job_timeout_seconds=_clamp_int(raw.get("job_timeout_seconds"), base.job_timeout_seconds, 30, 1800),
+            video_max_duration_seconds=_clamp_int(raw.get("video_max_duration_seconds"), 600, 30, 3600),
             max_queue_size=_clamp_int(raw.get("max_queue_size"), base.max_queue_size, 1, 50),
             queue_mode=q_mode,
             queue_public_status=_coerce_bool(raw.get("queue_public_status"), True),
@@ -343,6 +346,7 @@ class RuntimeConfigManager:
                 "max_temp_dir_mb": (64, 4096),
                 "min_free_disk_mb": (100, 10240),
                 "job_timeout_seconds": (30, 1800),
+                "video_max_duration_seconds": (30, 3600),
                 "max_queue_size": (1, 50),
                 "guest_max_pending_jobs": (1, 10),
                 "user_max_pending_jobs": (0, 20),

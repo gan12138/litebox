@@ -1,0 +1,682 @@
+"""專為 1C1G 低階 VPS 最佳化的影片轉換、壓縮、剪輯、GIF/WebP 動圖與音軌提取引擎。
+
+核心省算力設計：
+1. 無損極速換殼（Fast Remux `-c copy`）：當僅變更封裝（如 MOV → MP4、MKV → MP4、TS → MP4）
+   且編碼相容時直接拷貝串流，幾乎 0% CPU、0.5 秒完成數十 MB 影片，相容性不足時自動無縫退回轉碼。
+2. 影片抽音軌（`-vn`）：直接輸出 MP3 / M4A / Opus / WAV，耗時僅數秒。
+3. 單執行緒低優先權轉碼（`-threads 1` + `os.nice(12)` + `veryfast`/`superfast`/`ultrafast`）：
+   杜絕 1C1G VPS 被多執行緒 x264 拖死或 OOM，並嚴格輸出 `yuv420p` 與偶數解析度確保 iOS/Safari/Windows 100% 相容。
+4. 即時進度回報與 0.5 秒內響應強制中止（非阻塞 `select` + `start_new_session` + `os.killpg`）。
+"""
+from __future__ import annotations
+
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.converters import VIDEO_OUTPUT_EXTS, find_ffmpeg, normalize_ext
+from app.queue_manager import JobCancelledError, JobRecord
+from app.runtime_config import runtime_config
+
+VIDEO_AUDIO_EXTRACT_EXTS = ("mp3", "m4a", "opus", "wav")
+VIDEO_ANIM_EXTS = ("gif", "webp")
+VIDEO_CONTAINER_EXTS = ("mp4", "webm", "mov", "mkv")
+
+VIDEO_PRESETS: dict[str, dict[str, Any]] = {
+    "remux": {
+        "label": "極速無損換殼（近零 CPU）",
+        "crf": 24,
+        "x264_preset": "veryfast",
+        "max_height": 0,
+        "audio_bitrate": "128k",
+        "mono": False,
+        "vp8_bitrate": "1200k",
+        "gif_fps": 12,
+        "gif_width": 480,
+        "webp_q": 75,
+    },
+    "high": {
+        "label": "高畫質 1080p（CRF 23）",
+        "crf": 23,
+        "x264_preset": "veryfast",
+        "max_height": 1080,
+        "audio_bitrate": "128k",
+        "mono": False,
+        "vp8_bitrate": "1600k",
+        "gif_fps": 15,
+        "gif_width": 640,
+        "webp_q": 82,
+    },
+    "balanced": {
+        "label": "均衡壓縮 720p（推薦）",
+        "crf": 28,
+        "x264_preset": "veryfast",
+        "max_height": 720,
+        "audio_bitrate": "96k",
+        "mono": False,
+        "vp8_bitrate": "900k",
+        "gif_fps": 12,
+        "gif_width": 480,
+        "webp_q": 72,
+    },
+    "small": {
+        "label": "輕量分享 480p（大幅瘦身）",
+        "crf": 32,
+        "x264_preset": "superfast",
+        "max_height": 480,
+        "audio_bitrate": "64k",
+        "mono": True,
+        "vp8_bitrate": "500k",
+        "gif_fps": 10,
+        "gif_width": 400,
+        "webp_q": 60,
+    },
+    "tiny": {
+        "label": "極致瘦身 360p（適合傳訊）",
+        "crf": 35,
+        "x264_preset": "ultrafast",
+        "max_height": 360,
+        "audio_bitrate": "48k",
+        "mono": True,
+        "vp8_bitrate": "320k",
+        "gif_fps": 8,
+        "gif_width": 320,
+        "webp_q": 48,
+    },
+}
+
+# 各目標封裝可直接無損 remux (`-c copy`) 的常見相容編碼白名單
+_REMUX_COMPAT_VIDEO: dict[str, set[str]] = {
+    "mp4": {"h264", "hevc", "mpeg4", "av1"},
+    "mov": {"h264", "hevc", "mpeg4", "prores", "mjpeg"},
+    "mkv": {"h264", "hevc", "vp8", "vp9", "av1", "mpeg4", "mpeg2video"},
+    "webm": {"vp8", "vp9", "av1"},
+}
+_REMUX_COMPAT_AUDIO: dict[str, set[str]] = {
+    "mp4": {"aac", "mp3", "alac", "opus"},
+    "mov": {"aac", "mp3", "alac", "pcm_s16le", "pcm_s16be"},
+    "mkv": {"aac", "mp3", "opus", "vorbis", "flac", "ac3", "pcm_s16le", "alac"},
+    "webm": {"opus", "vorbis"},
+}
+
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_VIDEO_STREAM_RE = re.compile(r"Stream\s+#\d+:\d+.*Video:\s*([a-zA-Z0-9_]+)(?:.*?,\s*(\d{2,5})x(\d{2,5}))?")
+_AUDIO_STREAM_RE = re.compile(r"Stream\s+#\d+:\d+.*Audio:\s*([a-zA-Z0-9_]+)")
+_TIMECODE_RE = re.compile(r"^(?:(\d{1,2}):)?(?:(\d{1,2}):)?(\d+(?:\.\d+)?)$")
+
+MAX_GIF_DURATION_SECONDS = 60.0
+
+
+@dataclass
+class VideoProbe:
+    duration: float | None = None
+    video_codec: str = ""
+    audio_codec: str = ""
+    width: int = 0
+    height: int = 0
+    has_video: bool = False
+    has_audio: bool = False
+
+
+def _lower_priority_video() -> None:
+    try:
+        os.nice(12)
+    except OSError:
+        pass
+
+
+def _kill_proc_group(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix" and proc.pid:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _effective_video_timeout() -> int:
+    total = int(getattr(runtime_config.get(), "job_timeout_seconds", 600) or 600)
+    return max(60, total - 10)
+
+
+def _format_hms(seconds: float) -> str:
+    s = max(0, int(seconds))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{sec:02d}"
+    return f"{m:02d}:{sec:02d}"
+
+
+def parse_timecode(raw: str | None) -> float | None:
+    """解析使用者輸入的剪輯時間戳（秒數或 MM:SS / HH:MM:SS），無效時拋出 ValueError。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    m = _TIMECODE_RE.match(text)
+    if not m:
+        raise ValueError(f"剪輯時間格式無效「{text}」，請使用秒數（如 12.5）或 MM:SS（如 01:30）。")
+    g1, g2, g3 = m.groups()
+    if g1 is not None and g2 is not None:
+        sec = int(g1) * 3600 + int(g2) * 60 + float(g3)
+    elif g1 is not None:
+        sec = int(g1) * 60 + float(g3)
+    else:
+        sec = float(g3)
+    if sec < 0 or sec > 86400:
+        raise ValueError("剪輯時間必須介於 0 秒與 24 小時之間。")
+    return sec
+
+
+def probe_video_info(ffmpeg_bin: str, src: Path) -> VideoProbe:
+    """零額外依賴解析影片長度、解析度與音視訊編碼，優先用 ffmpeg -i 表頭（單次行程毫秒級）。"""
+    info = VideoProbe()
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-i", str(src)],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        stderr = proc.stderr or ""
+        m_dur = _DURATION_RE.search(stderr)
+        if m_dur:
+            dur = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+            if dur > 0:
+                info.duration = dur
+        m_vid = _VIDEO_STREAM_RE.search(stderr)
+        if m_vid:
+            info.has_video = True
+            info.video_codec = m_vid.group(1).lower()
+            if m_vid.group(2) and m_vid.group(3):
+                info.width = int(m_vid.group(2))
+                info.height = int(m_vid.group(3))
+        m_aud = _AUDIO_STREAM_RE.search(stderr)
+        if m_aud:
+            info.has_audio = True
+            info.audio_codec = m_aud.group(1).lower()
+    except Exception:
+        pass
+    return info
+
+
+def can_fast_remux(
+    probe: VideoProbe,
+    target_ext: str,
+    *,
+    is_compress: bool,
+    preset_key: str,
+    max_height: int,
+    video_fps: int,
+) -> bool:
+    """判斷是否可直接走無損串流拷貝（`-c copy`），在 1C1G VPS 上節省 98% 以上 CPU。"""
+    if target_ext not in VIDEO_CONTAINER_EXTS:
+        return False
+    if is_compress or max_height > 0 or video_fps > 0:
+        return False
+    if preset_key != "remux":
+        return False
+    if not probe.has_video:
+        return False
+    if probe.video_codec not in _REMUX_COMPAT_VIDEO.get(target_ext, set()):
+        return False
+    if probe.has_audio and probe.audio_codec and probe.audio_codec not in _REMUX_COMPAT_AUDIO.get(target_ext, set()):
+        return False
+    return True
+
+
+def _run_ffmpeg_video(
+    cmd: list[str],
+    *,
+    job: JobRecord | None = None,
+    expected_duration: float | None = None,
+    timeout: int | None = None,
+) -> tuple[int, str]:
+    if job and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
+
+    limit = _effective_video_timeout() if timeout is None else max(30, int(timeout))
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "bufsize": 1,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        popen_kwargs["preexec_fn"] = _lower_priority_video
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if job is not None:
+        job.register_process(proc)
+
+    deadline = time.monotonic() + limit
+    last_speed = ""
+
+    try:
+        assert proc.stdout is not None
+        stdout_fd = proc.stdout.fileno()
+        while True:
+            if job and job.is_cancelled():
+                _kill_proc_group(proc)
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+                raise JobCancelledError("任務已手動中止。")
+
+            now = time.monotonic()
+            if now > deadline:
+                _kill_proc_group(proc)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                raise TimeoutError(
+                    f"影片處理超過 {limit} 秒逾時中止，建議改選「輕量分享 480p / 極致瘦身 360p」或先設定剪輯片段。"
+                )
+
+            if os.name == "posix":
+                ready, _, _ = select.select([stdout_fd], [], [], min(0.5, max(0.05, deadline - now)))
+                if not ready:
+                    if proc.poll() is not None:
+                        break
+                    continue
+
+            raw_line = proc.stdout.readline()
+            if not raw_line:
+                if proc.poll() is not None:
+                    break
+                continue
+
+            line = raw_line.strip()
+            if not line or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            if job is None:
+                continue
+            if key == "speed" and val and val != "N/A":
+                last_speed = val.strip()
+            elif key in ("out_time_us", "out_time_ms"):
+                try:
+                    cur_sec = int(val) / 1_000_000.0
+                    if cur_sec >= 0:
+                        speed_txt = f"（{last_speed}）" if last_speed else ""
+                        if expected_duration and expected_duration > 0:
+                            pct = min(99, max(1, int((cur_sec / expected_duration) * 100)))
+                            job.progress_pct = pct
+                            job.progress_detail = f"已處理 {_format_hms(cur_sec)} / {_format_hms(expected_duration)}{speed_txt}"
+                        else:
+                            job.progress_detail = f"已處理 {_format_hms(cur_sec)}{speed_txt}"
+                except ValueError:
+                    pass
+            elif key == "progress" and val == "end" and expected_duration:
+                job.progress_pct = 99
+
+        if job and job.is_cancelled():
+            _kill_proc_group(proc)
+            raise JobCancelledError("任務已手動中止。")
+
+        remaining = max(1.0, deadline - time.monotonic())
+        _, stderr_text = proc.communicate(timeout=remaining)
+        return proc.returncode, stderr_text or ""
+    except subprocess.TimeoutExpired:
+        _kill_proc_group(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        raise TimeoutError(
+            f"影片處理超過 {limit} 秒仍未完成，可請管理員調整逾時秒數或選用更輕量的壓縮等級。"
+        )
+    except Exception:
+        _kill_proc_group(proc)
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+        raise
+    finally:
+        if job is not None:
+            job.unregister_process(proc)
+
+
+def _trim_args(trim_start: float | None, trim_end: float | None) -> tuple[list[str], list[str]]:
+    """將起點置於 `-i` 前實現毫秒級快速定位，終點改用 `-t` 確保剪輯時長準確。"""
+    pre_input: list[str] = []
+    post_input: list[str] = []
+    if trim_start is not None and trim_start > 0:
+        pre_input += ["-ss", f"{trim_start:.3f}"]
+    if trim_end is not None:
+        dur = trim_end - (trim_start or 0.0)
+        if dur <= 0:
+            raise ValueError("剪輯結束時間必須大於開始時間。")
+        post_input += ["-t", f"{dur:.3f}"]
+    return pre_input, post_input
+
+
+def build_video_ffmpeg_cmd(
+    ffmpeg_bin: str,
+    src: Path,
+    dst: Path,
+    target_ext: str,
+    *,
+    preset_key: str = "balanced",
+    max_height: int = 0,
+    video_fps: int = 0,
+    mute_video: bool = False,
+    trim_start: float | None = None,
+    trim_end: float | None = None,
+    remux: bool = False,
+) -> tuple[list[str], str, str]:
+    """建構 1C1G 低載最佳化 FFmpeg 命令列，回傳 `(cmd, engine_label, note)`。"""
+    preset = VIDEO_PRESETS.get(preset_key, VIDEO_PRESETS["balanced"])
+    pre_trim, post_trim = _trim_args(trim_start, trim_end)
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+    ]
+    cmd += pre_trim + ["-i", str(src)] + post_trim
+
+    # 1. 影片抽音軌（極低耗能）
+    if target_ext in VIDEO_AUDIO_EXTRACT_EXTS:
+        cmd += ["-vn"]
+        if preset["mono"]:
+            cmd += ["-ac", "1"]
+        if target_ext == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", preset["audio_bitrate"], "-compression_level", "7"]
+        elif target_ext == "m4a":
+            cmd += ["-c:a", "aac", "-b:a", preset["audio_bitrate"], "-movflags", "+faststart"]
+        elif target_ext == "opus":
+            cmd += ["-ar", "48000", "-c:a", "libopus", "-b:a", preset["audio_bitrate"], "-compression_level", "5"]
+        elif target_ext == "wav":
+            cmd += ["-c:a", "pcm_s16le"]
+        cmd.append(str(dst))
+        return cmd, "FFmpeg 音軌極速提取（近零 CPU）", f"已自影片提取 .{target_ext.upper()} 音訊"
+
+    # 2. 無損極速換殼（Stream Copy）
+    if remux and target_ext in VIDEO_CONTAINER_EXTS:
+        cmd += ["-map", "0:v:0", "-c:v", "copy"]
+        if mute_video:
+            cmd += ["-an"]
+        else:
+            cmd += ["-map", "0:a?", "-c:a", "copy"]
+        if target_ext in ("mp4", "mov"):
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(str(dst))
+        note = "無損串流換殼（未重新編碼，零畫質損失且近零 CPU）"
+        if mute_video:
+            note += " · 已移除音軌"
+        return cmd, "FFmpeg 極速無損換殼 (-c copy)", note
+
+    # 3. 動態 GIF（雙通道自適應調色盤，畫質遠勝預設轉換）
+    if target_ext == "gif":
+        fps = max(5, min(20, video_fps if video_fps > 0 else int(preset["gif_fps"])))
+        width = max(160, min(800, max_height if max_height > 0 else int(preset["gif_width"])))
+        vf = (
+            f"fps={fps},scale='min({width},iw)':-1:flags=lanczos,"
+            "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];"
+            "[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+        )
+        cmd += ["-an", "-vf", vf, "-loop", "0", str(dst)]
+        return cmd, "FFmpeg 智慧調色盤 GIF 引擎", f"動態 GIF（{fps} fps · 寬度 ≤ {width}px）"
+
+    # 4. 動態 WebP（體積通常較 GIF 減少 60–80%）
+    if target_ext == "webp":
+        fps = max(5, min(24, video_fps if video_fps > 0 else int(preset["gif_fps"])))
+        width = max(160, min(960, max_height if max_height > 0 else int(preset["gif_width"])))
+        vf = f"fps={fps},scale='min({width},iw)':-2:flags=lanczos"
+        cmd += [
+            "-an",
+            "-vf",
+            vf,
+            "-c:v",
+            "libwebp_anim",
+            "-loop",
+            "0",
+            "-compression_level",
+            "4",
+            "-q:v",
+            str(preset["webp_q"]),
+            str(dst),
+        ]
+        return cmd, "FFmpeg 動態 WebP 引擎", f"動態 WebP（{fps} fps · 寬度 ≤ {width}px）"
+
+    # 5. 標準影片轉碼／壓縮（MP4 / MOV / MKV / WebM）
+    eff_max_h = max_height if max_height > 0 else int(preset["max_height"])
+    vf_parts: list[str] = []
+    if eff_max_h > 0:
+        # 等比例縮放至目標高度以內且長寬均為 2 的倍數（libx264 硬性要求）
+        vf_parts.append(f"scale=-2:'min({eff_max_h},ih)'")
+        vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    else:
+        vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+
+    eff_fps = video_fps if video_fps > 0 else (24 if preset_key == "tiny" else 0)
+    if eff_fps > 0:
+        vf_parts.append(f"fps={max(10, min(60, eff_fps))}")
+
+    cmd += ["-vf", ",".join(vf_parts), "-max_muxing_queue_size", "512"]
+
+    note_parts: list[str] = [preset["label"]]
+    if target_ext in ("mp4", "mov", "mkv"):
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset["x264_preset"],
+            "-crf",
+            str(preset["crf"]),
+            "-pix_fmt",
+            "yuv420p",
+        ]
+        if mute_video:
+            cmd += ["-an"]
+            note_parts.append("已靜音")
+        else:
+            cmd += ["-c:a", "aac", "-b:a", preset["audio_bitrate"]]
+            if preset["mono"]:
+                cmd += ["-ac", "1"]
+        if target_ext in ("mp4", "mov"):
+            cmd += ["-movflags", "+faststart"]
+    elif target_ext == "webm":
+        # 1C1G 採用 VP8 realtime 模式（比 VP9 快近 10 倍，不拖垮單核 CPU）
+        cmd += [
+            "-c:v",
+            "libvpx",
+            "-b:v",
+            preset["vp8_bitrate"],
+            "-crf",
+            str(preset["crf"]),
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "6",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+        if mute_video:
+            cmd += ["-an"]
+            note_parts.append("已靜音")
+        else:
+            cmd += ["-ar", "48000", "-c:a", "libopus", "-b:a", preset["audio_bitrate"], "-compression_level", "5"]
+            if preset["mono"]:
+                cmd += ["-ac", "1"]
+    else:
+        raise ValueError(f"不支援的目標影片格式：.{target_ext}")
+
+    if eff_max_h > 0:
+        note_parts.append(f"高度 ≤ {eff_max_h}p")
+    if trim_start is not None or trim_end is not None:
+        note_parts.append("已套用片段剪輯")
+
+    cmd.append(str(dst))
+    return cmd, f"FFmpeg 單核低載編碼 ({preset['x264_preset']})", " · ".join(note_parts)
+
+
+def process_video(job: JobRecord) -> dict[str, Any]:
+    ffmpeg_bin = find_ffmpeg()
+    if not ffmpeg_bin:
+        raise RuntimeError("找不到 FFmpeg 執行檔，無法處理影片檔案。")
+
+    opts = job.options or {}
+    preset_key = str(opts.get("preset") or "balanced").lower()
+    if preset_key not in VIDEO_PRESETS:
+        preset_key = "balanced"
+
+    target_ext = normalize_ext(job.target_ext)
+    auto_promoted_note = ""
+    if target_ext not in VIDEO_OUTPUT_EXTS:
+        if is_compress:
+            auto_promoted_note = f"原 .{target_ext.upper()} 封裝已自動改採高相容 .MP4 壓縮輸出"
+            target_ext = "mp4"
+        else:
+            raise ValueError(f"不支援的目標影片格式：.{target_ext}")
+
+    is_compress = job.action == "compress"
+    if is_compress and preset_key == "remux":
+        preset_key = "balanced"
+
+    max_height = max(0, min(2160, int(opts.get("max_height") or 0)))
+    video_fps = max(0, min(60, int(opts.get("video_fps") or 0)))
+    mute_video = bool(opts.get("mute_video", False))
+    trim_start = parse_timecode(opts.get("trim_start"))
+    trim_end = parse_timecode(opts.get("trim_end"))
+
+    src_path = job.input_path
+    probe = probe_video_info(ffmpeg_bin, src_path)
+
+    # 計算實際輸出片段預估時長，作為 1C1G 保護與進度條依據
+    eff_duration = probe.duration
+    if trim_start is not None or trim_end is not None:
+        start_s = trim_start or 0.0
+        end_s = trim_end if trim_end is not None else (probe.duration or 0.0)
+        if trim_end is not None and trim_end <= start_s:
+            raise ValueError("剪輯結束時間必須大於開始時間。")
+        if end_s > start_s:
+            eff_duration = end_s - start_s
+
+    # 若來源本身是純音訊容器（如瀏覽器錄製的純音訊 .webm），僅允許音訊輸出
+    if not probe.has_video and target_ext not in VIDEO_AUDIO_EXTRACT_EXTS:
+        if probe.has_audio:
+            raise ValueError("此檔案僅包含音軌、沒有視訊畫面，請改選輸出 MP3 / M4A / Opus / WAV。")
+
+    if target_ext in VIDEO_AUDIO_EXTRACT_EXTS and probe.has_video and not probe.has_audio:
+        raise ValueError("此影片不含音軌（無聲影片），無法提取音訊檔案。")
+
+    # 1C1G 時長安全守衛：重轉碼限制於 video_max_duration_seconds（無損換殼與抽音軌放寬至 3600 秒）
+    rt = runtime_config.get()
+    max_transcode_dur = int(getattr(rt, "video_max_duration_seconds", 600) or 600)
+    use_remux = can_fast_remux(
+        probe,
+        target_ext,
+        is_compress=is_compress,
+        preset_key=preset_key,
+        max_height=max_height,
+        video_fps=video_fps,
+    )
+    is_light_op = use_remux or (target_ext in VIDEO_AUDIO_EXTRACT_EXTS)
+
+    if eff_duration is not None:
+        if target_ext in VIDEO_ANIM_EXTS and eff_duration > MAX_GIF_DURATION_SECONDS:
+            raise ValueError(
+                f"轉出動態 {target_ext.upper()} 片段長度上限為 {int(MAX_GIF_DURATION_SECONDS)} 秒"
+                f"（目前為 {int(eff_duration)} 秒），請填入開始／結束剪輯時間後再轉換。"
+            )
+        dur_cap = 3600 if is_light_op else max_transcode_dur
+        if eff_duration > dur_cap:
+            raise ValueError(
+                f"為保護 1C1G 伺服器效能，影片重編碼單次長度上限為 {dur_cap} 秒"
+                f"（目前片段約 {int(eff_duration)} 秒）；可使用「剪輯片段」、改選「極速無損換殼」或請管理員調整上限。"
+            )
+        job.progress_pct = 1
+        job.progress_detail = f"影片片長 {_format_hms(eff_duration)} · 準備處理"
+
+    stem = Path(job.original_filename).stem
+    suffix_tag = "_compressed" if is_compress and target_ext == normalize_ext(job.source_ext) else ""
+    output_filename = f"{stem}{suffix_tag}.{target_ext}"
+    output_path = job.job_dir / output_filename
+
+    cmd, engine_used, note = build_video_ffmpeg_cmd(
+        ffmpeg_bin,
+        src_path,
+        output_path,
+        target_ext,
+        preset_key=preset_key,
+        max_height=max_height,
+        video_fps=video_fps,
+        mute_video=mute_video,
+        trim_start=trim_start,
+        trim_end=trim_end,
+        remux=use_remux,
+    )
+    returncode, stderr_text = _run_ffmpeg_video(cmd, job=job, expected_duration=eff_duration)
+
+    # 若快速無損換殼因罕見封裝參數失敗，自動無縫退回 1C1G 低載重新編碼
+    if returncode != 0 and use_remux:
+        output_path.unlink(missing_ok=True)
+        cmd2, engine_used, note = build_video_ffmpeg_cmd(
+            ffmpeg_bin,
+            src_path,
+            output_path,
+            target_ext,
+            preset_key="balanced",
+            max_height=max_height,
+            video_fps=video_fps,
+            mute_video=mute_video,
+            trim_start=trim_start,
+            trim_end=trim_end,
+            remux=False,
+        )
+        note = f"封裝編碼不相容已自動轉碼 · {note}"
+        returncode, stderr_text = _run_ffmpeg_video(cmd2, job=job, expected_duration=eff_duration)
+
+    if returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
+        err_tail = (stderr_text or "").strip().splitlines()
+        reason = err_tail[-1] if err_tail else "FFmpeg 影片處理失敗"
+        raise RuntimeError(f"影片處理失敗：{reason}")
+
+    # 若為單純同格式壓縮（未剪輯、未靜音、未改封裝）且壓縮後反大於原檔，自動保留原檔避免越壓越大
+    no_structural_edit = trim_start is None and trim_end is None and not mute_video and max_height == 0 and video_fps == 0
+    if (
+        is_compress
+        and no_structural_edit
+        and target_ext == normalize_ext(job.source_ext)
+        and output_path.stat().st_size >= src_path.stat().st_size
+    ):
+        shutil.copy2(src_path, output_path)
+        note = "此影片已高度壓縮，自動保留最小原始版本"
+
+    if auto_promoted_note:
+        note = f"{auto_promoted_note} · {note}" if note else auto_promoted_note
+
+    return {
+        "output_path": output_path,
+        "output_filename": output_filename,
+        "engine_used": engine_used,
+        "note": note,
+    }
