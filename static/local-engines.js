@@ -2949,6 +2949,100 @@ function _fmtStamp(sec) {
   return `${mm}:${ss}`;
 }
 
+const _VIDEO_ASPECT_MAP = {
+  "9:16": [9, 16],
+  "1:1": [1, 1],
+  "16:9": [16, 9],
+  "4:3": [4, 3],
+};
+
+/**
+ * 計算影片空間變換（先旋轉 90/180/270° → 鏡像翻轉 → 目標比例置中裁切 → 雙向安全縮放）
+ * 的完整像素幾何計畫（與後端 FFmpeg video_conv.py 順序 100% 一致，可零 DOM 驗證）。
+ */
+export function computeVideoSpatialPlan(vw, vh, opts = {}) {
+  const srcW = Math.max(16, Math.round(Number(vw) || 0));
+  const srcH = Math.max(16, Math.round(Number(vh) || 0));
+  const rawRot = ((Math.round(Number(opts.rotateDeg) || 0) % 360) + 360) % 360;
+  const rotateDeg = [0, 90, 180, 270].includes(rawRot) ? rawRot : 0;
+  const flip = opts.flip === "hflip" || opts.flip === "vflip" ? opts.flip : "";
+  const aspect = _VIDEO_ASPECT_MAP[opts.aspect] ? opts.aspect : "";
+
+  // 旋轉後之中繼畫布尺寸
+  const stageW = rotateDeg === 90 || rotateDeg === 270 ? srcH : srcW;
+  const stageH = rotateDeg === 90 || rotateDeg === 270 ? srcW : srcH;
+
+  // 比例裁切（於旋轉翻轉後的座標系中置中裁切）
+  let crop = { sx: 0, sy: 0, sw: stageW, sh: stageH };
+  if (aspect) {
+    const [rw, rh] = _VIDEO_ASPECT_MAP[aspect];
+    const c = computeAspectCropRect(stageW, stageH, rw, rh, 50, 50);
+    crop = { sx: c.x, sy: c.y, sw: c.w, sh: c.h };
+  }
+
+  const maxWidth = Math.max(0, Math.round(Number(opts.maxWidth) || 0));
+  const maxHeight = Math.max(0, Math.round(Number(opts.maxHeight) || 0));
+  let scale = 1;
+  if (maxWidth > 0 && crop.sw > maxWidth) scale = Math.min(scale, maxWidth / crop.sw);
+  if (maxHeight > 0 && crop.sh > maxHeight) scale = Math.min(scale, maxHeight / crop.sh);
+  const clamped = clampCanvasDimensions(
+    Math.max(16, Math.round(crop.sw * scale)),
+    Math.max(16, Math.round(crop.sh * scale))
+  );
+
+  return {
+    srcW,
+    srcH,
+    rotateDeg,
+    flip,
+    aspect,
+    stageW,
+    stageH,
+    crop,
+    outWidth: clamped.width,
+    outHeight: clamped.height,
+    needsStage: rotateDeg !== 0 || Boolean(flip),
+  };
+}
+
+function _drawVideoFrameWithPlan(dstCtx, video, plan, dx, dy, dw, dh, stageCanvas) {
+  if (!plan.needsStage) {
+    dstCtx.drawImage(video, plan.crop.sx, plan.crop.sy, plan.crop.sw, plan.crop.sh, dx, dy, dw, dh);
+    return;
+  }
+  const sCtx = stageCanvas.getContext("2d");
+  sCtx.save();
+  sCtx.setTransform(1, 0, 0, 1, 0, 0);
+  sCtx.clearRect(0, 0, plan.stageW, plan.stageH);
+  sCtx.translate(plan.stageW / 2, plan.stageH / 2);
+  if (plan.flip === "hflip") sCtx.scale(-1, 1);
+  else if (plan.flip === "vflip") sCtx.scale(1, -1);
+  if (plan.rotateDeg) sCtx.rotate((plan.rotateDeg * Math.PI) / 180);
+  sCtx.drawImage(video, -plan.srcW / 2, -plan.srcH / 2, plan.srcW, plan.srcH);
+  sCtx.restore();
+  dstCtx.drawImage(stageCanvas, plan.crop.sx, plan.crop.sy, plan.crop.sw, plan.crop.sh, dx, dy, dw, dh);
+}
+
+async function _seekVideoSafe(video, targetSec) {
+  const ts = Math.max(0, Number(targetSec) || 0);
+  // 防止 Safari/WebKit 在 currentTime 已等於目標時間點（如首幀 0s）時不觸發 onseeked 導致 8 秒逾時
+  if (video.readyState >= 2 && Math.abs((video.currentTime || 0) - ts) < 0.002) {
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
+    video.onseeked = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    video.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("抽幀解碼失敗"));
+    };
+    video.currentTime = ts;
+  });
+}
+
 export async function createVideoStoryboardLocally(file, options = {}) {
   const url = URL.createObjectURL(file);
   const video = document.createElement("video");
@@ -2962,6 +3056,7 @@ export async function createVideoStoryboardLocally(file, options = {}) {
   const quality = Math.max(0.55, Math.min(0.95, Number(options.quality) || 0.86));
 
   let canvas = null;
+  let stageCanvas = null;
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("影片載入逾時")), 12000);
@@ -2983,17 +3078,29 @@ export async function createVideoStoryboardLocally(file, options = {}) {
       throw new Error("無法讀取影片影像軌");
     }
 
+    const plan = computeVideoSpatialPlan(vw, vh, {
+      rotateDeg: options.rotateDeg,
+      flip: options.flip,
+      aspect: options.aspect,
+      maxWidth: 400,
+      maxHeight: 540,
+    });
     const pad = 14;
     const gap = 8;
     const headerH = 44;
-    const cellW = 400;
-    const cellH = Math.max(120, Math.min(540, Math.round((cellW * vh) / vw)));
+    const cellW = plan.outWidth;
+    const cellH = Math.max(120, plan.outHeight);
     const totalW = pad * 2 + cols * cellW + (cols - 1) * gap;
     const totalH = headerH + pad * 2 + rows * cellH + (rows - 1) * gap;
 
     canvas = document.createElement("canvas");
     canvas.width = totalW;
     canvas.height = totalH;
+    if (plan.needsStage) {
+      stageCanvas = document.createElement("canvas");
+      stageCanvas.width = plan.stageW;
+      stageCanvas.height = plan.stageH;
+    }
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(0, 0, totalW, totalH);
@@ -3006,29 +3113,25 @@ export async function createVideoStoryboardLocally(file, options = {}) {
     ctx.fillStyle = "#94a3b8";
     ctx.font = '500 13px "SF Mono", Menlo, monospace';
     ctx.textAlign = "right";
-    ctx.fillText(`${vw}×${vh} · ${_fmtStamp(dur)} · 3×3 分鏡`, totalW - pad, 28);
+    const spatialTag = [
+      plan.rotateDeg ? `${plan.rotateDeg}°` : "",
+      plan.flip === "hflip" ? "鏡像" : plan.flip === "vflip" ? "翻轉" : "",
+      plan.aspect || "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    ctx.fillText(`${vw}×${vh} · ${_fmtStamp(dur)} · 3×3 分鏡${spatialTag ? ` (${spatialTag})` : ""}`, totalW - pad, 28);
     ctx.textAlign = "left";
 
     const stamps = computeStoryboardTimestamps(dur, count, options.startSec || 0, options.endSec || 0);
     for (let i = 0; i < stamps.length; i++) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
-        video.onseeked = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        video.onerror = () => {
-          clearTimeout(timer);
-          reject(new Error("抽幀解碼失敗"));
-        };
-        video.currentTime = stamps[i];
-      });
+      await _seekVideoSafe(video, stamps[i]);
 
       const r = Math.floor(i / cols);
       const c = i % cols;
       const x = pad + c * (cellW + gap);
       const y = headerH + pad + r * (cellH + gap);
-      ctx.drawImage(video, x, y, cellW, cellH);
+      _drawVideoFrameWithPlan(ctx, video, plan, x, y, cellW, cellH, stageCanvas);
 
       // 單格時間戳微章
       const label = _fmtStamp(stamps[i]);
@@ -3044,6 +3147,7 @@ export async function createVideoStoryboardLocally(file, options = {}) {
     recordLocalSavings(file.size);
     return { blob, width: totalW, height: totalH, videoWidth: vw, videoHeight: vh, duration: dur };
   } finally {
+    releaseCanvas(stageCanvas);
     releaseCanvas(canvas);
     video.removeAttribute("src");
     video.load?.();
@@ -3095,6 +3199,7 @@ export async function createVideoGifLocally(file, options = {}) {
   video.playsInline = true;
   video.preload = "auto";
   let canvas = null;
+  let stageCanvas = null;
 
   try {
     await new Promise((resolve, reject) => {
@@ -3129,36 +3234,36 @@ export async function createVideoGifLocally(file, options = {}) {
     }
 
     const maxW = Math.max(180, Math.min(540, Number(options.maxWidth) || 400));
-    const scale = Math.min(1, maxW / vw);
-    const outDim = clampCanvasDimensions(Math.max(16, Math.round(vw * scale)), Math.max(16, Math.round(vh * scale)));
+    const maxH = Math.min(720, Math.round(maxW * 1.5));
+    const plan = computeVideoSpatialPlan(vw, vh, {
+      rotateDeg: options.rotateDeg,
+      flip: options.flip,
+      aspect: options.aspect,
+      maxWidth: maxW,
+      maxHeight: maxH,
+    });
 
     canvas = document.createElement("canvas");
-    canvas.width = outDim.width;
-    canvas.height = outDim.height;
+    canvas.width = plan.outWidth;
+    canvas.height = plan.outHeight;
+    if (plan.needsStage) {
+      stageCanvas = document.createElement("canvas");
+      stageCanvas.width = plan.stageW;
+      stageCanvas.height = plan.stageH;
+    }
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
     const frames = [];
     for (const ts of sched.timestamps) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
-        video.onseeked = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        video.onerror = () => {
-          clearTimeout(timer);
-          reject(new Error("抽幀解碼失敗"));
-        };
-        video.currentTime = ts;
-      });
-      ctx.drawImage(video, 0, 0, outDim.width, outDim.height);
-      const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, outDim.width, outDim.height).data);
+      await _seekVideoSafe(video, ts);
+      _drawVideoFrameWithPlan(ctx, video, plan, 0, 0, plan.outWidth, plan.outHeight, stageCanvas);
+      const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, plan.outWidth, plan.outHeight).data);
       frames.push({ rgba, delayMs: sched.delayMs });
     }
 
     const blob = encodeFn(frames, {
-      width: outDim.width,
-      height: outDim.height,
+      width: plan.outWidth,
+      height: plan.outHeight,
       delayMs: sched.delayMs,
       loop: 0,
       dither: true,
@@ -3166,13 +3271,14 @@ export async function createVideoGifLocally(file, options = {}) {
     recordLocalSavings(file.size);
     return {
       blob,
-      width: outDim.width,
-      height: outDim.height,
+      width: plan.outWidth,
+      height: plan.outHeight,
       frameCount: frames.length,
       fps: sched.fps,
       duration: sched.outSpan,
     };
   } finally {
+    releaseCanvas(stageCanvas);
     releaseCanvas(canvas);
     video.removeAttribute("src");
     video.load?.();

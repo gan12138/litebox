@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=23";
+} from "./local-engines.js?v=24";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -347,8 +347,8 @@ function canRunInBrowser(item) {
       Boolean(item.videoAspect) ||
       Boolean(item.videoFlip);
 
-    // 1) 影片 → 3×3 分鏡縮圖海報（.JPG，含剪輯區間）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
-    if (item.action === "convert" && tgt === "jpg" && !hasSpatialEdits) {
+    // 1) 影片 → 3×3 分鏡縮圖海報（.JPG，完整支援剪輯／旋轉／翻轉／比例裁切）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
+    if (item.action === "convert" && tgt === "jpg") {
       return true;
     }
     // 2) 影片 → 提取音軌（.WAV，≤ 80 MB）：直接於瀏覽器 Web Audio 原生解碼音軌！
@@ -362,8 +362,8 @@ function canRunInBrowser(item) {
     ) {
       return true;
     }
-    // 2.5) 短片（≤ 12 秒、≤ 40 MB）→ 動態 GIF：瀏覽器抽幀＋純 JS LZW 直接合成，省下 100% FFmpeg 算力！
-    if (item.action === "convert" && tgt === "gif" && !hasSpatialEdits && item.file.size <= 40 * 1024 * 1024) {
+    // 2.5) 短片（≤ 12 秒、≤ 40 MB）→ 動態 GIF（含剪輯／倍速／旋轉／翻轉／9:16 裁切）：瀏覽器抽幀＋純 JS LZW 直接合成，省下 100% FFmpeg 算力！
+    if (item.action === "convert" && tgt === "gif" && item.file.size <= 40 * 1024 * 1024) {
       const tStart = parseClientTimecodeSec(item.trimStart) || 0;
       const tEnd = parseClientTimecodeSec(item.trimEnd);
       const probedDur = Number(item.mediaMeta?.duration || 0);
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=40");
+        const mod = await import("./toolbox.js?v=41");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1880,6 +1880,9 @@ async function processItemLocally(item) {
         quality: qMap[item.preset] || 0.86,
         startSec: parseClientTimecodeSec(item.trimStart) || 0,
         endSec: parseClientTimecodeSec(item.trimEnd) || 0,
+        rotateDeg: Number(item.videoRotate || 0),
+        flip: item.videoFlip || "",
+        aspect: item.videoAspect || "",
       });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}_storyboard.jpg`;
@@ -1922,6 +1925,9 @@ async function processItemLocally(item) {
         speed: Number(item.videoSpeed || 1),
         fps: fpsMap[item.preset] || 10,
         maxWidth: Math.min(540, item.maxHeight ? Math.round(item.maxHeight * 1.1) : widthMap[item.preset] || 400),
+        rotateDeg: Number(item.videoRotate || 0),
+        flip: item.videoFlip || "",
+        aspect: item.videoAspect || "",
       });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}.gif`;

@@ -1624,6 +1624,25 @@
      - `litebox check` 正常、`litebox doctor` **0 fail / 0 warn**，冷啟動主行程 RSS **43.6 MB**、`ocr_isolated: true`。
 - **驗證結果**：268/268 全套測試通過（42.65s）。
 
+---
+
+## Stage 99：瀏覽器影片空間變換零上傳下放（旋轉／鏡像／9:16 裁切分鏡＆短片 GIF）＋Safari 首幀防逾時
+
+- **時間**：2026-12-05 07:48 (+08:00)
+- **備份分支**：`backup/stage-99-client-video-spatial-offload`
+- **目標**：讓啟用了順時針旋轉、左右／上下鏡像翻轉或 9:16 / 1:1 / 16:9 / 4:3 比例裁切的影片 3×3 分鏡海報與 ≤12 秒短片轉動態 GIF 亦全面於瀏覽器零上傳執行，進一步解放 1C1G VPS FFmpeg 負載，並消除 Safari 首幀抽幀逾時陷阱。
+- **核心變更**：
+  1. **統一影片空間變換純幾何引擎 `computeVideoSpatialPlan()`（`static/local-engines.js`）**：
+     - 嚴格對齊後端 `video_conv.py` 順序（先旋轉 90°/180°/270° → 翻轉 → 比例置中裁切 → 寬高雙向安全縮放），杜絕超窄長直片轉 GIF 撐爆手機記憶體；
+     - 單張可重用中繼 `stageCanvas` 於 `finally` 以 `releaseCanvas(stageCanvas)` 即時回收記憶體。
+  2. **修正 Safari/WebKit 首幀 8 秒抽幀逾時陷阱（`static/local-engines.js`）**：
+     - 新增 `_seekVideoSafe()`，當 `video.readyState >= 2` 且目標時間點已等於目前 `currentTime`（例如第 1 幀 `0s`）時直接繪製，避免 Safari 不觸發 `onseeked` 而白等 8 秒逾時。
+  3. **主工作台解除空間編輯退回伺服器限制與快取同步（`static/app.js`, `static/toolbox.js`, `static/index.html`, `static/sw.js`）**：
+     - 影片轉 `.JPG` 分鏡與 ≤12 秒轉 `.GIF` 全面放開旋轉／翻轉／比例裁切皆走本地零算力路徑，升級至 `litebox-shell-v72`（`app.js?v=68`, `local-engines.js?v=24`, `toolbox.js?v=41`）。
+  4. **自動化驗證（`tests/test_stage99_client_video_spatial_offload.py`）**：於 JSC 實測 90° 旋轉＋9:16、1:1、長直片 240×2000 雙向限縮（並於測試當場攔截並修正 `computeAspectCropRect()` `{x,y,w,h}` 鍵名映射 bug），同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：17/17 測試通過（0.70s）。
+
+
 
 
 
