@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
   <script src="/static/theme.js?v=1"></script>
 </head>
 <body>
@@ -572,7 +572,7 @@
             </label>
             <span id="pt-stamp-file-label" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
           </div>
-          <canvas id="pt-sign-canvas" width="440" height="136" style="max-width:100%; background:repeating-conic-gradient(rgba(148,163,184,0.14) 0% 25%, transparent 0% 50%) 50% / 14px 14px; border:1px dashed var(--border-strong, var(--border)); border-radius:8px; touch-action:none; cursor:crosshair; display:block;"></canvas>
+          <canvas id="pt-sign-canvas" width="440" height="136" style="max-width:100%; background:repeating-conic-gradient(rgba(148,163,184,0.14) 0% 25%, transparent 0% 50%) 50% / 14px 14px; border:1px dashed var(--border-strong, var(--border-crisp)); border-radius:8px; touch-action:none; cursor:crosshair; display:block;"></canvas>
         </div>
         <div id="pt-opt-redact" class="form-field hidden" style="grid-column: 1 / -1;">
           <label class="field-label" for="pt-redact-terms">永久塗黑關鍵字（以逗號或換行分隔，每詞至少 2 字元，處理完立刻從伺服器記憶體銷毀）</label>
@@ -679,6 +679,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=35"></script>
+  <script type="module" src="/static/app.js?v=36"></script>
 </body>
 </html>

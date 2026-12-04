@@ -2066,9 +2066,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 }
 
 .tb-cat-pills .chip-btn.active {
-  background: var(--accent);
+  background: var(--accent-cobalt);
   color: #ffffff;
-  border-color: var(--accent);
+  border-color: var(--accent-cobalt);
+}
+
+:root[data-theme="dark"] .tb-cat-pills .chip-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
 }
 
 @media (prefers-reduced-motion: reduce) {

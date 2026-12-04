@@ -669,26 +669,18 @@
   5. **自動化驗證（`tests/test_stage42_bg_remove_flip_repair.py`）**：實測真實 FFmpeg `hflip`、PDF 無損修復、JSC 驗證 BFS 保護封閉環內部白色與全圖去背、A4 300 DPI 精確換算。
 - **驗證結果**：13/13 測試通過（1.59s）。
 
+---
 
+## Stage 43：全端靜態稽核修復（未定義 CSS Token、無障礙標籤）＋永久全端一致性防呆守衛
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+- **時間**：2026-12-05 04:58 (+08:00)
+- **備份分支**：`backup/stage-43-fullstack-integrity`
+- **目標**：針對全專案前端與後端進行自動化靜態稽核，修復亮／暗主題下真實視覺缺漏與無障礙標籤錯配，並建立永久回歸測試守衛。
+- **核心變更**：
+  1. **修復未定義 CSS Custom Properties（`static/styles.css`, `static/index.html`, `static/toolbox.js`）**：
+     - 修正 `.tb-cat-pills .chip-btn.active` 誤用未定義 `var(--accent)` 導致亮色模式分類篩選鈕出現白字透明底之真實視覺缺陷，改為 `var(--accent-cobalt)` 並補上深色模式 `#2563eb` 高對比覆寫；
+     - 全面將 `index.html` 與 `toolbox.js` 內 26 處 `var(--border)` / `var(--text-muted)` 統一對應至真實設計 Token `var(--border-crisp)` / `var(--ink-muted)`。
+  2. **無障礙表單修正（`static/toolbox.js`）**：修正浮水印設定 `<label for="tb-wm-style">` 指向不存在 ID 的錯誤，對接至 `for="tb-wm-tiled"`。
+  3. **永久全端一致性守衛（`tests/test_stage43_fullstack_integrity.py`）**：新增 6 項自動化防線，永久檢查全站零未定義 CSS `var(--...)`、零重複 DOM `id`、零失效 `<label for>`、JS 靜態 `#id` 選擇器 100% 對應 DOM、24 項 PDF 工具與 30 項百寶箱頁籤／面板一對一對齊、前端 `/api/*` 路由皆存在於 FastAPI，以及後端 Python AST 零裸 `except:` 與零可變預設參數。
+  4. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`, `static/app.js`）**：同步升級至 `litebox-shell-v38`（`styles.css?v=13`, `app.js?v=36`, `toolbox.js?v=19`）。
+- **驗證結果**：全套 99/99 測試通過（32.61s）。

@@ -470,7 +470,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <input id="tb-wm-text" type="text" class="text-input" value="僅供核驗身分使用・他用無效" maxlength="60" />
         </div>
         <div class="form-field">
-          <label class="field-label" for="tb-wm-style">排版與旋轉</label>
+          <label class="field-label" for="tb-wm-tiled">排版與旋轉</label>
           <div style="display:flex; gap:6px;">
             <select id="tb-wm-tiled" class="select-input select-sm" style="flex:1;">
               <option value="1">全圖斜向平鋪防盜</option>
@@ -793,11 +793,11 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" id="tb-mockup-dl" class="btn btn-primary btn-sm" disabled>下載美化圖</button>
       </div>
       <div class="tb-controls-row" style="margin-top:8px;">
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           外距 <span id="tb-mockup-pad-val" class="mono">64</span>px
           <input type="range" id="tb-mockup-pad" min="16" max="160" value="64" step="8" style="vertical-align:middle;" />
         </label>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           圓角 <span id="tb-mockup-rad-val" class="mono">16</span>px
           <input type="range" id="tb-mockup-rad" min="0" max="40" value="16" step="2" style="vertical-align:middle;" />
         </label>
@@ -822,15 +822,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <option value="3x1">3×1 三聯橫幅（1800×800）</option>
           <option value="1x3">1×3 三格長貼（1080×1920）</option>
         </select>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           間距 <span id="tb-collage-gap-val" class="mono">16</span>px
           <input type="range" id="tb-collage-gap" min="0" max="48" value="16" step="4" style="vertical-align:middle;" />
         </label>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           圓角 <span id="tb-collage-rad-val" class="mono">12</span>px
           <input type="range" id="tb-collage-rad" min="0" max="36" value="12" step="2" style="vertical-align:middle;" />
         </label>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           底色
           <input type="color" id="tb-collage-bg" value="#ffffff" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
         </label>
@@ -840,7 +840,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-collage-status" class="tb-hint">請選取 2–4 張照片，自動置中裁切無變形合成，全程不離開瀏覽器。</div>
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
-        <canvas id="tb-collage-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border);"></canvas>
+        <canvas id="tb-collage-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
       </div>
     </div>
 
@@ -854,7 +854,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
             <button type="button" id="tb-jwt-run" class="btn btn-primary btn-sm">解碼檢視</button>
             <button type="button" id="tb-jwt-sample" class="btn btn-ghost btn-sm">載入範例</button>
           </div>
-          <pre id="tb-jwt-out" class="mono" style="margin-top:8px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--text-muted);"></pre>
+          <pre id="tb-jwt-out" class="mono" style="margin-top:8px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--ink-muted);"></pre>
         </div>
 
         <div class="sub-panel" style="margin-bottom:0;">
@@ -870,13 +870,13 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           </div>
           <div id="tb-cron-out" class="tb-hint" style="margin-top:8px;"></div>
 
-          <hr style="border:none; border-top:1px solid var(--border); margin:12px 0;" />
+          <hr style="border:none; border-top:1px solid var(--border-crisp); margin:12px 0;" />
           <strong style="font-size:13px;">URL 查詢參數解析</strong>
           <div style="display:flex; gap:6px; margin-top:6px;">
             <input id="tb-url-in" type="text" class="text-input mono" placeholder="https://example.com/search?q=輕匣&page=2" />
             <button type="button" id="tb-url-run" class="btn btn-subtle btn-sm">解析</button>
           </div>
-          <pre id="tb-url-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--text-muted);"></pre>
+          <pre id="tb-url-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--ink-muted);"></pre>
         </div>
       </div>
 
@@ -888,7 +888,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <button type="button" id="tb-re-run" class="btn btn-primary btn-sm">比對測試</button>
         </div>
         <textarea id="tb-re-text" rows="3" class="text-input mono" style="width:100%; margin-top:6px;" placeholder="輸入要測試的文字內容">發佈日期 2026-12-05，下次維護 2027-01-15。</textarea>
-        <pre id="tb-re-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; color:var(--text-muted);"></pre>
+        <pre id="tb-re-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; color:var(--ink-muted);"></pre>
       </div>
     </div>
 
@@ -932,7 +932,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <option value="circle">圓形頭像遮罩</option>
         </select>
         <input id="tb-fav-name" type="text" class="text-input" style="max-width:150px;" value="My Web App" placeholder="網站名稱" />
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           主題色
           <input type="color" id="tb-fav-color" value="#1d4ed8" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
         </label>
@@ -940,10 +940,10 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-fav-status" class="tb-hint">將一次產生 favicon.ico、16/32/180/192/512 PNG、site.webmanifest 與 HTML 標籤片段（零上傳）。</div>
       <div id="tb-fav-preview" class="hidden" style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:8px;">
-        <canvas id="tb-fav-c64" width="64" height="64" style="border-radius:10px; border:1px solid var(--border);"></canvas>
-        <canvas id="tb-fav-c32" width="32" height="32" style="border-radius:6px; border:1px solid var(--border);"></canvas>
-        <canvas id="tb-fav-c16" width="16" height="16" style="border-radius:3px; border:1px solid var(--border);"></canvas>
-        <pre id="tb-fav-snippet" class="mono" style="margin:0; font-size:11px; color:var(--text-muted); white-space:pre-wrap;"></pre>
+        <canvas id="tb-fav-c64" width="64" height="64" style="border-radius:10px; border:1px solid var(--border-crisp);"></canvas>
+        <canvas id="tb-fav-c32" width="32" height="32" style="border-radius:6px; border:1px solid var(--border-crisp);"></canvas>
+        <canvas id="tb-fav-c16" width="16" height="16" style="border-radius:3px; border:1px solid var(--border-crisp);"></canvas>
+        <pre id="tb-fav-snippet" class="mono" style="margin:0; font-size:11px; color:var(--ink-muted); white-space:pre-wrap;"></pre>
       </div>
     </div>
 
@@ -966,10 +966,10 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" id="tb-ps-dl" class="btn btn-primary btn-sm" disabled>下載成果</button>
       </div>
       <div class="tb-controls-row" style="margin-top:8px;">
-        <label style="font-size:12px; color:var(--text-muted);">亮度 <span id="tb-ps-b-val" class="mono">100</span>% <input type="range" id="tb-ps-bright" min="50" max="160" value="100" style="vertical-align:middle;" /></label>
-        <label style="font-size:12px; color:var(--text-muted);">對比 <span id="tb-ps-c-val" class="mono">100</span>% <input type="range" id="tb-ps-contrast" min="50" max="180" value="100" style="vertical-align:middle;" /></label>
-        <label style="font-size:12px; color:var(--text-muted);">飽和 <span id="tb-ps-s-val" class="mono">100</span>% <input type="range" id="tb-ps-sat" min="0" max="200" value="100" style="vertical-align:middle;" /></label>
-        <label style="font-size:12px; color:var(--text-muted);">復古 <span id="tb-ps-sep-val" class="mono">0</span>% <input type="range" id="tb-ps-sepia" min="0" max="100" value="0" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--ink-muted);">亮度 <span id="tb-ps-b-val" class="mono">100</span>% <input type="range" id="tb-ps-bright" min="50" max="160" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--ink-muted);">對比 <span id="tb-ps-c-val" class="mono">100</span>% <input type="range" id="tb-ps-contrast" min="50" max="180" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--ink-muted);">飽和 <span id="tb-ps-s-val" class="mono">100</span>% <input type="range" id="tb-ps-sat" min="0" max="200" value="100" style="vertical-align:middle;" /></label>
+        <label style="font-size:12px; color:var(--ink-muted);">復古 <span id="tb-ps-sep-val" class="mono">0</span>% <input type="range" id="tb-ps-sepia" min="0" max="100" value="0" style="vertical-align:middle;" /></label>
         <label class="inline-check"><input type="checkbox" id="tb-ps-gray" /><span>黑白</span></label>
         <label class="inline-check"><input type="checkbox" id="tb-ps-invert" /><span>反相</span></label>
         <label class="inline-check"><input type="checkbox" id="tb-ps-trim" /><span>去白邊</span></label>
@@ -977,7 +977,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-ps-status" class="tb-hint">本機即時渲染調色與精準像素縮放（0% VPS CPU）。</div>
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
-        <canvas id="tb-ps-canvas" class="hidden" style="max-width:100%; max-height:400px; border-radius:8px; border:1px solid var(--border);"></canvas>
+        <canvas id="tb-ps-canvas" class="hidden" style="max-width:100%; max-height:400px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
       </div>
     </div>
 
@@ -1043,7 +1043,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <textarea id="tb-du-text" rows="6" class="text-input mono" style="width:100%; margin-top:8px; resize:vertical;" placeholder="選檔自動產出 data:image/png;base64,... ，或貼上 Data-URI 點擊「還原下載」"></textarea>
       <div id="tb-du-img-wrap" class="hidden" style="margin-top:8px; text-align:center;">
-        <img id="tb-du-img" alt="Data-URI 預覽" style="max-width:100%; max-height:220px; border-radius:6px; border:1px solid var(--border);" />
+        <img id="tb-du-img" alt="Data-URI 預覽" style="max-width:100%; max-height:220px; border-radius:6px; border:1px solid var(--border-crisp);" />
       </div>
     </div>
 
@@ -1103,18 +1103,18 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           ＋ 選擇圖片（白底簽名／印章／Logo）
           <input type="file" id="tb-bg-input" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
         </label>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           去背色 <input type="color" id="tb-bg-color" value="#ffffff" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
         </label>
         <select id="tb-bg-mode" class="select-input select-sm" aria-label="去背模式">
           <option value="flood" selected>邊緣連通（保護主體內部白色）</option>
           <option value="global">全圖同色（適合簽名／紅印章內圈）</option>
         </select>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           容差 <span id="tb-bg-tol-val" class="mono">34</span>
           <input type="range" id="tb-bg-tol" min="4" max="120" value="34" style="vertical-align:middle;" />
         </label>
-        <label style="font-size:12px; color:var(--text-muted);">
+        <label style="font-size:12px; color:var(--ink-muted);">
           羽化 <span id="tb-bg-fea-val" class="mono">14</span>
           <input type="range" id="tb-bg-fea" min="0" max="40" value="14" style="vertical-align:middle;" />
         </label>
@@ -1122,7 +1122,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-bg-status" class="tb-hint">提示：點擊下方預覽圖任意背景像素即可吸取目標去背色，適合白紙拍簽名／印章秒做透明 PNG（0% VPS）。</div>
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
-        <canvas id="tb-bg-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; background:repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px; border:1px solid var(--border);"></canvas>
+        <canvas id="tb-bg-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; background:repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px; border:1px solid var(--border-crisp);"></canvas>
       </div>
     </div>
   `;
