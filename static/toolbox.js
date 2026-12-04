@@ -12,11 +12,13 @@ import {
   computeIdPhotoSheetLayout,
   computeMockupFrameLayout,
   decodeImageBitmapSafe,
+  decryptFileVaultLocally,
   drawWatermarkOnCanvas,
   encodeAudioBufferToWav,
   encodeCanvasToIco,
   encodeCanvasToPng8,
   encodePcmChannelsToWavBytes,
+  encryptFileVaultLocally,
   enhanceDocumentScanRgba,
   extractDominantPaletteFromRgba,
   findNonSilentRange,
@@ -29,7 +31,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=14";
+} from "./local-engines.js?v=15";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -171,15 +173,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 30 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 32 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 30 項工具（例：去背、碼率、斷行修復、個資脫敏、GIF、JWT）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 32 項工具（例：AES 加密、錄屏、去背、斷行修復、個資脫敏、GIF）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (30)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (32)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -206,6 +208,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
       <button type="button" class="tb-tab" data-tb="audio-merge" data-tb-cat="media" data-tb-kw="音訊 合併 串接 拼接 語音 podcast wav mp3">多段音訊合併</button>
       <button type="button" class="tb-tab" data-tb="video-frame" data-tb-cat="media" data-tb-kw="影片 封面 截圖 mp4 探測">影片封面截圖</button>
+      <button type="button" class="tb-tab" data-tb="screen-rec" data-tb-cat="media" data-tb-kw="螢幕 錄影 錄屏 教學 畫面 webm 視窗">本地螢幕錄影機</button>
       <button type="button" class="tb-tab" data-tb="subtitle" data-tb-cat="media" data-tb-kw="字幕 srt vtt lrc 歌詞 時間軸 調軸">字幕轉檔與調軸</button>
       <button type="button" class="tb-tab" data-tb="zip-lab" data-tb-cat="doc" data-tb-kw="zip 壓縮 解壓 檢視 打包">ZIP 檢視與打包</button>
       <button type="button" class="tb-tab" data-tb="csv-diff" data-tb-cat="doc" data-tb-kw="csv json 文字 比對 diff 字數 統計">CSV / 文字比對</button>
@@ -214,6 +217,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
+      <button type="button" class="tb-tab" data-tb="file-vault" data-tb-cat="dev" data-tb-kw="aes 加密 解密 檔案 保險箱 密碼 隱私 lbxenc gcm">AES 檔案加密保險箱</button>
       <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
       <button type="button" class="tb-tab" data-tb="unit-calc" data-tb-cat="dev" data-tb-kw="碼率 bitrate 檔案大小 容量 mb gb dpi 印刷 換算 傳輸">碼率・容量・DPI 換算</button>
       <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
@@ -1126,6 +1130,36 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
         <canvas id="tb-bg-canvas" class="hidden tb-checkerboard-canvas" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; border:1px solid var(--border-crisp);"></canvas>
       </div>
+    </div>
+
+    <!-- 31. 本地 AES-256-GCM 端對端檔案加密／解密保險箱 -->
+    <div class="tb-pane hidden" data-tb-pane="file-vault">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇檔案（任意格式或 .lbxenc）
+          <input type="file" id="tb-vault-input" hidden />
+        </label>
+        <input type="password" id="tb-vault-pw" class="text-input" placeholder="輸入加密／解密密碼（至少 4 字元）" autocomplete="new-password" style="flex:1 1 200px; min-width:0;" />
+        <button type="button" id="tb-vault-enc" class="btn btn-primary btn-sm" disabled>AES-256 加密 (.lbxenc)</button>
+        <button type="button" id="tb-vault-dec" class="btn btn-subtle btn-sm" disabled>解密還原原檔</button>
+      </div>
+      <div id="tb-vault-status" class="tb-hint">採用瀏覽器原生 Web Crypto（PBKDF2-SHA256 20 萬次迭代＋AES-256-GCM 含標頭驗證），檔案與密碼絕不離開裝置（0% VPS）。</div>
+    </div>
+
+    <!-- 32. 本地零上傳螢幕／視窗錄影機 -->
+    <div class="tb-pane hidden" data-tb-pane="screen-rec">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <label class="inline-check">
+          <input type="checkbox" id="tb-srec-audio" />
+          <span>同時錄製分頁／系統音訊</span>
+        </label>
+        <button type="button" id="tb-srec-start" class="btn btn-primary btn-sm">開始錄製螢幕</button>
+        <button type="button" id="tb-srec-stop" class="btn btn-danger btn-sm" disabled>停止錄製</button>
+        <button type="button" id="tb-srec-dl" class="btn btn-subtle btn-sm" disabled>下載錄影 (.WEBM)</button>
+        <span id="tb-srec-timer" class="mono" style="font-size:13px; color:var(--ink-secondary);">00:00</span>
+      </div>
+      <div id="tb-srec-status" class="tb-hint">免裝 OBS 直接於瀏覽器錄製螢幕／視窗／分頁示範影片（0% VPS），錄完可下載或拉至主工作台轉 MP4／GIF。</div>
+      <video id="tb-srec-video" class="hidden" controls playsinline style="margin-top:8px; max-width:100%; max-height:360px; border-radius:8px; border:1px solid var(--border-crisp);"></video>
     </div>
   `;
 
@@ -3812,6 +3846,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     if (!f) return;
     try {
       const rendered = await renderImageToCanvas(f, { maxDim: 2200 });
+      if (bgSrcCanvas) releaseCanvas(bgSrcCanvas);
       bgSrcCanvas = rendered.canvas;
       bgName = f.name.replace(/\.[^.]+$/, "");
       bgBytes = f.size;
@@ -3848,5 +3883,172 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     onSavingsUpdate?.();
     downloadBlob(blob, `${bgName}_transparent.png`);
     showToast(`已於本地匯出透明去背 PNG（${fmtBytes(blob.size)}）`);
+  });
+
+  // === 工具 31：AES-256-GCM 端對端檔案加密／解密保險箱（0% VPS） ===
+  const vaultInput = container.querySelector("#tb-vault-input");
+  const vaultPw = container.querySelector("#tb-vault-pw");
+  const vaultEncBtn = container.querySelector("#tb-vault-enc");
+  const vaultDecBtn = container.querySelector("#tb-vault-dec");
+  const vaultStatus = container.querySelector("#tb-vault-status");
+  let vaultFile = null;
+
+  const syncVaultButtons = () => {
+    const hasFile = Boolean(vaultFile);
+    const hasPw = (vaultPw.value || "").length > 0;
+    vaultEncBtn.disabled = !hasFile || (vaultPw.value || "").length < 4;
+    vaultDecBtn.disabled = !hasFile || !hasPw;
+  };
+
+  vaultInput.addEventListener("change", () => {
+    vaultFile = vaultInput.files?.[0] || null;
+    vaultInput.value = "";
+    if (!vaultFile) return;
+    const isEnc = /\.lbxenc$/i.test(vaultFile.name);
+    vaultStatus.textContent = `已選取「${vaultFile.name}」（${fmtBytes(vaultFile.size)}）— ${isEnc ? "偵測為 .lbxenc 加密檔，輸入密碼後點「解密還原原檔」" : "輸入至少 4 字元密碼後點「AES-256 加密」"}。`;
+    syncVaultButtons();
+  });
+  vaultPw.addEventListener("input", syncVaultButtons);
+
+  vaultEncBtn.addEventListener("click", async () => {
+    if (!vaultFile) return;
+    vaultEncBtn.disabled = true;
+    vaultDecBtn.disabled = true;
+    vaultStatus.textContent = "正在於瀏覽器執行 PBKDF2-SHA256 金鑰派生與 AES-256-GCM 加密…";
+    try {
+      const res = await encryptFileVaultLocally(vaultFile, vaultPw.value);
+      downloadBlob(res.blob, res.filename);
+      onSavingsUpdate?.();
+      vaultStatus.textContent = `加密完成！已下載 ${res.filename}（${fmtBytes(res.size)} · 0% VPS）。請妥善保存密碼，忘記無法找回。`;
+      showToast(`已於本地完成 AES-256 加密：${res.filename}`);
+    } catch (err) {
+      vaultStatus.textContent = `加密失敗：${err.message || "未知錯誤"}`;
+      showToast(err.message || "加密失敗", true);
+    } finally {
+      syncVaultButtons();
+    }
+  });
+
+  vaultDecBtn.addEventListener("click", async () => {
+    if (!vaultFile) return;
+    vaultEncBtn.disabled = true;
+    vaultDecBtn.disabled = true;
+    vaultStatus.textContent = "正在於瀏覽器驗證標頭與 AES-256-GCM 密文完整性…";
+    try {
+      const res = await decryptFileVaultLocally(vaultFile, vaultPw.value);
+      downloadBlob(res.blob, res.filename);
+      onSavingsUpdate?.();
+      vaultStatus.textContent = `解密並驗證完整性通過！已還原原檔「${res.filename}」（${fmtBytes(res.size)} · 0% VPS）。`;
+      showToast(`已解密還原：${res.filename}`);
+    } catch (err) {
+      vaultStatus.textContent = err.message || "解密失敗";
+      showToast(err.message || "解密失敗", true);
+    } finally {
+      syncVaultButtons();
+    }
+  });
+
+  // === 工具 32：本地零上傳螢幕／視窗錄影機（getDisplayMedia + MediaRecorder，0% VPS） ===
+  const srecAudioChk = container.querySelector("#tb-srec-audio");
+  const srecStartBtn = container.querySelector("#tb-srec-start");
+  const srecStopBtn = container.querySelector("#tb-srec-stop");
+  const srecDlBtn = container.querySelector("#tb-srec-dl");
+  const srecTimerEl = container.querySelector("#tb-srec-timer");
+  const srecStatusEl = container.querySelector("#tb-srec-status");
+  const srecVideoEl = container.querySelector("#tb-srec-video");
+  let srecStream = null;
+  let srecRecorder = null;
+  let srecChunks = [];
+  let srecBlob = null;
+  let srecUrl = null;
+  let srecTicker = null;
+  let srecStartedAt = 0;
+
+  const stopScreenRecordingCleanup = () => {
+    if (srecTicker) {
+      clearInterval(srecTicker);
+      srecTicker = null;
+    }
+    if (srecStream) {
+      srecStream.getTracks().forEach((t) => t.stop());
+      srecStream = null;
+    }
+    srecStartBtn.disabled = false;
+    srecStopBtn.disabled = true;
+  };
+
+  srecStartBtn.addEventListener("click", async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === "undefined") {
+      srecStatusEl.textContent = "此瀏覽器不支援螢幕錄製 API（建議改用桌面版 Chrome／Edge／Safari／Firefox）。";
+      showToast("此瀏覽器不支援螢幕錄製", true);
+      return;
+    }
+    try {
+      srecStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: Boolean(srecAudioChk.checked),
+      });
+      const mimeCandidates = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
+      const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+      srecChunks = [];
+      srecBlob = null;
+      srecDlBtn.disabled = true;
+      srecRecorder = mimeType
+        ? new MediaRecorder(srecStream, { mimeType, videoBitsPerSecond: 2_000_000 })
+        : new MediaRecorder(srecStream);
+
+      srecRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) srecChunks.push(ev.data);
+      };
+      srecRecorder.onstop = () => {
+        stopScreenRecordingCleanup();
+        if (!srecChunks.length) return;
+        srecBlob = new Blob(srecChunks, { type: srecRecorder.mimeType || "video/webm" });
+        if (srecUrl) URL.revokeObjectURL(srecUrl);
+        srecUrl = URL.createObjectURL(srecBlob);
+        srecVideoEl.src = srecUrl;
+        srecVideoEl.classList.remove("hidden");
+        srecDlBtn.disabled = false;
+        recordLocalSavings(srecBlob.size);
+        onSavingsUpdate?.();
+        srecStatusEl.textContent = `錄製完成（${fmtBytes(srecBlob.size)} · 0% VPS），可立即預覽或下載 .WEBM。`;
+        showToast(`螢幕錄影完成（${fmtBytes(srecBlob.size)}）`);
+      };
+
+      // 若使用者從系統浮動條點選「停止分享」，自動收尾輸出
+      srecStream.getVideoTracks().forEach((tr) => {
+        tr.addEventListener("ended", () => {
+          if (srecRecorder && srecRecorder.state !== "inactive") srecRecorder.stop();
+        });
+      });
+
+      srecRecorder.start(500);
+      srecStartedAt = Date.now();
+      srecTimerEl.textContent = "00:00";
+      srecTicker = setInterval(() => {
+        const sec = Math.floor((Date.now() - srecStartedAt) / 1000);
+        srecTimerEl.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+      }, 500);
+      srecStartBtn.disabled = true;
+      srecStopBtn.disabled = false;
+      srecStatusEl.textContent = "正在於本地錄製螢幕中（全程不連網上傳）…點「停止錄製」即可完成。";
+    } catch (err) {
+      stopScreenRecordingCleanup();
+      srecStatusEl.textContent = err?.name === "NotAllowedError" ? "已取消螢幕分享授權。" : err?.message || "無法啟動螢幕錄製";
+    }
+  });
+
+  srecStopBtn.addEventListener("click", () => {
+    if (srecRecorder && srecRecorder.state !== "inactive") {
+      srecRecorder.stop();
+    } else {
+      stopScreenRecordingCleanup();
+    }
+  });
+
+  srecDlBtn.addEventListener("click", () => {
+    if (!srecBlob) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    downloadBlob(srecBlob, `LiteBox_螢幕錄影_${stamp}.webm`);
   });
 }

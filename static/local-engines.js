@@ -2503,3 +2503,167 @@ export async function createVideoStoryboardLocally(file, options = {}) {
     URL.revokeObjectURL(url);
   }
 }
+
+// === 純瀏覽器端對端 AES-256-GCM 檔案加密保險箱（LBXV1 格式，PBKDF2-SHA256 200,000 次迭代 + Header AAD） ===
+export const VAULT_MAGIC_BYTES = new Uint8Array([0x4c, 0x42, 0x58, 0x56, 0x31]); // "LBXV1"
+export const VAULT_HEADER_LEN = 34; // 5B magic + 1B flags + 16B salt + 12B iv
+export const VAULT_PBKDF2_ITERATIONS = 200_000;
+
+function _utf8Encode(str) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str);
+  const enc = unescape(encodeURIComponent(str));
+  const out = new Uint8Array(enc.length);
+  for (let i = 0; i < enc.length; i++) out[i] = enc.charCodeAt(i);
+  return out;
+}
+
+function _utf8Decode(u8) {
+  if (typeof TextDecoder !== "undefined") return new TextDecoder("utf-8").decode(u8);
+  let bin = "";
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return decodeURIComponent(escape(bin));
+}
+
+export function packVaultPayload(fileName, mimeType, fileBytes) {
+  const bytes = fileBytes instanceof Uint8Array ? fileBytes : new Uint8Array(fileBytes);
+  const metaJson = JSON.stringify({
+    name: String(fileName || "file").slice(0, 240),
+    type: String(mimeType || "application/octet-stream").slice(0, 120),
+  });
+  const metaBytes = _utf8Encode(metaJson);
+  const out = new Uint8Array(4 + metaBytes.length + bytes.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, metaBytes.length, false);
+  out.set(metaBytes, 4);
+  out.set(bytes, 4 + metaBytes.length);
+  return out;
+}
+
+export function unpackVaultPayload(payloadBytes) {
+  const u8 = payloadBytes instanceof Uint8Array ? payloadBytes : new Uint8Array(payloadBytes);
+  if (u8.length < 6) throw new Error("解密後的檔案結構損毀或長度異常。");
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const metaLen = view.getUint32(0, false);
+  if (metaLen < 2 || metaLen > 4096 || 4 + metaLen > u8.length) {
+    throw new Error("解密後的中繼資料長度異常，檔案可能已損毀。");
+  }
+  const meta = JSON.parse(_utf8Decode(u8.subarray(4, 4 + metaLen)));
+  return {
+    filename: String(meta?.name || "decrypted_file"),
+    mimeType: String(meta?.type || "application/octet-stream"),
+    bytes: u8.subarray(4 + metaLen),
+  };
+}
+
+export function packVaultEnvelope(salt, iv, ciphertextBytes, flags = 1) {
+  const s = salt instanceof Uint8Array ? salt : new Uint8Array(salt);
+  const v = iv instanceof Uint8Array ? iv : new Uint8Array(iv);
+  const ct = ciphertextBytes instanceof Uint8Array ? ciphertextBytes : new Uint8Array(ciphertextBytes);
+  if (s.length !== 16) throw new Error("Salt 長度須為 16 bytes。");
+  if (v.length !== 12) throw new Error("IV 長度須為 12 bytes。");
+  const out = new Uint8Array(VAULT_HEADER_LEN + ct.length);
+  out.set(VAULT_MAGIC_BYTES, 0);
+  out[5] = flags & 0xff;
+  out.set(s, 6);
+  out.set(v, 22);
+  out.set(ct, VAULT_HEADER_LEN);
+  return out;
+}
+
+export function unpackVaultEnvelope(envelopeBytes) {
+  const u8 = envelopeBytes instanceof Uint8Array ? envelopeBytes : new Uint8Array(envelopeBytes);
+  if (u8.length < VAULT_HEADER_LEN + 16) {
+    throw new Error("此檔案不是有效的輕匣加密檔（.lbxenc），長度過短。");
+  }
+  for (let i = 0; i < VAULT_MAGIC_BYTES.length; i++) {
+    if (u8[i] !== VAULT_MAGIC_BYTES[i]) {
+      throw new Error("此檔案不是有效的輕匣加密檔（缺少 LBXV1 標頭）。");
+    }
+  }
+  const flags = u8[5];
+  if (flags !== 1) {
+    throw new Error(`不支援的加密封裝版本（flags=${flags}）。`);
+  }
+  return {
+    header: u8.subarray(0, VAULT_HEADER_LEN),
+    flags,
+    salt: u8.subarray(6, 22),
+    iv: u8.subarray(22, 34),
+    ciphertext: u8.subarray(VAULT_HEADER_LEN),
+  };
+}
+
+async function _deriveVaultAesKey(password, salt, usage) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error("目前連線環境不支援 Web Crypto API（請使用 HTTPS 或 localhost 開啟）。");
+  }
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    _utf8Encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: VAULT_PBKDF2_ITERATIONS, hash: "SHA-256" },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    [usage]
+  );
+}
+
+export async function encryptFileVaultLocally(file, password) {
+  const pw = String(password || "");
+  if (pw.length < 4) throw new Error("加密密碼請至少輸入 4 個字元。");
+  if (file.size > 150 * 1024 * 1024) throw new Error("單檔上限 150 MB，以避免超出瀏覽器記憶體上限。");
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const payload = packVaultPayload(file.name, file.type, rawBytes);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const header = new Uint8Array(VAULT_HEADER_LEN);
+  header.set(VAULT_MAGIC_BYTES, 0);
+  header[5] = 1;
+  header.set(salt, 6);
+  header.set(iv, 22);
+  const key = await _deriveVaultAesKey(pw, salt, "encrypt");
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: header },
+    key,
+    payload
+  );
+  const envelope = packVaultEnvelope(salt, iv, new Uint8Array(cipherBuf), 1);
+  recordLocalSavings(file.size);
+  return {
+    blob: new Blob([envelope], { type: "application/octet-stream" }),
+    filename: `${file.name}.lbxenc`,
+    size: envelope.length,
+  };
+}
+
+export async function decryptFileVaultLocally(file, password) {
+  const pw = String(password || "");
+  if (!pw) throw new Error("請輸入解密密碼。");
+  if (file.size > 160 * 1024 * 1024) throw new Error("檔案超過瀏覽器安全解密上限（160 MB）。");
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const env = unpackVaultEnvelope(rawBytes);
+  const key = await _deriveVaultAesKey(pw, env.salt, "decrypt");
+  let plainBuf;
+  try {
+    plainBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: env.iv, additionalData: env.header },
+      key,
+      env.ciphertext
+    );
+  } catch {
+    throw new Error("解密失敗：密碼不正確，或加密檔案曾遭竄改／損毀。");
+  }
+  const unpacked = unpackVaultPayload(new Uint8Array(plainBuf));
+  recordLocalSavings(file.size);
+  return {
+    blob: new Blob([unpacked.bytes], { type: unpacked.mimeType }),
+    filename: unpacked.filename,
+    mimeType: unpacked.mimeType,
+    size: unpacked.bytes.length,
+  };
+}

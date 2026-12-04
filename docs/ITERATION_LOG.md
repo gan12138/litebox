@@ -795,6 +795,23 @@
   4. **自動化驗證（`tests/test_stage50_auth_security_hardening.py`）**：實測不存在帳號仍執行 260,000 次 PBKDF2、12 個不同 IP 輪番撞庫第 13 IP 即遭 `429 + Retry-After` 攔截、公網偽造 `X-Forwarded-Proto` 無效，以及千次隨機 IP 洪流下限流表嚴格受限於 `_MAX_RATE_BUCKETS`。
 - **驗證結果**：9/9 測試通過（1.37s）。
 
+---
+
+## Stage 51：零算力百寶箱推升至 32 項（#31 Web Crypto AES-256-GCM 檔案加密保險箱＋#32 本地螢幕錄影機）
+
+- **時間**：2026-12-05 05:26 (+08:00)
+- **備份分支**：`backup/stage-51-file-vault-screen-rec`
+- **目標**：進一步擴展 0% VPS 算力的隱私與生產力場景——讓使用者免上傳即可為任意機密檔案加上端對端 AES-256-GCM 密碼鎖，並免裝軟體直接於瀏覽器錄製螢幕示範影片。
+- **核心變更**：
+  1. **#31 本地端對端 AES-256-GCM 檔案加密／解密保險箱（`static/local-engines.js`, `static/toolbox.js`）**：
+     - 設計 `LBXV1` 驗證加密二進位格式（5B 魔數 `"LBXV1"`＋1B 版本旗標＋16B 隨機 Salt＋12B 隨機 IV＋34B 標頭 AAD＋AES-256-GCM 密文與 128-bit 驗證標籤），採用瀏覽器原生 Web Crypto `PBKDF2-SHA256`（200,000 次迭代），支援任意檔案加密為 `.lbxenc` 並於解密時精準還原原始繁中檔名與 MIME 類型，密碼錯誤或遭竄改立即拒絕；
+     - 同步優化工具 #30 智慧去背替換原圖時即時 `releaseCanvas(bgSrcCanvas)`。
+  2. **#32 本地零上傳螢幕／視窗錄影機（`static/toolbox.js`）**：以 `navigator.mediaDevices.getDisplayMedia`＋`MediaRecorder`（WebM VP9/VP8）錄製螢幕／視窗／分頁與選配系統音訊，內建即時碼錶、停止分享自動收尾、內嵌播放器預覽與一鍵下載 `.webm`，0% VPS 資源。
+  3. **快取與 PWA 資訊同步（`static/sw.js`, `static/index.html`, `static/app.js`, `static/manifest.json`）**：升級至 `litebox-shell-v42`（`app.js?v=40`, `local-engines.js?v=15`, `toolbox.js?v=23`），PWA 捷徑同步更新為 32 項工具。
+  4. **自動化驗證（`tests/test_stage51_file_vault_and_screen_rec.py`）**：於 JSC 驗證 `LBXV1` 繁中檔名＋256-byte 二進位往返無損、截斷／魔數竄改／非法版本／異常中繼資料長度全數攔截，並確認 32 項頁籤與面板一對一對齊。
+- **驗證結果**：19/19 測試通過（1.35s）。
+
+
 
 
 
