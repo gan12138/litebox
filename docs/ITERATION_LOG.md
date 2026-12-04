@@ -1439,6 +1439,22 @@
   5. **跨語言自動化驗證（`tests/test_stage88_gif_gray_and_lifecycle.py`）**：於 JSC 驗證索引 252–255 精準命中，並由 Python Pillow 實地解碼雙幀動畫 GIF 驗收 `(48,48,48)` 與 `(224,224,224)` 零色偏。
 - **驗證結果**：24/24 測試通過（1.63s）。
 
+---
+
+## Stage 89：PDF 瑞士刀擴充至 36 項（#35 智慧自動生成階層目錄書籤＋#36 表單欄位與註解永久扁平化鎖定）
+
+- **時間**：2026-12-05 07:18 (+08:00)
+- **備份分支**：`backup/stage-89-pdf-bookmarks-and-flatten`
+- **目標**：解決無目錄長篇論文／手冊閱讀不易以及填寫完 PDF 表單／螢光筆寄出後跨裝置跑版或遭竄改兩大痛點，純 PyMuPDF 毫秒級無損完成，將全站推升至 **82 項專精工具（36 項 PDF＋46 項本地零算力）**。
+- **核心變更**：
+  1. **#35 智慧自動生成階層目錄書籤（`auto_bookmarks`）（`app/converters/pdf_tools.py`, `static/index.html`）**：
+     - 掃描頁面文字層以字數加權中位數決定正文基準字級，結合大於正文 1.18× 字級與中英章節編號模式（`第X章`/`Chapter`/`1.1`），自動分群為 1–3 層可點選階層大綱並嚴格遵守 PDF 合法父子層級規則，無損寫入 `doc.set_toc()`（上限 500 頁／400 書籤）。
+  2. **#36 表單欄位與註解永久扁平化鎖定（`flatten_annotations`）（`app/converters/pdf_tools.py`, `static/index.html`）**：
+     - 呼叫 PyMuPDF 原生 `doc.bake(annots=True, widgets=True)` 將互動表單填寫值、螢光筆與手寫註解永久烙印進靜態向量頁流，零畫質損耗且於 Windows / macOS / iOS / Android 顯示 100% 一致不跑版、不可再竄改。
+  3. **快取與 PWA 資訊同步（`static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v65`（`app.js?v=61`），同步為「36 項 PDF 瑞士刀＋46 項瀏覽器本地零算力百寶箱」。
+  4. **自動化驗證（`tests/test_stage89_pdf_bookmarks_and_flatten.py`）**：透過真實 `TestClient` 端到端驗證 3 頁文件精準產出 4 項兩層目錄書籤，以及表單欄位＋螢光筆扁平化後 `widgets == 0`、`annots == 0` 且填寫文字永久保留；並於測試階段即時修正 `_open_pdf_unlocked` 函式名稱。
+- **驗證結果**：18/18 測試通過（1.75s）。
+
 
 
 

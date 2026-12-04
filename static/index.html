@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (34)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (36)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -463,9 +463,11 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="compare_diff" data-pdf-cat="export"><strong>雙檔文字比對</strong><span>逐頁找出新版增刪差異</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="flatten_text" data-pdf-cat="export"><strong>提取純文字 TXT</strong><span>逐頁匯出乾淨文字稿</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_toc_links" data-pdf-cat="export"><strong>目錄與超連結總覽</strong><span>抽取階層書籤與全部網址</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="auto_bookmarks" data-pdf-cat="pages"><strong>自動生成目錄書籤</strong><span>依標題字級建立可點選大綱</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt" data-pdf-cat="security"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt" data-pdf-cat="security"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="sign_stamp" data-pdf-cat="security"><strong>電子簽名 / 蓋章</strong><span>手寫透明簽名板或印章</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="flatten_annotations" data-pdf-cat="security"><strong>表單／註解扁平化</strong><span>永久鎖定填寫表單與螢光筆</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="redact_text" data-pdf-cat="security"><strong>敏感字詞塗黑</strong><span>永久抹除文字防複製外洩</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image" data-pdf-cat="export"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_images_zip" data-pdf-cat="export"><strong>逐頁轉圖打包</strong><span>最多 40 頁打包 ZIP</span></button>
@@ -785,6 +787,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=60"></script>
+  <script type="module" src="/static/app.js?v=61"></script>
 </body>
 </html>

@@ -64,6 +64,8 @@ VALID_PDF_TOOLS = (
     "add_margins",
     "bates_stamp",
     "extract_toc_links",
+    "auto_bookmarks",
+    "flatten_annotations",
     "images_to_pdf",
 )
 
@@ -1730,6 +1732,173 @@ def _tool_extract_toc_links(
         doc.close()
 
 
+_CHAPTER_HEADING_RE = re.compile(
+    r"^(?:"
+    r"第[一二三四五六七八九十百千0-9]+[篇部章節回條]"
+    r"|Chapter\s+\d+"
+    r"|Section\s+\d+"
+    r"|\d+(?:\.\d+){0,2}\s+\S"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _tool_auto_bookmarks(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 智慧自動生成 PDF 階層式目錄書籤（TOC）：分析內文中位字級與章節編號，無損寫入可點選大綱。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供分析目錄。")
+        if total > 500:
+            raise ValueError("自動生成目錄書籤單次上限 500 頁，請先使用「每 N 頁拆檔」分冊處理。")
+
+        size_hist: dict[float, int] = {}
+        raw_lines: list[tuple[int, float, bool, str]] = []
+
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            pdict = page.get_text("dict")
+            for blk in pdict.get("blocks", []):
+                if blk.get("type") != 0:
+                    continue
+                for line in blk.get("lines", []):
+                    bbox = line.get("bbox") or (0, 0, 0, 0)
+                    # 忽略極頂／極底的頁首頁尾頁碼帶
+                    if rect.height > 120 and (bbox[3] < 24.0 or bbox[1] > rect.height - 24.0):
+                        continue
+                    spans = line.get("spans", [])
+                    if not spans:
+                        continue
+                    text_parts: list[str] = []
+                    max_sz = 0.0
+                    is_bold = False
+                    for sp in spans:
+                        t = str(sp.get("text") or "")
+                        if not t.strip():
+                            continue
+                        sz = round(float(sp.get("size") or 0.0), 1)
+                        text_parts.append(t)
+                        if sz > max_sz:
+                            max_sz = sz
+                        if (int(sp.get("flags") or 0) & 16) or ("bold" in str(sp.get("font") or "").lower()):
+                            is_bold = True
+                        if sz >= 5.0:
+                            size_hist[sz] = size_hist.get(sz, 0) + len(t.strip())
+                    joined = " ".join("".join(text_parts).split()).strip()
+                    if 2 <= len(joined) <= 90 and max_sz >= 6.0:
+                        raw_lines.append((pno + 1, max_sz, is_bold, joined))
+            if pno % 15 == 0 or pno == total - 1:
+                job.progress_pct = min(80, max(5, int(((pno + 1) / max(1, total)) * 80)))
+
+        if not size_hist:
+            raise ValueError("此 PDF 沒有可選取的文字層（可能為純圖片掃描檔），無法自動偵測章節標題。")
+
+        # 以字數加權中位數決定正文基準字級
+        total_chars = sum(size_hist.values())
+        acc = 0
+        body_size = 11.0
+        for sz in sorted(size_hist.keys()):
+            acc += size_hist[sz]
+            if acc >= total_chars / 2:
+                body_size = sz
+                break
+
+        candidates: list[tuple[int, float, str]] = []
+        seen_per_page: set[tuple[int, str]] = set()
+        for pnum, sz, is_bold, text in raw_lines:
+            if re.fullmatch(r"[\d\s\-–—/.,:;()\[\]]+", text):
+                continue
+            if text.lower().startswith(("http://", "https://", "www.")):
+                continue
+            by_size = sz >= body_size * 1.18
+            by_pattern = bool(_CHAPTER_HEADING_RE.match(text)) and len(text) <= 60 and (
+                sz >= body_size * 0.98 or is_bold
+            )
+            if not (by_size or by_pattern):
+                continue
+            key = (pnum, text)
+            if key in seen_per_page:
+                continue
+            seen_per_page.add(key)
+            score_sz = sz + (0.6 if is_bold else 0.0)
+            candidates.append((pnum, round(score_sz, 1), text))
+            if len(candidates) >= 400:
+                break
+
+        if not candidates:
+            raise ValueError("未偵測到明顯大於正文字級或具章節編號的標題，無法自動建立目錄書籤。")
+
+        # 依相異字級由大至小分群為 1～3 層階層書籤，並嚴格確保合法父子階層遞增規則
+        distinct_sizes = sorted({c[1] for c in candidates}, reverse=True)
+        size_to_lvl: dict[float, int] = {}
+        for idx, sz in enumerate(distinct_sizes):
+            size_to_lvl[sz] = min(3, idx + 1)
+
+        toc: list[list[Any]] = []
+        prev_lvl = 0
+        for pnum, sz, title in candidates:
+            raw_lvl = size_to_lvl.get(sz, 1)
+            lvl = 1 if prev_lvl == 0 else min(raw_lvl, prev_lvl + 1)
+            toc.append([lvl, title, pnum])
+            prev_lvl = lvl
+
+        doc.set_toc(toc)
+        doc.save(str(output_path), garbage=4, deflate=True)
+        job.progress_pct = 98
+        return (
+            "PyMuPDF 智慧目錄書籤引擎",
+            f"已依正文基準 {body_size:.1f}pt 自動建立 {len(toc)} 項可點選階層目錄書籤（無損保留原版面）",
+        )
+    finally:
+        doc.close()
+
+
+def _tool_flatten_annotations(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損扁平化：將互動表單欄位（Widgets）與螢光筆／手寫／便利貼註解永久烙印為靜態向量，防跨平台跑版與竄改。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供扁平化。")
+        annot_count = 0
+        widget_count = 0
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            annot_count += sum(1 for _ in (page.annots() or []))
+            widget_count += sum(1 for _ in (page.widgets() or []))
+        job.progress_pct = 45
+        doc.bake(annots=True, widgets=True)
+        job.progress_pct = 85
+        doc.save(str(output_path), garbage=4, deflate=True)
+        if annot_count == 0 and widget_count == 0:
+            return (
+                "PyMuPDF 表單註解扁平化引擎",
+                "此 PDF 原已無互動表單或註解，已完成結構清理輸出",
+            )
+        return (
+            "PyMuPDF 表單註解扁平化引擎",
+            f"已將 {widget_count} 個互動表單欄位與 {annot_count} 處註解／標記永久扁平化鎖定（防竄改且跨裝置顯示一致）",
+        )
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -2074,6 +2243,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "add_margins": "_margins",
         "bates_stamp": "_bates",
         "extract_toc_links": "_toc_links",
+        "auto_bookmarks": "_bookmarked",
+        "flatten_annotations": "_flattened",
         "images_to_pdf": "_bundle",
     }
 
@@ -2279,6 +2450,10 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         )
     elif tool == "extract_toc_links":
         eng, note = _tool_extract_toc_links(job.input_path, output_path, password, job)
+    elif tool == "auto_bookmarks":
+        eng, note = _tool_auto_bookmarks(job.input_path, output_path, password, job)
+    elif tool == "flatten_annotations":
+        eng, note = _tool_flatten_annotations(job.input_path, output_path, password, job)
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,
