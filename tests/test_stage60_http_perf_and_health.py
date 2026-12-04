@@ -61,6 +61,7 @@ def test_smart_gzip_compresses_text_but_skips_binary_downloads():
     pdf_bytes = _make_sample_pdf_bytes()
 
     with TestClient(main_mod.app) as client:
+        assert client.post("/api/auth/login", json={"username": "owner_admin", "password": "OwnerSecret123!"}).status_code == 200
         # 1. 文字靜態資產仍啟用 GZip 節省頻寬
         r_js = client.get("/static/toolbox.js?v=25", headers={"Accept-Encoding": "gzip"})
         assert r_js.status_code == 200
@@ -142,6 +143,7 @@ def test_create_job_no_duplicate_memory_pressure_crash(monkeypatch):
 
     monkeypatch.setattr(main_mod, "check_memory_pressure", _flaky_mem)
     with TestClient(main_mod.app) as client:
+        assert client.post("/api/auth/login", json={"username": "owner_admin", "password": "OwnerSecret123!"}).status_code == 200
         r = client.post(
             "/api/jobs",
             files={"file": ("note.txt", io.BytesIO(b"hello litebox"), "text/plain")},

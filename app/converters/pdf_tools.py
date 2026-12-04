@@ -58,6 +58,8 @@ VALID_PDF_TOOLS = (
     "normalize_a4",
     "split_chunks",
     "header_footer",
+    "reverse_pages",
+    "insert_blank",
     "images_to_pdf",
 )
 
@@ -1333,6 +1335,82 @@ def _tool_header_footer(
         doc.close()
 
 
+def _tool_reverse_pages(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損整份頁面倒序排列（拯救反向送紙掃描或簡報倒序）。"""
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供反轉。")
+        for seq, pno in enumerate(range(total - 1, -1, -1)):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            out.insert_pdf(src, from_page=pno, to_page=pno)
+            if seq % 10 == 0 or seq == total - 1:
+                job.progress_pct = min(95, max(5, int(((seq + 1) / max(1, total)) * 95)))
+        out.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 無損頁序倒轉引擎", f"已將全份 {total} 頁無損反轉排序（原第 {total} 頁 → 新第 1 頁）"
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_insert_blank(
+    src_path: Path,
+    output_path: Path,
+    blank_mode: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 智慧插入等尺寸空白筆記頁（支援每頁後插白紙、奇數頁雙面補偶、或於指定頁後插入）。"""
+    mode = (blank_mode or "after_each").strip().lower()
+    if mode not in ("after_each", "pad_even", "after_selected"):
+        mode = "after_each"
+
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面。")
+        if mode == "after_each":
+            insert_after = set(parse_page_spec(page_range, total)) if page_range.strip() else set(range(total))
+        elif mode == "pad_even":
+            insert_after = {total - 1} if (total % 2 == 1) else set()
+        else:
+            insert_after = set(parse_page_spec(page_range, total)) if page_range.strip() else {total - 1}
+
+        if total + len(insert_after) > 600:
+            raise ValueError("插入空白頁後總頁數超過單次上限（600 頁），請縮小範圍或先拆分檔案。")
+
+        added = 0
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            out.insert_pdf(src, from_page=pno, to_page=pno)
+            if pno in insert_after:
+                rect = src[pno].rect
+                out.new_page(width=rect.width, height=rect.height)
+                added += 1
+            if pno % 10 == 0 or pno == total - 1:
+                job.progress_pct = min(95, max(5, int(((pno + 1) / max(1, total)) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        if mode == "pad_even" and added == 0:
+            return "PyMuPDF 空白頁插入引擎", f"原檔已為偶數頁（{total} 頁），已原樣輸出無需補白"
+        return "PyMuPDF 空白頁插入引擎", f"已無損插入 {added} 頁同尺寸筆記空白頁（總頁數 {total} → {total + added} 頁）"
+    finally:
+        out.close()
+        src.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1671,6 +1749,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "normalize_a4": "_normalized",
         "split_chunks": "_chunks",
         "header_footer": "_hf",
+        "reverse_pages": "_reversed",
+        "insert_blank": "_with_blanks",
         "images_to_pdf": "_bundle",
     }
 
@@ -1829,6 +1909,17 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             output_path,
             str(opts.get("header_text") or ""),
             str(opts.get("footer_text") or ""),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "reverse_pages":
+        eng, note = _tool_reverse_pages(job.input_path, output_path, password, job)
+    elif tool == "insert_blank":
+        eng, note = _tool_insert_blank(
+            job.input_path,
+            output_path,
+            str(opts.get("blank_mode") or "after_each"),
             page_range,
             password,
             job,

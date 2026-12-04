@@ -1248,6 +1248,7 @@ async def create_pdf_tool_job(
     chunk_size: int = Form(1),
     header_text: str = Form(""),
     footer_text: str = Form(""),
+    blank_mode: str = Form("after_each"),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1475,6 +1476,7 @@ async def create_pdf_tool_job(
                 "chunk_size": max(1, min(200, int(chunk_size or 1))),
                 "header_text": header_text.strip()[:120],
                 "footer_text": footer_text.strip()[:120],
+                "blank_mode": blank_mode.strip()[:32],
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)

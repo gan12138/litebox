@@ -1045,6 +1045,22 @@
   4. **自動化驗證（`tests/test_stage65_image_sw_and_container.py`）**：實測解壓炸彈繁中攔截、`8×20000` 超長圖轉 WebP / PDF 自動合規夾緊，以及 SW 與容器安全組態守衛。
 - **驗證結果**：16/16 測試通過（1.37s）。
 
+---
+
+## Stage 66：PDF 瑞士刀突破 30 項（#29 一鍵頁序倒轉＋#30 智慧插入筆記空白頁）與全套 171 項回歸檢查點
+
+- **時間**：2026-12-05 06:23 (+08:00)
+- **備份分支**：`backup/stage-66-pdf-reverse-and-blank`
+- **目標**：將 PDF 瑞士刀推進至 **30 項**（全站累積 30 項 PDF 瑞士刀＋36 項零算力百寶箱＝**66 項專精工具**），並補齊 `ocr_worker.py` 延遲匯入與整包測試隔離，確保全套 171 項測試 100% 通過。
+- **核心變更**：
+  1. **#29 一鍵頁序倒轉（`reverse_pages`）（`app/converters/pdf_tools.py`, `static/index.html`, `static/app.js`）**：純 PyMuPDF 無損整份反轉排序，拯救反向送紙掃描或簡報倒序，毫秒級完成、零畫質損耗。
+  2. **#30 智慧插入筆記空白頁（`insert_blank`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：支援三種模式——每頁後插白紙（`after_each`，iPad／GoodNotes 講義筆記神器）、奇數頁檔尾自動補偶（`pad_even`，雙面列印防串頁）、指定頁碼後插入（`after_selected`）；插入空白頁自動繼承前頁直／橫向尺寸，內建 600 頁防爆上限。
+  3. **OCR 子行程延遲匯入與測試隔離修復（`app/converters/ocr_worker.py`, `tests/test_stage59*.py`, `tests/test_stage60*.py`）**：將 `rapidocr`／`onnxruntime`／`numpy`／`PIL`／`pymupdf` 移入函式內延遲匯入，確保主行程匯入輔助函式永不汙染 `sys.modules`；補齊 Stage 59/60 管理員測試認證隔離避免串跑撞訪客 3 次/天真實配額。
+  4. **快取版本同步（`static/sw.js`, `static/index.html`, `static/manifest.json`）**：升級至 `litebox-shell-v50`（`app.js?v=47`），同步為「30 項 PDF 瑞士刀＋36 項本地零算力百寶箱」。
+  5. **自動化驗證（`tests/test_stage66_pdf_reverse_and_blank.py` + 全套 `tests/`）**：實測 `reverse_pages` 與三種 `insert_blank` 模式（含橫向 842×595 尺寸繼承），並跑完完整測試套件。
+- **驗證結果**：全套 **171/171 測試通過**（37.93s）。
+
+
 
 
 

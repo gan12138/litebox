@@ -12,15 +12,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import onnxruntime as ort
-import pymupdf
-from PIL import Image, ImageEnhance, ImageFilter
-from rapidocr import RapidOCR
-from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+_MAX_OCR_EDGE_PX = 2800
+_MAX_OCR_PIXELS = 6_000_000
 
 
-def _low_mem_sess_opts(_cfg: dict[str, Any]) -> ort.SessionOptions:
+def _low_mem_sess_opts(_cfg: dict[str, Any]) -> Any:
+    import onnxruntime as ort
+
     opts = ort.SessionOptions()
     opts.log_severity_level = 4
     opts.enable_cpu_mem_arena = False
@@ -31,7 +29,10 @@ def _low_mem_sess_opts(_cfg: dict[str, Any]) -> ort.SessionOptions:
     return opts
 
 
-def _build_ocr_engine() -> RapidOCR:
+def _build_ocr_engine() -> Any:
+    from rapidocr import RapidOCR
+    from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+
     OrtInferSession._init_sess_opts = staticmethod(_low_mem_sess_opts)
     return RapidOCR(
         params={
@@ -45,17 +46,16 @@ def _build_ocr_engine() -> RapidOCR:
     )
 
 
-def _preprocess_for_ocr(pil_img: Image.Image) -> np.ndarray:
+def _preprocess_for_ocr(pil_img: Any) -> Any:
     """輕微強化對比與筆畫銳利度，提升繁體中文密集筆畫與細小數學符號的辨識準確率。"""
+    import numpy as np
+    from PIL import ImageEnhance, ImageFilter
+
     rgb = pil_img.convert("RGB") if pil_img.mode != "RGB" else pil_img
     # 輕量銳化與對比微調（不破壞灰階細節）
     sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.8, percent=120, threshold=3))
     enhanced = ImageEnhance.Contrast(sharp).enhance(1.12)
     return np.asarray(enhanced)
-
-
-_MAX_OCR_EDGE_PX = 2800
-_MAX_OCR_PIXELS = 6_000_000
 
 
 def compute_safe_ocr_dpi(page_width_pt: float, page_height_pt: float, target_dpi: int) -> int:
@@ -74,7 +74,10 @@ def compute_safe_ocr_dpi(page_width_pt: float, page_height_pt: float, target_dpi
     return max(72, int(dpi * scale))
 
 
-def _ocr_page_items(engine: RapidOCR, page: pymupdf.Page, dpi: int) -> dict[str, Any]:
+def _ocr_page_items(engine: Any, page: Any, dpi: int) -> dict[str, Any]:
+    import numpy as np
+    from PIL import Image
+
     safe_dpi = compute_safe_ocr_dpi(page.rect.width, page.rect.height, dpi)
     pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
     try:
@@ -115,6 +118,8 @@ def run_cli(argv: list[str]) -> int:
     if len(argv) < 4:
         sys.stderr.write("Usage: python -m app.converters.ocr_worker <pdf_path> <pages_csv> <out_json> [dpi]\n")
         return 2
+
+    import pymupdf
 
     try:
         os.nice(10)

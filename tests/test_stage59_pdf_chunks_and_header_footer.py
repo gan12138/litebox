@@ -43,6 +43,7 @@ def test_pdf_split_chunks_zip_and_100_chunk_guard():
     pdf105 = _make_n_page_pdf(105)
 
     with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"username": "owner_admin", "password": "OwnerSecret123!"}).status_code == 200
         # 5 pages / chunk_size=2 -> 3 PDFs in ZIP (2, 2, 1 pages)
         resp = client.post(
             "/api/pdf-tools",
@@ -84,6 +85,7 @@ def test_pdf_header_footer_interpolates_variables_and_rejects_empty():
     today = datetime.date.today().isoformat()
 
     with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"username": "owner_admin", "password": "OwnerSecret123!"}).status_code == 200
         # Empty header & footer rejected cleanly
         resp_empty = client.post(
             "/api/pdf-tools",

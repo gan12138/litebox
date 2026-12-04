@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (28)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (30)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -446,6 +446,8 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split" data-pdf-cat="pages"><strong>拆分 / 刪頁</strong><span>支援 1-3, odd, !2</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split_chunks" data-pdf-cat="pages"><strong>每 N 頁批次拆檔</strong><span>拆多份 PDF 打包 ZIP</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate" data-pdf-cat="pages"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="reverse_pages" data-pdf-cat="pages"><strong>一鍵頁序倒轉</strong><span>拯救反向掃描秒還原</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="insert_blank" data-pdf-cat="print"><strong>插入筆記空白頁</strong><span>每頁後插白紙／偶數補白</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark" data-pdf-cat="security"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="page_numbers" data-pdf-cat="print"><strong>自動加頁碼</strong><span>底部自訂格式與起號</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="header_footer" data-pdf-cat="print"><strong>頁首 / 頁尾標註</strong><span>支援頁碼與日期變數</span></button>
@@ -624,6 +626,14 @@
             <input id="pt-footer-text" type="text" class="text-input" maxlength="120" placeholder="頁尾文字（例：第 {page} / {total} 頁 · {date}）" />
           </div>
         </div>
+        <div id="pt-opt-blank" class="form-field hidden">
+          <label class="field-label" for="pt-blank-mode">空白頁插入模式（自動沿用原頁尺寸）</label>
+          <select id="pt-blank-mode" class="select-input">
+            <option value="after_each" selected>每頁後插 1 頁筆記空白頁（適合講義／iPad 筆記）</option>
+            <option value="pad_even">奇數頁檔尾自動補 1 頁白紙（雙面列印防串頁）</option>
+            <option value="after_selected">僅在上方指定頁碼後方插入（留空則加於檔尾）</option>
+          </select>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -736,6 +746,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=46"></script>
+  <script type="module" src="/static/app.js?v=47"></script>
 </body>
 </html>
