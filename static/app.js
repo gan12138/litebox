@@ -2778,6 +2778,7 @@ function syncPdfToolUi() {
       "booklet",
       "crop_margins",
       "add_margins",
+      "bates_stamp",
       "split_spread",
       "normalize_a4",
       "grayscale",
@@ -2807,6 +2808,7 @@ function syncPdfToolUi() {
   $("#pt-opt-blank")?.classList.toggle("hidden", tool !== "insert_blank");
   $("#pt-opt-spread")?.classList.toggle("hidden", tool !== "split_spread");
   $("#pt-opt-margin")?.classList.toggle("hidden", tool !== "add_margins");
+  $("#pt-opt-bates")?.classList.toggle("hidden", tool !== "bates_stamp");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -3071,6 +3073,12 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   }
   if (tool === "add_margins") {
     fd.append("margin_preset", $("#pt-margin-preset")?.value || "binding-left");
+  }
+  if (tool === "bates_stamp") {
+    fd.append("bates_prefix", $("#pt-bates-prefix")?.value.trim() || "EXH-");
+    fd.append("bates_start", String(Number($("#pt-bates-start")?.value || 1)));
+    fd.append("bates_digits", String(Number($("#pt-bates-digits")?.value || 4)));
+    fd.append("bates_position", $("#pt-bates-pos")?.value || "bottom-right");
   }
 
   try {

@@ -62,6 +62,8 @@ VALID_PDF_TOOLS = (
     "insert_blank",
     "split_spread",
     "add_margins",
+    "bates_stamp",
+    "extract_toc_links",
     "images_to_pdf",
 )
 
@@ -1532,6 +1534,187 @@ def _tool_add_margins(
         src.close()
 
 
+def _tool_bates_stamp(
+    src_path: Path,
+    output_path: Path,
+    bates_prefix: str,
+    bates_start: int,
+    bates_digits: int,
+    bates_position: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損向量 Bates 流水號／證物編號印章（法務／合約／歸檔逐頁連續編號）。"""
+    prefix = (bates_prefix or "").strip()[:32]
+    start_num = max(1, min(999_999, int(bates_start or 1)))
+    digits = max(2, min(8, int(bates_digits or 4)))
+    pos = (bates_position or "bottom-right").strip().lower()
+    if pos not in ("bottom-right", "top-right", "bottom-left", "top-left"):
+        pos = "bottom-right"
+
+    has_non_ascii = any(ord(ch) > 127 for ch in prefix)
+    fontname = "china-t" if has_non_ascii else "cour"
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供加上流水號印章。")
+        indices = sorted(set(parse_page_spec(page_range, total))) if page_range.strip() else list(range(total))
+        if not indices:
+            raise ValueError("頁碼範圍未選取任何頁面。")
+
+        first_label = ""
+        last_label = ""
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            num = start_num + seq
+            label = f"{prefix}{num:0{digits}d}"
+            if seq == 0:
+                first_label = label
+            last_label = label
+
+            # 動態估算印章寬度（防中英長前綴溢出）
+            char_units = sum(1.85 if ord(ch) > 127 else 1.05 for ch in label)
+            box_w = min(rect.width - 36.0, max(84.0, char_units * 6.8 + 24.0))
+            box_h = 22.0
+            mx = 22.0
+            my = 15.0
+
+            if pos.endswith("right"):
+                x1 = rect.width - mx
+                x0 = max(mx, x1 - box_w)
+            else:
+                x0 = mx
+                x1 = min(rect.width - mx, x0 + box_w)
+            if pos.startswith("top"):
+                y0 = my
+                y1 = y0 + box_h
+            else:
+                y1 = rect.height - my
+                y0 = max(my, y1 - box_h)
+
+            box = fitz.Rect(x0, y0, x1, y1)
+            page.draw_rect(
+                box,
+                color=(0.72, 0.78, 0.87),
+                fill=(0.97, 0.98, 1.0),
+                width=0.6,
+                overlay=True,
+            )
+            text_rect = fitz.Rect(x0 + 3.0, y0 + 3.5, x1 - 3.0, y1 + 3.0)
+            rc = page.insert_textbox(
+                text_rect,
+                label,
+                fontsize=9.5,
+                fontname=fontname,
+                color=(0.10, 0.21, 0.42),
+                align=fitz.TEXT_ALIGN_CENTER,
+                overlay=True,
+            )
+            if rc < 0:
+                page.insert_text(
+                    fitz.Point(x0 + 6.0, y0 + 14.5),
+                    label,
+                    fontsize=8.5,
+                    fontname=fontname,
+                    color=(0.10, 0.21, 0.42),
+                    overlay=True,
+                )
+            if seq % 10 == 0 or seq == len(indices) - 1:
+                job.progress_pct = min(95, max(5, int(((seq + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return (
+            "PyMuPDF 向量流水號印章引擎",
+            f"已無損標註 {len(indices)} 頁流水號（{first_label} ～ {last_label}）",
+        )
+    finally:
+        doc.close()
+
+
+def _tool_extract_toc_links(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 毫秒級抽取 PDF 階層式目錄書籤（TOC）與全份外部超連結總覽報告（.txt）。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        meta = doc.metadata or {}
+        toc = doc.get_toc(simple=True) or []
+
+        ext_links: list[tuple[int, str]] = []
+        unique_urls: list[str] = []
+        seen_urls: set[str] = set()
+        internal_link_count = 0
+        max_links = 2000
+
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page_seen: set[str] = set()
+            for lnk in doc[pno].get_links() or []:
+                uri = str(lnk.get("uri") or "").strip()
+                if uri:
+                    if uri not in page_seen and len(ext_links) < max_links:
+                        page_seen.add(uri)
+                        ext_links.append((pno + 1, uri))
+                    if uri not in seen_urls and len(unique_urls) < max_links:
+                        seen_urls.add(uri)
+                        unique_urls.append(uri)
+                elif lnk.get("kind") in (fitz.LINK_GOTO, fitz.LINK_NAMED):
+                    internal_link_count += 1
+            if pno % 20 == 0 or pno == total - 1:
+                job.progress_pct = min(95, max(5, int(((pno + 1) / max(1, total)) * 95)))
+
+        lines: list[str] = [
+            "# PDF 目錄書籤與超連結結構報告（輕匣 LiteBox）",
+            "",
+            f"- 檔案標題：{(meta.get('title') or '').strip() or '（未設定）'}",
+            f"- 檔案作者：{(meta.get('author') or '').strip() or '（未設定）'}",
+            f"- 總頁數：{total} 頁",
+            f"- 目錄書籤數：{len(toc)} 項",
+            f"- 外部超連結：{len(unique_urls)} 個不重複網址（共出現 {len(ext_links)} 頁次）",
+            f"- 內部跳轉連結：{internal_link_count} 處",
+            "",
+            "## 一、階層式目錄書籤（Table of Contents）",
+            "",
+        ]
+        if toc:
+            for item in toc:
+                lvl = max(1, int(item[0])) if len(item) > 0 else 1
+                title = str(item[1] if len(item) > 1 else "").replace("\r", " ").replace("\n", " ").strip()
+                pnum = item[2] if len(item) > 2 else ""
+                indent = "  " * (lvl - 1)
+                lines.append(f"{indent}- {title} …… 第 {pnum} 頁")
+        else:
+            lines.append("（此 PDF 未內嵌書籤目錄大綱）")
+
+        lines.extend(["", "## 二、外部超連結清單（依頁碼）", ""])
+        if ext_links:
+            for pnum, uri in ext_links:
+                lines.append(f"- [第 {pnum} 頁] {uri}")
+            if len(ext_links) >= max_links:
+                lines.append(f"（已達單次輸出上限 {max_links} 筆，後續連結已省略）")
+        else:
+            lines.append("（此 PDF 未包含外部超連結）")
+
+        output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return (
+            "PyMuPDF 目錄與超連結抽取引擎",
+            f"已彙整 {len(toc)} 項目錄書籤與 {len(unique_urls)} 個不重複外部超連結（共 {total} 頁）",
+        )
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1874,6 +2057,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "insert_blank": "_with_blanks",
         "split_spread": "_single_pages",
         "add_margins": "_margins",
+        "bates_stamp": "_bates",
+        "extract_toc_links": "_toc_links",
         "images_to_pdf": "_bundle",
     }
 
@@ -1884,7 +2069,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         out_ext = img_fmt
     elif tool in ("to_images_zip", "extract_images", "extract_office_media", "split_chunks"):
         out_ext = "zip"
-    elif tool in ("compare_diff", "flatten_text"):
+    elif tool in ("compare_diff", "flatten_text", "extract_toc_links"):
         out_ext = "txt"
     else:
         out_ext = "pdf"
@@ -2065,6 +2250,20 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             job,
         )
+    elif tool == "bates_stamp":
+        eng, note = _tool_bates_stamp(
+            job.input_path,
+            output_path,
+            str(opts.get("bates_prefix") or "EXH-"),
+            int(opts.get("bates_start") or 1),
+            int(opts.get("bates_digits") or 4),
+            str(opts.get("bates_position") or "bottom-right"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "extract_toc_links":
+        eng, note = _tool_extract_toc_links(job.input_path, output_path, password, job)
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,

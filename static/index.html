@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (32)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (34)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -451,6 +451,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark" data-pdf-cat="security"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="page_numbers" data-pdf-cat="print"><strong>自動加頁碼</strong><span>底部自訂格式與起號</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="header_footer" data-pdf-cat="print"><strong>頁首 / 頁尾標註</strong><span>支援頁碼與日期變數</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="bates_stamp" data-pdf-cat="print"><strong>流水號／證物編號</strong><span>合約法務 Bates 逐頁編號</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="nup" data-pdf-cat="print"><strong>多頁合一縮印</strong><span>2合1／4合1 講義排版</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="booklet" data-pdf-cat="print"><strong>騎馬釘小冊子</strong><span>雙面列印對折自動拼版</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="remove_blank" data-pdf-cat="pages"><strong>移除空白頁</strong><span>自動清除掃描全白頁</span></button>
@@ -461,6 +462,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="grayscale" data-pdf-cat="print"><strong>灰階省墨列印</strong><span>彩色 PDF 轉黑白省墨</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="compare_diff" data-pdf-cat="export"><strong>雙檔文字比對</strong><span>逐頁找出新版增刪差異</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="flatten_text" data-pdf-cat="export"><strong>提取純文字 TXT</strong><span>逐頁匯出乾淨文字稿</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_toc_links" data-pdf-cat="export"><strong>目錄與超連結總覽</strong><span>抽取階層書籤與全部網址</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt" data-pdf-cat="security"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt" data-pdf-cat="security"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="sign_stamp" data-pdf-cat="security"><strong>電子簽名 / 蓋章</strong><span>手寫透明簽名板或印章</span></button>
@@ -652,6 +654,25 @@
             <option value="even-25mm">四邊寬裕留白（+25 mm）</option>
           </select>
         </div>
+        <div id="pt-opt-bates" class="form-field hidden">
+          <label class="field-label" for="pt-bates-prefix">流水號前綴、起始號、位數與角落位置（支援繁體中文）</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="text" id="pt-bates-prefix" class="text-input" style="flex:1; min-width:120px;" value="EXH-" maxlength="32" placeholder="例：EXH-、證物-、CASE-" />
+            <input type="number" id="pt-bates-start" class="text-input" style="width:92px;" min="1" max="999999" value="1" aria-label="流水號起始值" />
+            <select id="pt-bates-digits" class="select-input" style="width:110px;" aria-label="補零位數">
+              <option value="3">3 位（001）</option>
+              <option value="4" selected>4 位（0001）</option>
+              <option value="5">5 位（00001）</option>
+              <option value="6">6 位（000001）</option>
+            </select>
+            <select id="pt-bates-pos" class="select-input" style="width:130px;" aria-label="印章角落位置">
+              <option value="bottom-right" selected>右下角（標準）</option>
+              <option value="top-right">右上角</option>
+              <option value="bottom-left">左下角</option>
+              <option value="top-left">左上角</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -764,6 +785,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=54"></script>
+  <script type="module" src="/static/app.js?v=55"></script>
 </body>
 </html>

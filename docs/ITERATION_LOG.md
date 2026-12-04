@@ -1263,6 +1263,23 @@
   4. **永久靜態守衛（`tests/test_stage78_admin_audit_and_css_guards.py`）**：跨全站所有 `.html`/`.js`/`.css` 掃描 `var(--...)` 零未定義引用，並以 Python AST 自動解析全部 `db.log_audit()` 呼叫，永久強制與 `admin.html` 篩選選單及 `admin.js` 標籤表 100% 一致。
 - **驗證結果**：22/22 測試通過（1.51s）。
 
+---
+
+## Stage 79：PDF 瑞士刀擴充至 34 項（#33 流水號／證物編號 Bates 印章＋#34 目錄書籤與超連結結構抽取）
+
+- **時間**：2026-12-05 06:54 (+08:00)
+- **備份分支**：`backup/stage-79-pdf-bates-and-toc-links`
+- **目標**：將 PDF 瑞士刀推進至 **34 項**（全站累積 **34 項 PDF 瑞士刀＋42 項瀏覽器零算力百寶箱＝76 項專精工具**），滿足法務／會計／合約歸檔逐頁流水編號與長篇電子書／手冊目錄與超連結一秒彙整需求，純 PyMuPDF 毫秒級完成、近零 VPS 負擔。
+- **核心變更**：
+  1. **#33 流水號／證物編號印章（`bates_stamp`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 支援自訂前綴（含英文等寬 Courier 如 `EXH-` 與繁體中文 `china-t` 如 `證物-`）、自訂起始編號、3–6 位補零位數、四角位置與指定頁碼範圍；
+     - 端到端測試即時捕獲 `insert_textbox` 14.8pt 框高導致 Courier 文字被靜默省略之缺陷，隨即將框高放大至 22pt 並補上 `rc < 0` 回退 `insert_text`，確保每頁編號 100% 清晰可見且可選取。
+  2. **#34 目錄書籤與超連結總覽抽取（`extract_toc_links`）（`app/converters/pdf_tools.py`, `static/index.html`, `static/app.js`）**：
+     - 毫秒級抽出 PDF 階層式目錄樹（TOC）、所有外部 `https://`／`mailto:` 連結與對應頁碼、不重複網址數與內部跳轉連結數，輸出通用 `.txt` 結構報告（內建 2,000 筆防爆上限）。
+  3. **快取與 PWA 資訊同步（`static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v59`（`app.js?v=55`），同步為「34 項 PDF 瑞士刀＋42 項瀏覽器本地零算力百寶箱」。
+  4. **自動化驗證（`tests/test_stage79_pdf_bates_and_toc_links.py`）**：透過真實 `TestClient` 端到端驗證 ASCII 選擇頁編號、繁中左上角編號與階層目錄／外部連結／內部跳轉完整抽取。
+- **驗證結果**：18/18 測試通過（1.73s）。
+
 
 
 
