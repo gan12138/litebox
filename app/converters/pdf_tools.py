@@ -43,6 +43,7 @@ VALID_PDF_TOOLS = (
     "flatten_text",
     "encrypt",
     "decrypt",
+    "sign_stamp",
     "to_image",
     "to_images_zip",
     "extract_images",
@@ -836,6 +837,99 @@ def _tool_nup(
         src.close()
 
 
+def _tool_sign_stamp(
+    pdf_path: Path,
+    stamp_path: Path,
+    output_path: Path,
+    page_range: str,
+    stamp_position: str,
+    stamp_scale: float,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 向量 PDF 電子簽名／透明圖章蓋印：自動裁切透明邊、保留 Alpha 透明通道與原 PDF 向量清晰度。"""
+    with Image.open(stamp_path) as raw_im:
+        rgba = ImageOps.exif_transpose(raw_im).convert("RGBA")
+        # 自動裁切簽名／印章四周多餘透明留白，確保定位精準
+        bbox = rgba.getbbox()
+        if bbox:
+            rgba = rgba.crop(bbox)
+        if max(rgba.size) > 1000:
+            rgba.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
+        sw, sh = rgba.size
+        if sw < 2 or sh < 2:
+            raise ValueError("簽名或圖章圖片為空，請先在簽名板書寫或上傳有效圖檔。")
+        png_buf = io.BytesIO()
+        rgba.save(png_buf, format="PNG", optimize=True)
+        stamp_bytes = png_buf.getvalue()
+
+    pos = (stamp_position or "bottom-right").lower().strip()
+    if pos not in ("bottom-right", "bottom-left", "bottom-center", "top-right", "top-left", "center"):
+        pos = "bottom-right"
+    scale_ratio = max(0.08, min(0.55, float(stamp_scale or 0.24)))
+
+    doc = _open_pdf_unlocked(pdf_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供蓋印。")
+        raw_range = (page_range or "").strip()
+        if not raw_range:
+            # 簽約／表單預設蓋在最後一頁；輸入 all 或頁碼表達式可指定多頁
+            indices = [total - 1]
+        elif raw_range.lower() == "all":
+            indices = list(range(total))
+        else:
+            indices = parse_page_spec(raw_range, total)
+
+        aspect = sh / float(sw)
+        for idx_i, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            margin = min(36.0, rect.width * 0.06, rect.height * 0.06)
+            box_w = rect.width * scale_ratio
+            box_h = box_w * aspect
+            max_h = rect.height * 0.35
+            if box_h > max_h:
+                box_h = max_h
+                box_w = box_h / max(1e-4, aspect)
+
+            if pos == "bottom-right":
+                x0, y0 = rect.width - margin - box_w, rect.height - margin - box_h
+            elif pos == "bottom-left":
+                x0, y0 = margin, rect.height - margin - box_h
+            elif pos == "bottom-center":
+                x0, y0 = (rect.width - box_w) / 2.0, rect.height - margin - box_h
+            elif pos == "top-right":
+                x0, y0 = rect.width - margin - box_w, margin
+            elif pos == "top-left":
+                x0, y0 = margin, margin
+            else:
+                x0, y0 = (rect.width - box_w) / 2.0, (rect.height - box_h) / 2.0
+
+            target_rect = fitz.Rect(x0, y0, x0 + box_w, y0 + box_h)
+            page.insert_image(target_rect, stream=stamp_bytes, keep_proportion=True, overlay=True)
+            job.progress_pct = min(95, max(10, int(((idx_i + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        pos_zh = {
+            "bottom-right": "右下角",
+            "bottom-left": "左下角",
+            "bottom-center": "底端置中",
+            "top-right": "右上角",
+            "top-left": "左上角",
+            "center": "頁面中央",
+        }[pos]
+        return (
+            "PyMuPDF 向量簽名蓋印引擎",
+            f"已於第 {', '.join(str(p + 1) for p in indices[:6])}{'…' if len(indices) > 6 else ''} 頁（共 {len(indices)} 頁）{pos_zh}無損蓋印",
+        )
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1161,6 +1255,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "flatten_text": "_text",
         "encrypt": "_protected",
         "decrypt": "_unlocked",
+        "sign_stamp": "_signed",
         "to_image": "_pages",
         "to_images_zip": "_pages_zip",
         "extract_images": "_images",
@@ -1253,6 +1348,19 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         )
     elif tool == "decrypt":
         eng, note = _tool_decrypt(job.input_path, output_path, password)
+    elif tool == "sign_stamp":
+        if len(all_inputs) < 2:
+            raise ValueError("PDF 電子簽名／蓋章需要上傳 1 份 PDF 與 1 張簽名／印章圖片。")
+        eng, note = _tool_sign_stamp(
+            all_inputs[0],
+            all_inputs[1],
+            output_path,
+            page_range,
+            str(opts.get("stamp_position") or "bottom-right"),
+            float(opts.get("stamp_scale") or 0.24),
+            password,
+            job,
+        )
     elif tool == "strip_meta":
         eng, note = _tool_strip_meta(job.input_path, output_path, password)
     elif tool == "to_image":

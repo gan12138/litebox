@@ -594,6 +594,21 @@
   4. **自動化驗證（`tests/test_stage37_security_defense_in_depth.py`）**：實測 `Origin: null`、`Sec-Fetch-Site: cross-site`、跨站 `Referer` 全數 403，驗證 COOP/CORP/HSTS 與 `0700`/`0600` 權限。
 - **驗證結果**：11/11 測試通過（2.16s）。
 
+---
+
+## Stage 38：PDF 瑞士刀第 21 項「手寫電子簽名／透明圖章蓋印（`sign_stamp`）」
+
+- **時間**：2026-12-05 04:44 (+08:00)
+- **備份分支**：`backup/stage-38-pdf-sign-stamp`
+- **目標**：解決合約、報帳與表單簽署高頻痛點，結合零耗能前端透明手寫簽名板與後端純 PyMuPDF 毫秒級無損向量蓋印。
+- **核心變更**：
+  1. **向量簽名蓋印引擎（`app/converters/pdf_tools.py`, `app/main.py`）**：新增 `sign_stamp` 工具，自動裁切簽名／圖章四周透明留白、保持長寬比與 Alpha 透明度，留空頁碼預設蓋印於最後一頁（支援 `all` 或任意頁碼表達式），並提供 6 種定位與 3 段比例。
+  2. **零耗能 HTML5 透明手寫簽名板（`static/index.html`, `static/app.js`）**：內建 Pointer Events 畫板（相容滑鼠與手機觸控、黑／藍／紅三色筆跡、清除重簽、可於本地單獨下載透明 `.PNG` 簽名檔），亦支援直接上傳既有公司章／透明圖章。
+  3. **快取版本同步（`static/sw.js`, `static/manifest.json`）**：更新至 `litebox-shell-v34`（`app.js?v=32`）。
+  4. **自動化驗證（`tests/test_stage38_pdf_sign_stamp.py`）**：實測透明留白簽名自動裁切、預設僅蓋最後一頁（前頁零改動、保留向量文字）、`all` 全頁蓋印與非法檔案型別 400 攔截。
+- **驗證結果**：12/12 測試通過（1.49s）。
+
+
 
 
 

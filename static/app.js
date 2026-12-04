@@ -2563,6 +2563,7 @@ function syncPdfToolUi() {
       "crop_margins",
       "grayscale",
       "flatten_text",
+      "sign_stamp",
       "to_image",
       "to_images_zip",
       "extract_images",
@@ -2576,6 +2577,7 @@ function syncPdfToolUi() {
   $("#pt-opt-pass").classList.toggle("hidden", !["encrypt", "decrypt"].includes(tool));
   $("#pt-opt-enc-perms")?.classList.toggle("hidden", tool !== "encrypt");
   $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
+  $("#pt-opt-stamp")?.classList.toggle("hidden", tool !== "sign_stamp");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -2760,6 +2762,27 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   // 送往 /api/pdf-tools 透過 1C1G 單工排隊處理
   const fd = new FormData();
   for (const f of state.pdfFiles) fd.append("files", f);
+  if (tool === "sign_stamp") {
+    let stampFile = state.pdfStampFile || null;
+    if (!stampFile) {
+      if (!state.pdfSignHasStroke) {
+        showToast("請先在簽名板手寫簽名，或點選「上傳印章圖」。", true);
+        renderPdfToolFiles();
+        return;
+      }
+      const sigCanvas = $("#pt-sign-canvas");
+      const sigBlob = await new Promise((resolve) => sigCanvas?.toBlob(resolve, "image/png"));
+      if (!sigBlob) {
+        showToast("無法擷取手寫簽名內容，請重試。", true);
+        renderPdfToolFiles();
+        return;
+      }
+      stampFile = new File([sigBlob], "signature.png", { type: "image/png" });
+    }
+    fd.append("files", stampFile);
+    fd.append("stamp_position", $("#pt-stamp-pos")?.value || "bottom-right");
+    fd.append("stamp_scale", $("#pt-stamp-scale")?.value || "0.24");
+  }
   fd.append("tool", tool);
   fd.append("page_range", $("#pt-page-range")?.value.trim() || "");
   fd.append("rotate_angle", $("#pt-rotate-angle")?.value || "90");
@@ -2796,6 +2819,90 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
     renderPdfToolFiles();
   }
 });
+
+// === PDF 內建透明手寫簽名板（HTML5 Canvas Pointer Events，支援滑鼠與觸控，0% VPS CPU） ===
+(() => {
+  const sigCanvas = $("#pt-sign-canvas");
+  if (!sigCanvas) return;
+  const ctx = sigCanvas.getContext("2d");
+  let drawing = false;
+  let lastPt = null;
+  state.pdfSignHasStroke = false;
+  state.pdfStampFile = null;
+
+  const getPos = (e) => {
+    const r = sigCanvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) * sigCanvas.width) / Math.max(1, r.width),
+      y: ((e.clientY - r.top) * sigCanvas.height) / Math.max(1, r.height),
+    };
+  };
+
+  sigCanvas.addEventListener("pointerdown", (e) => {
+    drawing = true;
+    sigCanvas.setPointerCapture?.(e.pointerId);
+    lastPt = getPos(e);
+    ctx.strokeStyle = $("#pt-sign-color")?.value || "#0f172a";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(lastPt.x, lastPt.y);
+    ctx.lineTo(lastPt.x + 0.1, lastPt.y + 0.1);
+    ctx.stroke();
+    state.pdfSignHasStroke = true;
+    state.pdfStampFile = null;
+    if ($("#pt-stamp-file-label")) $("#pt-stamp-file-label").textContent = "已使用手寫簽名";
+  });
+
+  sigCanvas.addEventListener("pointermove", (e) => {
+    if (!drawing || !lastPt) return;
+    const p = getPos(e);
+    ctx.beginPath();
+    ctx.moveTo(lastPt.x, lastPt.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    lastPt = p;
+  });
+
+  const endDraw = () => {
+    drawing = false;
+    lastPt = null;
+  };
+  sigCanvas.addEventListener("pointerup", endDraw);
+  sigCanvas.addEventListener("pointercancel", endDraw);
+
+  $("#pt-sign-clear")?.addEventListener("click", () => {
+    ctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+    state.pdfSignHasStroke = false;
+    state.pdfStampFile = null;
+    if ($("#pt-stamp-file-label")) $("#pt-stamp-file-label").textContent = "";
+  });
+
+  $("#pt-sign-dl")?.addEventListener("click", async () => {
+    if (!state.pdfSignHasStroke) {
+      showToast("簽名板目前為空，請先簽名再下載。", true);
+      return;
+    }
+    const blob = await new Promise((resolve) => sigCanvas.toBlob(resolve, "image/png"));
+    if (!blob) return;
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = u;
+    a.download = "LiteBox_透明簽名.png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 3000);
+    showToast("已於本地下載透明背景簽名 PNG（0% VPS）");
+  });
+
+  $("#pt-stamp-file")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    state.pdfStampFile = f;
+    if ($("#pt-stamp-file-label")) $("#pt-stamp-file-label").textContent = `改用印章圖：${f.name}`;
+  });
+})();
 
 // === 全域鍵盤快捷鍵與 PWA ?tab= 深度連結 ===
 function toggleKbdModal(open) {

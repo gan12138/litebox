@@ -429,7 +429,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (20)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (21)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security">安全與隱私</button>
@@ -452,6 +452,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="flatten_text" data-pdf-cat="export"><strong>提取純文字 TXT</strong><span>逐頁匯出乾淨文字稿</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt" data-pdf-cat="security"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt" data-pdf-cat="security"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="sign_stamp" data-pdf-cat="security"><strong>電子簽名 / 蓋章</strong><span>手寫透明簽名板或印章</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image" data-pdf-cat="export"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_images_zip" data-pdf-cat="export"><strong>逐頁轉圖打包</strong><span>最多 40 頁打包 ZIP</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_images" data-pdf-cat="export"><strong>提取 PDF 原圖</strong><span>無損抽離內嵌照片</span></button>
@@ -538,6 +539,37 @@
               <option value="180">180 DPI</option>
             </select>
           </div>
+        </div>
+        <div id="pt-opt-stamp" class="form-field hidden" style="grid-column: 1 / -1;">
+          <label class="field-label">手寫電子簽名板（透明底，直接書寫）或上傳透明印章圖片（留空頁碼預設蓋於最後一頁）</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:6px;">
+            <select id="pt-stamp-pos" class="select-input select-sm" aria-label="蓋印位置">
+              <option value="bottom-right" selected>右下角（合約推薦）</option>
+              <option value="bottom-left">左下角</option>
+              <option value="bottom-center">底端置中</option>
+              <option value="top-right">右上角</option>
+              <option value="top-left">左上角</option>
+              <option value="center">頁面中央</option>
+            </select>
+            <select id="pt-stamp-scale" class="select-input select-sm" aria-label="簽名大小">
+              <option value="0.16">小巧（頁寬 16%）</option>
+              <option value="0.24" selected>標準（頁寬 24%）</option>
+              <option value="0.34">醒目（頁寬 34%）</option>
+            </select>
+            <select id="pt-sign-color" class="select-input select-sm" aria-label="筆跡顏色">
+              <option value="#0f172a" selected>深黑鋼筆</option>
+              <option value="#1d4ed8">寶藍簽字筆</option>
+              <option value="#dc2626">朱紅印泥</option>
+            </select>
+            <button type="button" id="pt-sign-clear" class="btn btn-ghost btn-sm">清除重簽</button>
+            <button type="button" id="pt-sign-dl" class="btn btn-subtle btn-sm">單獨下載簽名 PNG</button>
+            <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+              或上傳印章圖
+              <input type="file" id="pt-stamp-file" accept="image/png,image/jpeg,image/webp" hidden />
+            </label>
+            <span id="pt-stamp-file-label" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+          </div>
+          <canvas id="pt-sign-canvas" width="440" height="136" style="max-width:100%; background:repeating-conic-gradient(rgba(148,163,184,0.14) 0% 25%, transparent 0% 50%) 50% / 14px 14px; border:1px dashed var(--border-strong, var(--border)); border-radius:8px; touch-action:none; cursor:crosshair; display:block;"></canvas>
         </div>
       </div>
 
@@ -627,6 +659,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=31"></script>
+  <script type="module" src="/static/app.js?v=32"></script>
 </body>
 </html>

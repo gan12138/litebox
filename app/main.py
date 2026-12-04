@@ -1175,6 +1175,8 @@ async def create_pdf_tool_job(
     allow_copy: bool = Form(True),
     image_format: str = Form("jpg"),
     image_dpi: int = Form(144),
+    stamp_position: str = Form("bottom-right"),
+    stamp_scale: float = Form(0.24),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1206,6 +1208,9 @@ async def create_pdf_tool_job(
     if clean_tool == "compare_diff" and len(files) != 2:
         await _close_all()
         raise HTTPException(status_code=400, detail="PDF 文字差異比對請剛好上傳 2 份 PDF 檔案（舊版與新版）。")
+    if clean_tool == "sign_stamp" and len(files) != 2:
+        await _close_all()
+        raise HTTPException(status_code=400, detail="PDF 電子簽名／蓋章請提供 1 份 PDF 與 1 張簽名／印章圖檔。")
 
     required_cat = "image" if clean_tool == "images_to_pdf" else "document"
     if required_cat not in policy["allowed_categories"]:
@@ -1216,25 +1221,38 @@ async def create_pdf_tool_job(
         )
 
     # 預檢檔名副檔名
-    if clean_tool == "images_to_pdf":
-        expected_exts = set(IMAGE_INPUT_EXTS)
-        expected_label = "圖片格式"
-    elif clean_tool == "extract_office_media":
-        expected_exts = {"docx", "pptx"}
-        expected_label = "DOCX / PPTX"
-    else:
-        expected_exts = {"pdf"}
-        expected_label = "PDF"
     safe_names: list[str] = []
     norm_exts: list[str] = []
-    for idx, uf in enumerate(files):
-        sname = sanitize_filename(uf.filename or f"file_{idx + 1}")
-        raw_ext = Path(sname).suffix.lstrip(".").lower()
-        if raw_ext not in expected_exts:
-            await _close_all()
-            raise HTTPException(status_code=400, detail=f"檔案「{sname}」不是支援的 {expected_label}。")
-        safe_names.append(sname)
-        norm_exts.append(normalize_ext(raw_ext))
+    if clean_tool == "sign_stamp":
+        for idx, uf in enumerate(files):
+            sname = sanitize_filename(uf.filename or f"file_{idx + 1}")
+            raw_ext = Path(sname).suffix.lstrip(".").lower()
+            if idx == 0 and raw_ext != "pdf":
+                await _close_all()
+                raise HTTPException(status_code=400, detail=f"第一個檔案「{sname}」必須為 .PDF。")
+            if idx == 1 and raw_ext not in {"png", "jpg", "jpeg", "webp"}:
+                await _close_all()
+                raise HTTPException(status_code=400, detail=f"簽名／印章檔「{sname}」僅支援 PNG / JPG / WebP 格式。")
+            safe_names.append(sname)
+            norm_exts.append(normalize_ext(raw_ext))
+    else:
+        if clean_tool == "images_to_pdf":
+            expected_exts = set(IMAGE_INPUT_EXTS)
+            expected_label = "圖片格式"
+        elif clean_tool == "extract_office_media":
+            expected_exts = {"docx", "pptx"}
+            expected_label = "DOCX / PPTX"
+        else:
+            expected_exts = {"pdf"}
+            expected_label = "PDF"
+        for idx, uf in enumerate(files):
+            sname = sanitize_filename(uf.filename or f"file_{idx + 1}")
+            raw_ext = Path(sname).suffix.lstrip(".").lower()
+            if raw_ext not in expected_exts:
+                await _close_all()
+                raise HTTPException(status_code=400, detail=f"檔案「{sname}」不是支援的 {expected_label}。")
+            safe_names.append(sname)
+            norm_exts.append(normalize_ext(raw_ext))
 
     # 檢查個人排隊上限、全站佇列上限與磁碟水位
     max_own_pending = int(policy.get("max_pending_jobs", 0) or 0)
@@ -1362,6 +1380,8 @@ async def create_pdf_tool_job(
                 "allow_copy": bool(allow_copy),
                 "image_format": clean_img_fmt,
                 "image_dpi": int(image_dpi or 144),
+                "stamp_position": stamp_position.strip(),
+                "stamp_scale": float(stamp_scale or 0.24),
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)
