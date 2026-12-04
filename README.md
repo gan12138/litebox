@@ -2,8 +2,8 @@
 
 English | [繁體中文](./README.zh-TW.md)
 
-**Lightweight self-hosted file converter & compressor built for 1 vCPU / 1 GB RAM VPS.**  
-Convert and compress **Documents** (`PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`), **Photos** (including Apple `HEIC`/`HEIF`, `AVIF`, `WebP`, `JPG`, `PNG`, `ICO`), and **Audio** (including Apple `CAF`, `M4A`, `AAC`, `MP3`, `WAV`, `Opus`, `FLAC`) — with browser-side offload, automatic file cleanup, PIN lock, and optional Vision LLM high-fidelity PDF/Photo → Word reconstruction.
+**Lightweight all-in-one self-hosted file converter, compressor & zero-CPU browser toolbox built for 1 vCPU / 1 GB RAM VPS.**  
+Convert and compress **Documents** (`PDF`, `DOC/X`, `PPT/X`, `TXT`, `CSV`, `HTML`), **Photos** (Apple `HEIC`/`HEIF`, `AVIF`, `WebP`, `JPG`, `PNG`, `BMP`, `ICO`, → `PDF`/`DOCX`), **Audio** (Apple `CAF`, `M4A`, `MP3`, `WAV`, `Opus`, `FLAC`), and **Video** (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `TS`, `3GP`, fast lossless remux `-c copy`, animated `GIF`/`WebP`, audio extraction & trimming) — plus a **PyMuPDF PDF Swiss-Army Toolkit**, **100% client-side zero-VPS-CPU Toolbox**, 3-tier accounts, owner admin console with 1C1G health telemetry & audit logs, and optional Vision LLM PDF/Photo → Word reconstruction.
 
 > Personal self-hosted project (no open-source license attached).
 
@@ -55,10 +55,13 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 | Category | Formats | Key Features |
 | --- | --- | --- |
-| **Documents** | `PDF`, `DOC`, `DOCX`, `PPT`, `PPTX` | Mutual conversion across all 5 formats; PDF compression (Ghostscript / PyMuPDF); lossless-structure DOCX/PPTX embedded media compression; PDF → PPTX embeds page text in Speaker Notes |
+| **Documents & Text** | `PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`, `TXT`, `CSV`, `HTML` | Mutual conversion + ultra-fast `.TXT` extraction; PDF compression (Ghostscript / PyMuPDF); ZIP-bomb-hardened OOXML media compression; CSV → Word tables; HTML script stripping; PDF → PPTX with Speaker Notes |
+| **PDF Swiss-Army Toolkit** | `PDF` & Images | 9 ultra-low-CPU PyMuPDF tools (<1s): **Merge** (2–20 PDFs), **Split / Delete Pages** (`1-3, odd, even, reverse, !2`), **Rotate**, **CJK/EN Diagonal Watermark**, **AES-256 Encrypt / Decrypt**, **Stitched Long Image**, **Strip Metadata**, and **Images → PDF** |
 | **PDF → Word** | `PDF` → `DOCX` / `DOC` | 4 selectable modes: **Smart Local** (PyMuPDF + auto per-page offline `PP-OCRv6` for scans/garbled fonts + LaTeX `CMEX` math recovery), **External Vision LLM** (tables, nested grids, shading, native Word OMML equations), **Layout (`pdf2docx`)**, and **Force Local OCR** |
-| **Photos** | `HEIC`, `HEIF`, `JPG`, `PNG`, `WebP`, `AVIF`, `GIF`, `BMP`, `TIFF`, `ICO` → any image or `.DOCX` | Auto-fixes iPhone EXIF rotation, strips EXIF privacy data, resizes max edge; common `JPG/PNG/WebP` run **directly in browser Canvas (0 upload, 0 VPS CPU)**; photos can also OCR directly into editable `.DOCX` |
-| **Audio / Voice** | `M4A`, `CAF`, `AAC`, `AIFF`, `MP3`, `WAV`, `OGG`, `Opus`, `FLAC`, `AMR`, `WMA`, `WebM`, `3GP` | Full cross-format conversion including Apple Voice Memos (`CAF` / `M4A`); built-in `64k` / `32k` mono speech compression presets (typically shrinks voice recordings by 80%+) |
+| **Photos** | `HEIC`, `HEIF`, `JPG`, `PNG`, `WebP`, `AVIF`, `GIF`, `BMP`, `TIFF`, `ICO` → image / `.PDF` / `.DOCX` | EXIF orientation & privacy strip, rotation, **auto-trim white borders**, **document scan contrast enhance**, `Ctrl/Cmd+V` clipboard paste; **JPG/PNG/WebP/AVIF/BMP/ICO/PDF run directly in browser (0 upload, 0 VPS CPU)** |
+| **Audio / Voice** | `M4A`, `CAF`, `AAC`, `AIFF`, `MP3`, `WAV`, `OGG`, `Opus`, `FLAC`, `AMR`, `WMA` | Apple Voice Memos (`CAF`/`M4A`), `64k`/`32k` mono speech presets (80%+ smaller); **audio → WAV runs 100% locally via Web Audio API** |
+| **Video (1C1G Tuned)** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `M4V`, `FLV`, `WMV`, `TS`, `3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/`MP3`/`M4A`/`Opus`/`WAV` | **Fast Lossless Remux (`-c copy`, ~0% CPU)**, instant audio extraction, 1-thread low-priority H.264/VP8 presets (`1080p`–`360p`), palette-optimized GIF/WebP, trim & mute, active-job force-cancel with zero orphan processes |
+| **Zero-CPU Local Toolbox** | 100% Client-Side (0% VPS CPU) | Lazy-loaded offline PWA suite: Multi-Image → PDF / Long-Image Stitch, ID Card Anti-Theft Watermark live preview, Web Audio Waveform Trimmer, Video Frame Cover Capture, SHA-256/SHA-1 + JPEG EXIF/GPS Privacy Scanner, Pure-JS Offline QR Code (URL/Wi-Fi) + JSON/Base64 |
 
 ---
 

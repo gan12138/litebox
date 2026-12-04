@@ -120,6 +120,34 @@
 - **測試發現與修復**：
   - 發現 `auto_trim` 預設殘留面積安全下限 `12%` 會略過置中較小的收據／圖示（約佔原圖 10%）；已調優為 `new_w >= 16, new_h >= 16 且面積 >= 2%`，兼顧防單點雜訊與準確去白邊。
 
+---
+
+## Stage 8：壓力與記憶體不變量測試、v3.0.0 版本升級與部署文件同步
+- **狀態**：已完成（34/34 測試全數通過、零新增第三方依賴）
+- **備份分支**：`backup/stage-8-final-v3.0.0`
+- **核心變更**：
+  1. **壓力、並發與子行程防孤兒測試套件（`tests/test_stress_and_memory.py`）**：
+     - 驗證主 FastAPI 行程歷經所有能力偵測與轉換後始終未載入 `rapidocr` / `onnxruntime`（守住 ~55 MB 待機記憶體不變量）。
+     - 驗證 6 執行緒瞬間併發提交時，單工佇列尖峰併發數恆為 `1` 且閱後即焚後零殘留暫存目錄。
+     - 驗證對真實執行中的 FFmpeg 影片轉碼子行程送出取消請求後，2.5 秒內徹底終止且無任何孤兒進程殘留。
+     - 驗證連續寫入 540 筆安全審計日誌後，SQLite 紀錄數嚴格裁切於 `<= 500` 筆。
+  2. **v3.0.0 版本與部署同步**：
+     - 同步升級版本至 `3.0.0`（`pyproject.toml`、`app/cli.py`、`app/main.py`）。
+     - 更新 `.github/workflows/ci-and-docker.yml` 使 GitHub Actions 執行全部 34 項測試（`uv run pytest -v tests/`）。
+     - 同步更新 `.env.example`（新增 `TRUST_PROXY_HEADERS` 與 `ALLOW_LOCAL_BYOK_LLM`）、`README.md`、`README.zh-TW.md` 與 `.agents/skills/litebox-project/SKILL.md`。
+- **階段備份分支總覽（隨時可切回任一階段或原始 `main` v2.0.0）**：
+  - `main`：原始 v2.0.0 乾淨回滾點（`8a5e45f`）
+  - `backup/stage-1-security-stability`
+  - `backup/stage-2-video-engine`
+  - `backup/stage-3-client-side-offload`
+  - `backup/stage-4-pdf-toolkit`
+  - `backup/stage-5-zero-cpu-toolbox`
+  - `backup/stage-6-ui-e2e-polish`
+  - `backup/stage-7-advanced-tools-and-audit`
+  - `backup/stage-8-final-v3.0.0`
+  - `feat/litebox-v3-evolution`：當前所在整合分支（可直接啟動或合併至 `main`）
+
+
 
 
 

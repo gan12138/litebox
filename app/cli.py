@@ -9,7 +9,7 @@ import time
 import urllib.request
 import webbrowser
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
 
 
 def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:
@@ -38,8 +38,8 @@ def _cmd_check() -> int:
     labels = [
         ("Apple HEIC / 照片 (pillow-heif)", eng["pillow_heif"]),
         ("AVIF / WebP 影像", eng["pillow_avif"] and eng["pillow_webp"]),
-        ("FFmpeg 語音 / Apple CAF", eng["ffmpeg"]),
-        ("PyMuPDF / pdf2docx", eng["pymupdf"] and eng["pdf2docx"]),
+        ("FFmpeg 語音 / 影片 / Apple CAF", eng["ffmpeg"]),
+        ("PyMuPDF / PDF 工具箱 / pdf2docx", eng["pymupdf"] and eng["pdf2docx"]),
         ("PP-OCRv6 離線辨識 (獨立子行程)", eng["rapidocr"]),
         ("LibreOffice Headless (完整 Office)", eng["libreoffice"]),
         ("Ghostscript (PDF 深度壓縮)", eng["ghostscript"]),
@@ -52,6 +52,7 @@ def _cmd_check() -> int:
     print(f"  暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘 | 資料庫：{settings.db_path}")
     admin_info = f"已啟用（路徑：{settings.admin_path}）" if settings.admin_enabled else "已關閉（設 ADMIN_ENABLED=true 與 ADMIN_PASSWORD 開啟）"
     print(f"  專屬管理後台：{admin_info}")
+    print(f"  代理 IP 信任：{settings.trust_proxy_headers} | 影片重編碼上限：{rt.video_max_duration_seconds}s")
     llm_info = f"{rt.llm_provider} / {rt.llm_model}" if rt.preset_llm_ready else "未預設（可於管理後台設定）"
     print(f"  預設 Vision LLM：{llm_info}")
     return 0

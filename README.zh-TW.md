@@ -2,8 +2,8 @@
 
 [English](./README.md) | 繁體中文
 
-**專為 1 vCPU / 1 GB RAM（1C1G）低階 VPS 與個人日常打造的輕量檔案互轉與壓縮工具箱。**  
-一站式處理 **文件**（`PDF`、`DOC`、`DOCX`、`PPT`、`PPTX`）、**照片**（含 Apple `HEIC`/`HEIF`、`AVIF`、`WebP`、`JPG`、`PNG`、`ICO`）與 **語音**（含 Apple `CAF`、`M4A`、`AAC`、`MP3`、`WAV`、`Opus`、`FLAC`）——支援瀏覽器本地零上傳分流、自動定時清暫存、私人密碼鎖，以及按需啟用的外部 Vision LLM 高還原轉 Word 模式。
+**專為 1 vCPU / 1 GB RAM（1C1G）低階 VPS 與個人日常打造的全能輕量檔案轉檔、壓縮與零算力瀏覽器工具箱（v3.0）。**  
+一站式處理 **文件與文字**（`PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML`）、**照片**（Apple `HEIC`/`HEIF`、`AVIF`、`WebP`、`JPG`、`PNG`、`BMP`、`ICO`、轉 `PDF`/`DOCX`）、**語音**（Apple `CAF`、`M4A`、`MP3`、`WAV`、`Opus`、`FLAC`）與 **影片**（`MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`TS`、`3GP`，支援近零 CPU 無損換殼、壓縮、剪輯、動態 `GIF`/`WebP` 與抽音軌）——內建 **低耗能 PDF 瑞士刀工具箱**、**100% 瀏覽器零算力百寶箱**、三層帳號管理後台（含 1C1G 系統資源即時健康度與安全審計日誌）及選配外部 Vision LLM 高還原轉 Word 模式。
 
 > 本專案為個人自用工具（未附加開源授權條款）。
 
@@ -55,10 +55,13 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 | 類別 | 支援格式 | 核心功能 |
 | --- | --- | --- |
-| **文件互轉與壓縮** | `PDF`、`DOC`、`DOCX`、`PPT`、`PPTX` | 5 種格式全面互轉；PDF 深度瘦身（Ghostscript / PyMuPDF）；DOCX / PPTX 無損結構壓縮內嵌圖片；PDF 轉 PPTX 自動將原始文字附於簡報備忘稿 |
-| **PDF 轉 Word** | `PDF` → `DOCX` / `DOC` | 4 種按需模式：**智慧高精度（本地免費）**（PyMuPDF＋逐頁自動偵測掃描／亂碼頁啟動離線 `PP-OCRv6`＋LaTeX `CMEX` 符號還原）、**AI 視覺高還原（外部 LLM）**（完整還原表單框線、巢狀格線、灰底表頭與 Word 原生 OMML 數學方程式）、**版面還原（`pdf2docx` 防裁切）**、**強制本地 OCR** |
-| **照片轉換與壓縮** | `HEIC`、`HEIF`、`JPG`、`PNG`、`WebP`、`AVIF`、`GIF`、`BMP`、`TIFF`、`ICO` → 任意圖片或 `.DOCX` | 自動校正 iPhone 直拍 EXIF 旋轉、清除隱私 EXIF、自訂長邊縮放；常見 `JPG/PNG/WebP` 預設**於瀏覽器本地直接處理（零上傳、零 VPS 負擔）**；照片亦可直接 OCR 轉為可編輯 Word |
-| **語音轉換與壓縮** | `M4A`、`CAF`、`AAC`、`AIFF`、`MP3`、`WAV`、`OGG`、`Opus`、`FLAC`、`AMR`、`WMA`、`WebM`、`3GP` | 完整支援 Apple 語音備忘錄（`CAF` / `M4A`）與常見音訊互轉；內建 `64k` / `32k` 單聲道語音極致壓縮（錄音檔通常可瘦身 80% 以上） |
+| **文件與文字互轉** | `PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML` | 全面互轉與毫秒級純文字 `.TXT` 擷取；PDF 深度瘦身；防 ZIP 炸彈的 OOXML 內嵌圖片無損結構壓縮；CSV 轉 Word 原生表格；HTML 安全濾除腳本；PDF 轉 PPTX 附備忘稿 |
+| **PDF 瑞士刀工具箱** | `PDF` 與多張圖片 | 9 大極低耗能 PyMuPDF 工具（單次 < 1 秒）：**多份合併**、**拆分／刪頁**（`1-3, odd, even, reverse, !2`）、**指定頁旋轉**、**繁中／英文斜向浮水印**、**AES-256 加解密**、**垂直拼接長圖**、**清除隱私中繼資料**、**多圖合 PDF** |
+| **PDF 轉 Word** | `PDF` → `DOCX` / `DOC` | 4 種按需模式：**智慧高精度（本地免費）**（PyMuPDF＋自動逐頁離線 `PP-OCRv6`＋LaTeX `CMEX` 符號還原）、**AI 視覺高還原（外部 LLM）**（框線、巢狀格、Word 原生 OMML 方程式）、**版面還原（`pdf2docx`）**、**強制本地 OCR** |
+| **照片轉換與壓縮** | `HEIC`、`HEIF`、`JPG`、`PNG`、`WebP`、`AVIF`、`GIF`、`BMP`、`TIFF`、`ICO` → 圖片／`.PDF`／`.DOCX` | EXIF 旋轉校正與清除、旋轉、**自動去白邊**、**文件掃描高對比增強**、全域 `Ctrl/Cmd+V` 貼上截圖；**JPG/PNG/WebP/AVIF/BMP/ICO/轉 PDF 預設於瀏覽器本地完成（零上傳、零 VPS 算力）** |
+| **語音轉換與壓縮** | `M4A`、`CAF`、`AAC`、`AIFF`、`MP3`、`WAV`、`OGG`、`Opus`、`FLAC`、`AMR`、`WMA` | 完整支援 Apple `CAF`/`M4A` 與 `64k`/`32k` 單聲道語音壓縮（瘦身 80%+）；**音訊轉 WAV 自動於瀏覽器 Web Audio 本地處理** |
+| **影片轉換與壓縮** | `MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`M4V`、`FLV`、`WMV`、`TS`、`3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/音軌 | **極速無損換殼（`-c copy` 近零 CPU）**、一鍵抽音軌、1C1G 單執行緒 H.264/VP8 壓縮（`1080p`–`360p`）、自適應調色盤 GIF/WebP、剪輯與靜音、執行中即時中止防孤兒進程 |
+| **本地零算力百寶箱** | 100% 瀏覽器本地執行（0% VPS CPU） | 延遲載入離線 PWA 工具：多圖合 PDF／長圖拼接、證件防盜浮水印即時預覽、Web Audio 波形剪輯、影片封面截圖、SHA-256／JPEG GPS 隱私掃描、純 JS 離線 QR Code（網址／Wi-Fi）＋ JSON／Base64 |
 
 ---
 

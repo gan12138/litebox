@@ -41,7 +41,7 @@ jobs:
         run: |
           uv run litebox --version
           uv run litebox check
-          uv run pytest -v tests/test_suite.py
+          uv run pytest -v tests/
 
   docker:
     name: Build & Push 1C1G Docker Image to GHCR

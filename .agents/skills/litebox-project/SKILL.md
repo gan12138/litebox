@@ -11,13 +11,12 @@ description: >-
   specific format, timeout, upload UX, or frontend tweak.
 ---
 
-# LiteBox（輕匣 v2.0）專案開發與維護指南
+# LiteBox（輕匣 v3.0）專案開發與維護指南
 
-**輕匣 LiteBox** 是專為 **1 vCPU / 1 GB RAM（1C1G）低階 VPS** 打造的輕量自架 PWA 檔案轉換與壓縮平台：
-- **核心轉檔**：文件（`PDF/DOC/DOCX/PPT/PPTX`）、照片（含 Apple `HEIC`/`AVIF`/`WebP`/`ICO` 與照片轉 `.docx`）、語音（含 Apple `CAF`/`M4A`/`Opus`/`MP3` 單聲道壓縮）。
-- **三層身分與擁有者管理後台**：未登入訪客（低單檔上限＋每日次數＋分類開關）、註冊會員（高單檔上限＋全功能＋可用伺服器預設 Vision LLM＋邀請碼／Email 預留）、擁有者專屬管理端（`.env` 總開關控制，熱修改所有參數免重啟）。
-- **全站共用排隊進程**：嚴格單工 `concurrency = 1`，支援 `priority`（管理員 > 會員 > 訪客）與 `fifo` 熱切換、單人同時排隊上限、匿名即時排隊視圖與取消退額。
-- **低配體驗最佳化**：常見圖片瀏覽器 Canvas 本地分流、XHR 即時上傳進度條、FFmpeg 低配加速與即時百分比進度、防爆四重自動清暫存。
+**輕匣 LiteBox** 是專為 **1 vCPU / 1 GB RAM（1C1G）低階 VPS** 打造的輕量自架 PWA 全能檔案轉換、壓縮與零算力瀏覽器工具箱：
+- **核心轉檔**：文件與文字（`PDF/DOC/DOCX/PPT/PPTX/TXT/CSV/HTML`）、照片（Apple `HEIC`/`AVIF`/`WebP`/`BMP`/`ICO`、自動去白邊、掃描增強、轉 `.pdf`/`.docx`）、語音（`CAF`/`M4A`/`Opus`/`MP3`）、影片（`MP4`/`MOV`/`MKV`/`WebM`/`AVI`/`TS`/`3GP`，支援 `-c copy` 無損換殼、單核壓縮、GIF/WebP 動圖、剪輯、靜音與抽音軌）。
+- **低耗能 PDF 瑞士刀與純前端零算力百寶箱**：9 大 PyMuPDF PDF 工具（合併／拆分／旋轉／中文浮水印／AES-256 加解密／轉長圖／清中繼資料／多圖合 PDF）＋ 100% 客戶端延遲載入工具箱（純 JS QR、浮水印預覽、Web Audio 波形剪輯、影片截圖、SHA-256／EXIF GPS 掃描）。
+- **三層身分、安全強化與擁有者管理後台**：安全標頭＋CSRF 同源＋反代理偽造 IP＋BYOK SSRF 防護＋ZIP 炸彈防禦＋500 筆滾動審計日誌＋1C1G 即時系統健康度遙測＋執行中任務強制中止與非 LLM 失敗自動退額。
 
 > **語言規範**：所有使用者介面文案、錯誤訊息與說明文件一律使用**繁體中文（臺灣用語）**。
 
@@ -32,15 +31,17 @@ description: >-
 | 共用排隊模式（`priority`/`fifo`）、單人排隊上限、ETA、匿名快照、任務隔離 | `app/queue_manager.py`、`app/main.py` |
 | 新增／修改 HTTP API 端點或管理端 API | `app/main.py` |
 | 暫存防爆、分塊上傳大小限制、TTL 背景清理 | `app/storage.py` |
-| 語音轉檔逾時、FFmpeg 低配加速參數、即時轉碼百分比 | `app/converters/audio_conv.py` |
-| Office／PDF 轉檔壓縮與子行程逾時 | `app/converters/doc_conv.py` |
+| 語音與影片轉檔逾時、無損換殼、FFmpeg 低配加速與即時進度 | `app/converters/audio_conv.py`、`app/converters/video_conv.py` |
+| Office／PDF／TXT／CSV／HTML 轉檔壓縮與 PDF 瑞士刀工具箱 | `app/converters/doc_conv.py`、`app/converters/pdf_tools.py` |
 | PDF 轉 Word（智慧混合／版面／離線 OCR／AI 視覺）與 OCR 權限攔截 | `app/converters/pdf_word.py`、`app/converters/ocr_worker.py` |
 | 外部 Vision LLM 協議（OpenAI / Gemini / Anthropic）、BYOK 防洩密、HTML→OOXML 公式 | `app/converters/llm_vision.py`、`app/converters/html_docx.py`、`app/converters/omml_math.py` |
 | 圖片轉檔、HEIC/EXIF 校正、PNG 調色盤壓縮、照片轉 Word | `app/converters/image_conv.py` |
 | 主工作台 UI（登入註冊、配額列、共用排隊列、XHR 上傳進度、瀏覽器本地轉圖） | `static/index.html`、`static/app.js`、`static/styles.css`、`static/sw.js` |
 | 擁有者專屬管理控制台 UI（5 分頁、即時佇列監控、會員與邀請碼管理） | `static/admin.html`、`static/admin.js`、`static/styles.css` |
 | 1C1G Docker 映像、持久化 Volume、VPS 腳本與 GitHub Actions CI/GHCR | `Dockerfile`、`docker-compose*.yml`、`.env.example`、`deploy/vps-setup.sh`、`.github/workflows/ci-and-docker.yml` |
-| 完整端對端回歸與安全測試（目前 17 項） | `tests/test_suite.py` |
+| 瀏覽器客戶端零上傳分流引擎與零算力百寶箱 | `static/local-engines.js`、`static/toolbox.js`、`static/qr.js` |
+| 1C1G 系統資源遙測與安全審計日誌 | `app/system_health.py`、`app/db.py` |
+| 完整端對端回歸、影片、PDF 工具、安全與壓力測試（共 34 項） | `tests/`（`conftest.py`、`test_suite.py`、`test_security_stability.py`、`test_video_engine.py`、`test_pdf_tools.py`、`test_stage7_extras.py`、`test_stress_and_memory.py`） |
 
 > 需要深入查閱**完整 HTTP API 契約、SQLite 資料表結構、PDF→Word 精細管線與歷史技術避坑清單**，請閱讀 [references/architecture-and-pitfalls.md](./references/architecture-and-pitfalls.md)。
 
@@ -86,10 +87,10 @@ description: >-
 # 安裝／同步依賴（本機 macOS 使用 uv + Python 3.12）
 uv sync --extra dev --python 3.12
 
-# 執行與 GitHub Actions CI 一致的完整檢查（目前共 17 項測試，應全數通過）
+# 執行與 GitHub Actions CI 一致的完整檢查（共 34 項測試，應全數通過）
 uv run litebox --version
 uv run litebox check
-.venv/bin/pytest -v tests/test_suite.py
+.venv/bin/pytest -v tests/
 
 # 本機啟動含專屬管理後台的開發伺服器（資料存於 gitignored 的 ./data/db/）
 ADMIN_ENABLED=true ADMIN_USERNAME=admin ADMIN_PASSWORD=admin123456 \
