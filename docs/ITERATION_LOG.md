@@ -1586,6 +1586,26 @@
   4. **自動化驗證（`tests/test_stage96_pdf_search_and_contact_sheet.py`）**：實測 14 頁多關鍵字不分大小寫定位報告、空詞友善攔截，以及 `3×4` 縮圖總覽精準產出 2 頁無損向量 A4 且保留可選文字與 `P.1`–`P.14` 頁碼標註。
 - **驗證結果**：17/17 測試通過（1.06s）。
 
+---
+
+## Stage 97：核心儲存與佇列深度加固（修復 `.amr` 語音檔誤殺漏洞、補齊影音檔頭、`lstat` 與佇列去敏收口）
+
+- **時間**：2026-12-05 07:43 (+08:00)
+- **備份分支**：`backup/stage-97-storage-amr-and-queue-hardening`
+- **目標**：針對系統核心層 `app/storage.py` 與 `app/queue_manager.py` 執行逐行稽核，修復實戰中會阻斷手機語音上傳的隱藏魔術位元組缺陷，並補齊符號連結防禦與任務收口一致性。
+- **核心變更**：
+  1. **修復 `.amr` 語音檔遭 `#!` Shebang 規則 100% 誤殺的重大隱藏缺陷（`app/storage.py`）**：
+     - 合法 RFC 4867 Android／手機語音檔以 `#!AMR\n` / `#!AMR-WB\n` 開頭，先前與 Shell 腳本 `#!` 前綴衝突導致上傳即被誤報為腳本；修正為精準識別合法 AMR 檔頭放行，同時持續封殺偽裝成 `.amr` 的 `#!/bin/sh` 腳本與無效純文字；
+     - 同步補齊 `caf`（`caff`）、`aiff`/`aif`（`FORM`+`AIFF`/`AIFC`）、`flv`（`FLV`）與 `wmv`（ASF GUID）魔術檔頭驗證；
+     - `get_temp_usage_bytes()` 與 `sweep_expired()` 改以 `followlinks=False`＋`lstat()` 防範符號連結指向外部檔案造成容量誤算或越界。
+  2. **佇列去敏強化與失敗／關機收口修正（`app/queue_manager.py`）**：
+     - `_sanitize_job_error()` 同步涵蓋 `resolve()` 展開路徑與 Docker `/app/data/tmp`、`/Users`、`/home` 路徑清洗；
+     - 失敗或取消的任務結束時將 `expires_at` 設為 `0.0`（`remaining_seconds == 0`），並限定 `_prune_old_metadata()` 僅將可下載的 `done` 任務到期轉為 `expired`（確保前端永遠正確顯示失敗狀態與錯誤原因）；
+     - `stop()` 關機超時與 `purge_all_idle()` 補齊執行中／取消任務的 `scrub_secrets()`、暫存回收與原子單次退額。
+  3. **自動化驗證（`tests/test_stage97_storage_amr_and_queue_hardening.py`）**：實測合法 AMR 上傳回 202、假 `.amr` Shell 腳本被攔截、5 類影音檔頭驗證、symlink 不計入暫存大小，以及失敗任務零路徑洩漏＋`remaining_seconds == 0`（並於實測階段攔截並根治失敗轉 `expired` 連鎖反應）。
+- **驗證結果**：9/9 測試通過（0.69s）。
+
+
 
 
 

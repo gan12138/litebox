@@ -50,6 +50,14 @@ _WIN_RESERVED_STEMS = frozenset(
 )
 
 
+_AMR_VALID_PREFIXES = (
+    b"#!AMR\n",
+    b"#!AMR-WB\n",
+    b"#!AMR_MC1.0\n",
+    b"#!AMR-WB_MC1.0\n",
+)
+
+
 def validate_file_magic(path: Path, normalized_ext: str) -> None:
     """輕量級檔案標頭檢驗（僅讀前 4 KB），攔截偽造副檔名的可執行檔／腳本／損毀檔。"""
     try:
@@ -61,7 +69,11 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
         raise ValueError("上傳的檔案內容為空。")
 
     ext = normalized_ext.lower().lstrip(".")
+    # RFC 4867 標準 AMR 語音檔以 #!AMR\n 開頭，須於 Shebang 封殺規則前精準識別放行
+    is_valid_amr = ext == "amr" and head.startswith(_AMR_VALID_PREFIXES)
     for bad in _EXEC_BIN_PREFIXES:
+        if bad == b"#!" and is_valid_amr:
+            continue
         if head.startswith(bad):
             raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{ext.upper()} 格式處理。")
 
@@ -123,6 +135,21 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
     elif ext in ("mp4", "m4a", "m4v", "mov", "3gp", "heic", "heif", "avif"):
         if len(head) < 12 or head[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
             raise ValueError(f"此檔案不是有效的 .{ext.upper()}（ISO BMFF）封裝檔頭。")
+    elif ext == "amr":
+        if not is_valid_amr:
+            raise ValueError("此檔案不是有效的 AMR（RFC 4867）語音檔頭。")
+    elif ext == "caf":
+        if not head.startswith(b"caff"):
+            raise ValueError("此檔案不是有效的 Apple CAF 語音檔頭。")
+    elif ext in ("aiff", "aif"):
+        if not (len(head) >= 12 and head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC")):
+            raise ValueError("此檔案不是有效的 AIFF 音訊檔頭。")
+    elif ext == "flv":
+        if not head.startswith(b"FLV"):
+            raise ValueError("此檔案不是有效的 FLV 影片檔頭。")
+    elif ext == "wmv":
+        if not head.startswith(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"):
+            raise ValueError("此檔案不是有效的 WMV（ASF）影片檔頭。")
 
 
 def sanitize_filename(filename: str, fallback: str = "file") -> str:
@@ -205,10 +232,11 @@ class TempStorageManager:
     def get_temp_usage_bytes(self) -> int:
         self.ensure_dir()
         total = 0
-        for root, _, files in os.walk(self.temp_dir):
+        for root, _, files in os.walk(self.temp_dir, followlinks=False):
             for fname in files:
                 try:
-                    total += (Path(root) / fname).stat().st_size
+                    st = (Path(root) / fname).lstat()
+                    total += st.st_size
                 except OSError:
                     pass
         return total
@@ -254,11 +282,11 @@ class TempStorageManager:
 
         for entry in list(self.temp_dir.iterdir()):
             try:
-                mtime = entry.stat().st_mtime
-                if entry.is_dir():
+                mtime = entry.lstat().st_mtime
+                if entry.is_dir() and not entry.is_symlink():
                     for sub in entry.rglob("*"):
                         try:
-                            sub_mtime = sub.stat().st_mtime
+                            sub_mtime = sub.lstat().st_mtime
                             if sub_mtime > mtime:
                                 mtime = sub_mtime
                         except OSError:

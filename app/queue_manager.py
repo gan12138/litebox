@@ -245,10 +245,9 @@ class SerialJobQueue:
     async def stop(self) -> None:
         """優雅關機：立即終止執行中的 FFmpeg／OCR 子行程群組避免殭屍進程，並退還尚未執行之排隊任務配額。"""
         # 1. 立即終止正在執行中的子行程（os.killpg SIGKILL），防止重啟期間子進程持續搶佔 1C1G CPU
-        if self._current_job_id:
-            cur = self.jobs.get(self._current_job_id)
-            if cur is not None:
-                cur.request_cancel()
+        running_job = self.jobs.get(self._current_job_id) if self._current_job_id else None
+        if running_job is not None:
+            running_job.request_cancel()
 
         # 2. 退還仍在排隊等待但因關機中止的任務配額
         while self._pending_order:
@@ -256,6 +255,7 @@ class SerialJobQueue:
             pj = self.jobs.get(jid)
             if pj and pj.status == "queued":
                 pj.status = "cancelled"
+                pj.expires_at = 0.0
                 pj.scrub_secrets()
                 if self._on_cancel_queued:
                     try:
@@ -270,6 +270,20 @@ class SerialJobQueue:
                 await asyncio.wait_for(self._worker_task, timeout=2.5)
             except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
+
+        # 若執行中任務於逾時前仍未完整走完 finally，補做最終機密抹除、退額（原子單次）與暫存清理
+        if running_job is not None and running_job.status == "processing":
+            running_job.status = "cancelled"
+            running_job.finished_at = time.time()
+            running_job.expires_at = 0.0
+            running_job.scrub_secrets()
+            self.storage.delete_job_dir(running_job.id)
+            if self._on_job_failed:
+                try:
+                    self._on_job_failed(running_job)
+                except Exception:
+                    pass
+
         self._worker_task = None
         self._wake_event = None
         self._current_job_id = None
@@ -600,18 +614,20 @@ class SerialJobQueue:
         removed = self.storage.purge_all(skip_job_ids=active)
         for jid, job in list(self.jobs.items()):
             if jid not in active:
-                if job.status in ("done", "error"):
+                job.scrub_secrets()
+                if job.status in ("done", "error", "expired", "cancelled"):
                     job.status = "deleted"
                     job.output_path = None
+                    job.expires_at = 0.0
         self._prune_old_metadata()
         return removed
 
     def _prune_old_metadata(self, keep_max: int = 60, hard_max: int = 240) -> None:
         now = time.time()
         active = self.active_job_ids()
-        # 1. 即時將已過期的 done/error 任務轉為 expired 並回收暫存檔，不等 60 秒巡檢
+        # 1. 即時將已過期的 done 任務轉為 expired 並回收暫存檔，不等 60 秒巡檢（保留 error 狀態供使用者查閱失敗原因）
         for jid, job in list(self.jobs.items()):
-            if jid not in active and job.status in ("done", "error") and job.expires_at > 0 and now >= job.expires_at:
+            if jid not in active and job.status == "done" and job.expires_at > 0 and now >= job.expires_at:
                 job.status = "expired"
                 job.output_path = None
                 self.storage.delete_job_dir(jid)
@@ -635,14 +651,24 @@ class SerialJobQueue:
                     self.jobs.pop(job.id, None)
 
     def _sanitize_job_error(self, raw_msg: str, job: JobRecord) -> str:
-        """縱深防禦：確保任何例外訊息絕不外洩伺服器暫存目錄路徑（/tmp、/var/folders、job_dir）。"""
+        """縱深防禦：確保任何例外訊息絕不外洩伺服器暫存目錄或家目錄路徑。"""
         msg = (raw_msg or "").strip()
         if not msg:
             return "處理檔案時發生未知錯誤。"
-        for sensitive in (str(job.job_dir), str(self.storage.temp_dir)):
+        candidates = [str(job.job_dir), str(self.storage.temp_dir)]
+        for p in (job.job_dir, self.storage.temp_dir):
+            try:
+                candidates.append(str(p.resolve()))
+            except OSError:
+                pass
+        for sensitive in sorted(set(candidates), key=len, reverse=True):
             if sensitive and sensitive in msg:
                 msg = msg.replace(sensitive, "<temp>")
-        msg = re.sub(r"(?:/(?:tmp|var/folders|private/var/folders)/[^\s'\"`]+)", "<temp>", msg)
+        msg = re.sub(
+            r"(?:/(?:tmp|var/folders|private/var/folders|app/data/tmp|Users|home)/[^\s'\"`]+)",
+            "<temp>",
+            msg,
+        )
         return msg[:400]
 
     def _pop_next_job_id(self) -> str | None:
@@ -752,7 +778,11 @@ class SerialJobQueue:
                         except OSError:
                             pass
                 job.finished_at = time.time()
-                job.expires_at = job.finished_at + self._rt().file_ttl_seconds
+                # 僅已完成可下載的任務保留 TTL 倒數；失敗／取消的任務已即時刪除暫存，remaining_seconds 歸零
+                if job.status == "done":
+                    job.expires_at = job.finished_at + self._rt().file_ttl_seconds
+                else:
+                    job.expires_at = 0.0
                 self._current_job_id = None
                 trim_process_memory()
                 self._prune_old_metadata()
