@@ -416,3 +416,104 @@ print(JSON.stringify({ palette, pA, pB, blk, cropSq, cropVert }));
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def test_js_stage18_animated_gif89a_lzw_and_subtitles():
+    """以 JavaScriptCore 執行純 JS LZW GIF89a 動態編碼器，再由 Python Pillow 嚴格逐幀解碼驗證！"""
+    work_dir = _stage_ascii_js_dir()
+    try:
+        runner = work_dir / "_run_stage18.mjs"
+        runner.write_text(
+            """
+globalThis.Blob = class {
+  constructor(parts, opts = {}) {
+    this.type = opts.type || "";
+    const chunks = parts.map((p) => (p instanceof Uint8Array ? p : new Uint8Array(p)));
+    const total = chunks.reduce((s, c) => s + c.length, 0);
+    const merged = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { merged.set(c, off); off += c.length; }
+    this._bytes = merged;
+    this.size = total;
+  }
+};
+function toHex(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, "0");
+  return s;
+}
+
+const gifMod = await import("./gif-encoder.js");
+const txtMod = await import("./text-tools.js");
+
+const w = 24, h = 16;
+function makeSolid(r, g, b) {
+  const arr = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    arr[i * 4] = r; arr[i * 4 + 1] = g; arr[i * 4 + 2] = b; arr[i * 4 + 3] = 255;
+  }
+  return arr;
+}
+const gifBlob = gifMod.encodeFramesToGifBlob(
+  [
+    { rgba: makeSolid(255, 0, 0), delayMs: 120 },
+    { rgba: makeSolid(0, 255, 0), delayMs: 240 },
+    { rgba: makeSolid(0, 0, 255), delayMs: 360 },
+  ],
+  { width: w, height: h, dither: false }
+);
+
+const srtIn = "1\\n00:00:01,000 --> 00:00:03,500\\n第一句繁中字幕\\n\\n2\\n00:00:04,000 --> 00:00:06,250\\n第二句字幕";
+const parsedSrt = txtMod.parseSubtitles(srtIn);
+const shifted = txtMod.shiftSubtitles(parsedSrt.cues, 1500);
+const outVtt = txtMod.formatSubtitles(shifted, "vtt");
+const outTxt = txtMod.formatSubtitles(shifted, "txt");
+
+const lrcIn = "[00:00.50]開頭歌詞\\n[00:05.20]副歌開始";
+const parsedLrc = txtMod.parseSubtitles(lrcIn);
+const shiftedBack = txtMod.shiftSubtitles(parsedLrc.cues, -1000);
+const outSrtFromLrc = txtMod.formatSubtitles(shiftedBack, "srt");
+
+print(JSON.stringify({
+  gifHex: toHex(gifBlob._bytes),
+  srtCount: parsedSrt.cues.length,
+  outVtt,
+  outTxt,
+  outSrtFromLrc,
+}));
+""",
+            encoding="utf-8",
+        )
+        out = _run_jsc_in_dir(work_dir, "_run_stage18.mjs", module=True)
+        res = json.loads(out.strip().splitlines()[-1])
+
+        # 1. Python Pillow 嚴格解碼驗證純 JS GIF89a 動畫與逐幀色彩／延遲
+        gif_bytes = bytes.fromhex(res["gifHex"])
+        assert gif_bytes[:6] == b"GIF89a"
+        with Image.open(io.BytesIO(gif_bytes)) as im:
+            assert im.format == "GIF"
+            assert im.size == (24, 16)
+            assert im.is_animated is True
+            assert im.n_frames == 3
+
+            expected = [
+                ((255, 0, 0), 120),
+                ((0, 255, 0), 240),
+                ((0, 0, 255), 360),
+            ]
+            for idx, (exp_rgb, exp_dur) in enumerate(expected):
+                im.seek(idx)
+                assert im.info.get("duration") == exp_dur, f"第 {idx} 幀延遲不符：{im.info}"
+                px = im.convert("RGB").getpixel((12, 8))
+                assert px == exp_rgb, f"第 {idx} 幀像素不符：預期 {exp_rgb}，實際 {px}"
+
+        # 2. 驗證字幕 SRT -> VTT (+1.5s) / TXT 與 LRC -> SRT (-1.0s 下限夾 0)
+        assert res["srtCount"] == 2
+        assert res["outVtt"].startswith("WEBVTT")
+        assert "00:00:02.500 --> 00:00:05.000" in res["outVtt"]
+        assert res["outTxt"] == "第一句繁中字幕\n第二句字幕"
+        assert "00:00:00,000 -->" in res["outSrtFromLrc"]
+        assert "副歌開始" in res["outSrtFromLrc"]
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+

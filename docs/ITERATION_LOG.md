@@ -299,6 +299,21 @@
   2. **前後端整合與實測（`static/index.html`, `static/app.js`, `static/sw.js`, `tests/test_stage17_pdf_v3.py`）**：補齊工具卡片與版型選單，同步快取至 `litebox-shell-v20`，並以 PyMuPDF＋Pillow 實測驗證向量保留、頁數減少、CropBox 縮小與像素純灰階。
 - **驗證結果**：8/8 測試通過（1.75s）。
 
+---
+
+## Stage 18：0% VPS CPU 純 JS LZW 動態 GIF89a 編碼器與字幕檔（SRT/VTT/LRC）互轉調軸引擎
+
+- **時間**：2026-12-05 03:54 (+08:00)
+- **備份分支**：`backup/stage-18-local-gif-subtitles`
+- **目標**：進一步把動圖製作與字幕處理完全留在瀏覽器端執行（0% VPS CPU／頻寬），零第三方套件打造標準 GIF89a 動畫編碼器。
+- **核心變更**：
+  1. **純 JS 無依賴 GIF89a LZW 動畫編碼器（`static/gif-encoder.js`）**：內建 6×7×6 感知全局調色盤＋4×4 Bayer 有序抖動＋定長雜湊表加速變長 LZW（9–12 bit 自動重置字典）＋`NETSCAPE2.0` 無限循環與逐幀延遲擴充。
+  2. **主工作台圖片轉 `.gif` 本地分流（`static/local-engines.js`, `static/app.js`）**：透過依賴注入讓靜態圖片轉 `.gif` 亦 100% 於瀏覽器端完成。
+  3. **純 JS 字幕轉檔與時間軸平移引擎（`static/text-tools.js`）**：支援自動偵測並解析 `.srt` / `.vtt` (WebVTT) / `.lrc`（歌詞），提供精準毫秒平移（正數延後／負數提前且下限夾 0）與互轉為 SRT / VTT / LRC / 純文字逐字稿。
+  4. **本地百寶箱升級至 14 項零算力工具（`static/toolbox.js`, `static/sw.js`）**：新增「動態 GIF 製作器」（支援 2–30 張連拍照片或本地短片自動抽幀編碼）與「字幕轉檔與調軸」，並同步 PWA 快取至 `litebox-shell-v21`。
+  5. **JavaScriptCore → Pillow 跨語言逐幀實測（`tests/test_client_js_engines.py`）**：實測純 JS 編碼的 3 幀動態 GIF 經由 Python Pillow 完整解碼驗證 `is_animated`、幀數、每幀 RGB 像素與延遲毫秒數 100% 精準。
+- **驗證結果**：`tests/test_client_js_engines.py` 5/5 通過（0.19s）。
+
 
 
 

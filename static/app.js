@@ -1,4 +1,5 @@
 // 輕匣 LiteBox v3.0 — 模組化零建置前端工作台（影片引擎 + 瀏覽器極限本地分流 + PDF 工具箱 + 本地百寶箱 + 預設 AI 視覺）
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
 import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
@@ -10,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=5";
+} from "./local-engines.js?v=6";
 
 const FORMAT_CATALOG = {
   document: {
@@ -279,12 +280,12 @@ function canRunInBrowser(item) {
     // SVG 永遠強制於瀏覽器沙箱本地處理，杜絕伺服器端 SVG XXE/SSRF 風險
     if (item.normExt === "svg") {
       const tgt = item.action === "compress" ? "svg" : item.target;
-      return ["svg", "png", "jpg", "webp", "avif", "bmp", "ico", "pdf"].includes(tgt);
+      return ["svg", "png", "jpg", "webp", "avif", "bmp", "gif", "ico", "pdf"].includes(tgt);
     }
     // 若使用者要求保留 EXIF、自動去白邊或文件掃描高對比增強，交給伺服器 Pillow 處理
     if (item.stripExif === false || item.autoTrim || item.docEnhance) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
-    if (tgt === "jpg" || tgt === "bmp" || tgt === "ico" || tgt === "pdf") return true;
+    if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf") return true;
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
     if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);
     if (tgt === "png") {
@@ -1081,7 +1082,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=5");
+        const mod = await import("./toolbox.js?v=6");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1663,7 +1664,7 @@ $("#clear-staging-btn").addEventListener("click", () => {
 // === 瀏覽器本地極速處理分派器（圖片 / Web Audio / 選配短片 WebM，零 VPS 算力） ===
 async function processItemLocally(item) {
   if (item.category === "image") {
-    const res = await runLocalImageEngine(item, state.clientCaps);
+    const res = await runLocalImageEngine(item, state.clientCaps, { encodeFramesToGifBlob });
     if (res) updateLocalSavingsBadge();
     return res;
   }

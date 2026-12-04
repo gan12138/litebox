@@ -1,4 +1,5 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
 import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
@@ -15,16 +16,19 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=5";
+} from "./local-engines.js?v=6";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
   csvToJson,
   diffLinesLcs,
+  formatSubtitles,
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
-} from "./text-tools.js?v=1";
+  parseSubtitles,
+  shiftSubtitles,
+} from "./text-tools.js?v=2";
 
 function esc(s) {
   return String(s ?? "")
@@ -138,13 +142,14 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 12 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 14 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
+      <button type="button" class="tb-tab" data-tb="gif-maker">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
       <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
       <button type="button" class="tb-tab" data-tb="crop-grid">裁切・九宮格・色卡</button>
@@ -152,6 +157,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
       <button type="button" class="tb-tab" data-tb="video-frame">影片封面截圖</button>
+      <button type="button" class="tb-tab" data-tb="subtitle">字幕轉檔與調軸</button>
       <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
       <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
@@ -175,6 +181,34 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" id="tb-bundle-clear" class="btn btn-ghost btn-sm">清空</button>
       </div>
       <div id="tb-bundle-list" class="tb-mini-list empty-state">尚未選取圖片，可一次選多張並調整先後順序。</div>
+    </div>
+
+    <!-- 1.2 純瀏覽器端動態 GIF89a 製作器（多圖輪播 或 短片轉動圖，0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="gif-maker">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇多張圖片（2–30 張）
+          <input type="file" id="tb-gif-imgs" accept="image/jpeg,image/png,image/webp,image/bmp" multiple hidden />
+        </label>
+        <label class="btn btn-ghost btn-sm" style="cursor:pointer;">
+          或選短片轉 GIF
+          <input type="file" id="tb-gif-vid" accept="video/mp4,video/webm,video/quicktime" hidden />
+        </label>
+        <select id="tb-gif-width" class="select-input select-sm">
+          <option value="320">寬度 320px（最省空間）</option>
+          <option value="480" selected>寬度 480px（均衡推薦）</option>
+          <option value="640">寬度 640px（高清晰）</option>
+        </select>
+        <label class="field-label" style="margin:0;">每格 <span id="tb-gif-ms-val" class="mono">350ms</span></label>
+        <input id="tb-gif-ms" type="range" min="80" max="1500" step="20" value="350" style="width:110px;" />
+        <label class="inline-check"><input type="checkbox" id="tb-gif-dither" checked /><span>平滑抖動</span></label>
+        <button type="button" id="tb-gif-run" class="btn btn-primary btn-sm" disabled>於本地編碼動態 GIF</button>
+        <button type="button" id="tb-gif-dl" class="btn btn-subtle btn-sm hidden">下載 .GIF</button>
+      </div>
+      <div id="tb-gif-status" class="mono" style="font-size:12px; color:var(--ink-muted); margin:6px 0;">可選 2–30 張連拍照片製作輪播動圖，或選短片自動抽幀編碼 GIF（純 JS LZW，0% VPS 算力）。</div>
+      <div id="tb-gif-preview-box" class="tb-preview-box hidden">
+        <img id="tb-gif-preview-img" alt="動態 GIF 預覽" style="max-height:260px; max-width:100%;" />
+      </div>
     </div>
 
     <!-- 1.5 Squoosh-Lite 畫質與體積即時壓縮對比器 -->
@@ -417,6 +451,28 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <button type="button" id="tb-vf-capture" class="btn btn-primary btn-sm">擷取高解析封面圖</button>
         </div>
       </div>
+    </div>
+
+    <!-- 4.5 字幕檔（SRT / WebVTT / LRC）互轉與時間軸平移 -->
+    <div class="tb-pane hidden" data-tb-pane="subtitle">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 載入字幕檔（.SRT / .VTT / .LRC）
+          <input type="file" id="tb-sub-file" accept=".srt,.vtt,.lrc,.txt" hidden />
+        </label>
+        <label class="field-label" style="margin:0;">時間軸平移（秒）</label>
+        <input id="tb-sub-shift" type="number" step="0.1" value="0" class="text-input mono" style="width:88px;" title="正數延後、負數提前（例如 1.5 或 -0.8）" />
+        <select id="tb-sub-fmt" class="select-input select-sm">
+          <option value="srt">輸出 .SRT（通用字幕）</option>
+          <option value="vtt">輸出 .VTT（網頁 WebVTT）</option>
+          <option value="lrc">輸出 .LRC（音樂歌詞）</option>
+          <option value="txt">輸出純文字逐字稿 (.TXT)</option>
+        </select>
+        <button type="button" id="tb-sub-run" class="btn btn-primary btn-sm">轉換／套用平移</button>
+        <button type="button" id="tb-sub-dl" class="btn btn-subtle btn-sm">下載結果</button>
+      </div>
+      <div id="tb-sub-meta" class="mono" style="font-size:12px; color:var(--ink-muted); margin:6px 0;">修正影音字幕不同步或轉換 SRT / WebVTT / LRC，100% 本地即時完成。</div>
+      <textarea id="tb-sub-text" rows="6" class="text-input mono" style="width:100%; resize:vertical;" placeholder="1&#10;00:00:01,000 --> 00:00:04,000&#10;歡迎使用輕匣 LiteBox 本地字幕工具"></textarea>
     </div>
 
     <!-- 5. 檔案雜湊校驗與 JPEG EXIF/GPS 隱私檢查器 -->
@@ -1592,5 +1648,173 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     } catch (err) {
       showToast(err.message || "九宮格打包失敗", true);
     }
+  });
+
+  // === 工具 13：純瀏覽器端動態 GIF89a (LZW) 製作器 ===
+  let gifSourceMode = "images"; // "images" | "video"
+  let gifImageFiles = [];
+  let gifVideoFile = null;
+  let gifResultBlob = null;
+  let gifPreviewUrl = "";
+  const gifStatus = container.querySelector("#tb-gif-status");
+  const gifRunBtn = container.querySelector("#tb-gif-run");
+  const gifDlBtn = container.querySelector("#tb-gif-dl");
+
+  container.querySelector("#tb-gif-ms").addEventListener("input", (e) => {
+    container.querySelector("#tb-gif-ms-val").textContent = `${e.target.value}ms`;
+  });
+
+  container.querySelector("#tb-gif-imgs").addEventListener("change", (e) => {
+    const picked = Array.from(e.target.files || []).slice(0, 30);
+    e.target.value = "";
+    if (!picked.length) return;
+    gifSourceMode = "images";
+    gifImageFiles = picked;
+    gifVideoFile = null;
+    gifRunBtn.disabled = picked.length < 2;
+    gifStatus.textContent = `已選取 ${picked.length} 張圖片（${picked.length < 2 ? "請至少選 2 張" : "可點擊編碼動態 GIF"}）`;
+  });
+
+  container.querySelector("#tb-gif-vid").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    gifSourceMode = "video";
+    gifVideoFile = f;
+    gifImageFiles = [];
+    gifRunBtn.disabled = false;
+    gifStatus.textContent = `已選取影片：${f.name}（${fmtBytes(f.size)}），將自動均勻抽取 18 幀本地編碼 GIF`;
+  });
+
+  gifRunBtn.addEventListener("click", async () => {
+    const targetW = Number(container.querySelector("#tb-gif-width").value) || 480;
+    const delayMs = Number(container.querySelector("#tb-gif-ms").value) || 350;
+    const dither = container.querySelector("#tb-gif-dither").checked;
+    gifRunBtn.disabled = true;
+    gifStatus.textContent = "正在於瀏覽器本地解碼與 LZW 壓縮中（0% VPS 算力）…";
+
+    try {
+      const frames = [];
+      let outW = targetW;
+      let outH = Math.round(targetW * 0.75);
+      let inputBytes = 0;
+
+      if (gifSourceMode === "images") {
+        const first = await decodeImageBitmapSafe(gifImageFiles[0]);
+        outW = Math.min(targetW, first.width);
+        outH = Math.max(16, Math.round((first.height * outW) / Math.max(1, first.width)));
+        first.close?.();
+
+        const c = document.createElement("canvas");
+        c.width = outW;
+        c.height = outH;
+        const ctx = c.getContext("2d", { willReadFrequently: true });
+        for (let i = 0; i < gifImageFiles.length; i++) {
+          inputBytes += gifImageFiles[i].size;
+          const bmp = await decodeImageBitmapSafe(gifImageFiles[i]);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, outW, outH);
+          const sc = Math.min(outW / bmp.width, outH / bmp.height);
+          const dw = bmp.width * sc;
+          const dh = bmp.height * sc;
+          ctx.drawImage(bmp, (outW - dw) / 2, (outH - dh) / 2, dw, dh);
+          bmp.close?.();
+          frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs });
+        }
+      } else if (gifVideoFile) {
+        inputBytes = gifVideoFile.size;
+        const url = URL.createObjectURL(gifVideoFile);
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        try {
+          await new Promise((resolve, reject) => {
+            video.onloadedmetadata = resolve;
+            video.onerror = () => reject(new Error("瀏覽器無法解碼此影片封裝，請改由主工作台 FFmpeg 轉換"));
+            video.src = url;
+          });
+          const dur = Math.min(12, Math.max(0.5, video.duration || 3));
+          const frameCount = Math.max(6, Math.min(20, Math.round((dur * 1000) / Math.max(120, delayMs))));
+          outW = Math.min(targetW, video.videoWidth || targetW);
+          outH = Math.max(16, Math.round(((video.videoHeight || 270) * outW) / Math.max(1, video.videoWidth || targetW)));
+          const c = document.createElement("canvas");
+          c.width = outW;
+          c.height = outH;
+          const ctx = c.getContext("2d", { willReadFrequently: true });
+          const stepDelay = Math.round((dur * 1000) / frameCount);
+          for (let i = 0; i < frameCount; i++) {
+            const t = Math.min(Math.max(0, (i / frameCount) * dur), Math.max(0, (video.duration || dur) - 0.05));
+            await new Promise((res) => {
+              video.onseeked = res;
+              video.currentTime = t;
+            });
+            ctx.drawImage(video, 0, 0, outW, outH);
+            frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs: stepDelay });
+            gifStatus.textContent = `本地抽幀中 ${i + 1} / ${frameCount}…`;
+          }
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      const blob = encodeFramesToGifBlob(frames, { width: outW, height: outH, delayMs, dither });
+      if (gifPreviewUrl) URL.revokeObjectURL(gifPreviewUrl);
+      gifResultBlob = blob;
+      gifPreviewUrl = URL.createObjectURL(blob);
+      container.querySelector("#tb-gif-preview-img").src = gifPreviewUrl;
+      container.querySelector("#tb-gif-preview-box").classList.remove("hidden");
+      gifDlBtn.classList.remove("hidden");
+      gifStatus.textContent = `編碼完成：${outW}×${outH} · ${frames.length} 幀 · ${fmtBytes(blob.size)}（0% VPS 算力）`;
+      recordLocalSavings(inputBytes);
+      onSavingsUpdate?.();
+      showToast("動態 GIF 已於瀏覽器本地編碼完成！");
+    } catch (err) {
+      gifStatus.textContent = err.message || "GIF 編碼失敗";
+      showToast(err.message || "GIF 編碼失敗", true);
+    } finally {
+      gifRunBtn.disabled = false;
+    }
+  });
+
+  gifDlBtn.addEventListener("click", () => {
+    if (!gifResultBlob) return;
+    downloadBlob(gifResultBlob, `litebox_anim_${Date.now().toString(36)}.gif`);
+  });
+
+  // === 工具 14：字幕檔（SRT / WebVTT / LRC）互轉與時間軸平移 ===
+  const subText = container.querySelector("#tb-sub-text");
+  const subMeta = container.querySelector("#tb-sub-meta");
+  let subStem = "subtitles";
+  let subLastExt = "srt";
+
+  container.querySelector("#tb-sub-file").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    subStem = f.name.replace(/\.[^.]+$/, "");
+    subText.value = await f.text();
+    subMeta.textContent = `已載入 ${f.name}（${fmtBytes(f.size)}）`;
+  });
+
+  container.querySelector("#tb-sub-run").addEventListener("click", () => {
+    try {
+      const parsed = parseSubtitles(subText.value);
+      const shiftSec = Number(container.querySelector("#tb-sub-shift").value) || 0;
+      const targetFmt = container.querySelector("#tb-sub-fmt").value;
+      const shifted = shiftSec !== 0 ? shiftSubtitles(parsed.cues, shiftSec * 1000) : parsed.cues;
+      subText.value = formatSubtitles(shifted, targetFmt);
+      subLastExt = targetFmt;
+      const shiftLabel = shiftSec === 0 ? "未平移" : `已平移 ${shiftSec > 0 ? "+" : ""}${shiftSec}s`;
+      subMeta.textContent = `來源 ${parsed.format.toUpperCase()}（共 ${shifted.length} 條字幕）→ 已輸出 .${targetFmt.toUpperCase()}（${shiftLabel}）`;
+      showToast(`已完成字幕轉換（${shifted.length} 條）`);
+    } catch (err) {
+      showToast(err.message || "字幕解析失敗", true);
+    }
+  });
+
+  container.querySelector("#tb-sub-dl").addEventListener("click", () => {
+    if (!subText.value.trim()) return showToast("目前沒有可下載的字幕內容", true);
+    downloadBlob(new Blob([subText.value], { type: "text/plain;charset=utf-8" }), `${subStem}_converted.${subLastExt}`);
   });
 }

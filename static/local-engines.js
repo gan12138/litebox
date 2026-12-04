@@ -882,7 +882,7 @@ export async function renderImageToCanvas(file, options = {}) {
  * 瀏覽器本地照片全能轉換與壓縮（支援輸出 JPG / WebP / AVIF / PNG / BMP / ICO / PDF）。
  * 回傳 null 表示此格式需交由 VPS 後端處理（例如 Apple HEIC 或需要保留原始 EXIF 時）。
  */
-export async function processImageLocally(item, caps) {
+export async function processImageLocally(item, caps, helpers = {}) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const quality = QUALITY_MAP[item.preset] ?? 0.75;
 
@@ -969,6 +969,11 @@ export async function processImageLocally(item, caps) {
   } else if (targetExt === "bmp") {
     blob = encodeCanvasToBmp(canvas);
     engineLabel = "瀏覽器 BMP 編碼器（本地零上傳）";
+  } else if (targetExt === "gif") {
+    if (typeof helpers.encodeFramesToGifBlob !== "function") return null;
+    const rgba = canvas.getContext("2d").getImageData(0, 0, w, h).data;
+    blob = helpers.encodeFramesToGifBlob([{ rgba }], { width: w, height: h, dither: true });
+    engineLabel = "瀏覽器 GIF89a LZW 編碼器（本地零上傳）";
   } else if (targetExt === "ico") {
     blob = await encodeCanvasToIco(canvas);
     engineLabel = "瀏覽器多尺寸 ICO 編碼器（本地零上傳）";

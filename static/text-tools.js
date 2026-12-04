@@ -314,3 +314,127 @@ export function hexToColorFormats(rawHex) {
     b,
   };
 }
+
+// === 純 JS 字幕檔（SRT / WebVTT / LRC）解析、時間軸平移與格式互轉 ===
+
+function parseSubTimeMs(raw) {
+  const m = String(raw || "")
+    .trim()
+    .match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/);
+  if (!m) return null;
+  const hh = m[1] ? Number(m[1]) : 0;
+  const mm = Number(m[2]);
+  const ss = Number(m[3]);
+  const ms = Number(m[4].padEnd(3, "0"));
+  return ((hh * 60 + mm) * 60 + ss) * 1000 + ms;
+}
+
+function formatSubTime(msTotal, sep = ",") {
+  const clamped = Math.max(0, Math.round(msTotal));
+  const ms = clamped % 1000;
+  const totalSec = Math.floor(clamped / 1000);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
+  return (
+    String(hh).padStart(2, "0") +
+    ":" +
+    String(mm).padStart(2, "0") +
+    ":" +
+    String(ss).padStart(2, "0") +
+    sep +
+    String(ms).padStart(3, "0")
+  );
+}
+
+/** 自動辨識並解析 SRT、WebVTT 或 LRC 歌詞時間軸為標準字幕陣列 `[{startMs, endMs, text}]`。 */
+export function parseSubtitles(rawText) {
+  const clean = String(rawText ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
+  if (!clean) throw new Error("字幕內容為空，請貼上或載入 .SRT / .VTT / .LRC 檔案。");
+
+  const lines = clean.split("\n");
+  // 偵測 LRC 格式（行首 [mm:ss.xx]）
+  const lrcRe = /^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$/;
+  const lrcMatches = lines.filter((l) => lrcRe.test(l.trim()));
+  if (lrcMatches.length >= 1 && !clean.includes("-->")) {
+    const rawCues = [];
+    for (const line of lines) {
+      const m = line.trim().match(lrcRe);
+      if (!m) continue;
+      const startMs = (Number(m[1]) * 60 + Number(m[2])) * 1000 + Number((m[3] || "0").padEnd(3, "0"));
+      const txt = m[4].trim();
+      if (txt) rawCues.push({ startMs, endMs: startMs + 3000, text: txt });
+    }
+    rawCues.sort((a, b) => a.startMs - b.startMs);
+    for (let i = 0; i < rawCues.length - 1; i++) {
+      rawCues[i].endMs = Math.max(rawCues[i].startMs + 400, rawCues[i + 1].startMs);
+    }
+    if (rawCues.length === 0) throw new Error("無法從 LRC 中解析有效歌詞時間戳。");
+    return { format: "lrc", cues: rawCues };
+  }
+
+  const isVtt = /^WEBVTT\b/i.test(clean);
+  const blocks = clean.split(/\n{2,}/);
+  const cues = [];
+  for (const blk of blocks) {
+    const bl = blk.split("\n").map((s) => s.trimEnd()).filter((s) => s.length > 0);
+    if (bl.length === 0) continue;
+    if (/^WEBVTT\b/i.test(bl[0]) || /^NOTE\b/i.test(bl[0]) || /^STYLE\b/i.test(bl[0])) continue;
+    const arrowIdx = bl.findIndex((l) => l.includes("-->"));
+    if (arrowIdx < 0) continue;
+    const [leftRaw, rightRaw] = bl[arrowIdx].split("-->");
+    const startMs = parseSubTimeMs(leftRaw);
+    const endToken = (rightRaw || "").trim().split(/\s+/)[0];
+    const endMs = parseSubTimeMs(endToken);
+    if (startMs == null || endMs == null) continue;
+    const text = bl.slice(arrowIdx + 1).join("\n").trim();
+    if (!text) continue;
+    cues.push({ startMs, endMs: Math.max(startMs + 50, endMs), text });
+  }
+  if (cues.length === 0) {
+    throw new Error("找不到有效的字幕時間軸（請確認為標準 SRT、WebVTT 或 LRC 格式）。");
+  }
+  return { format: isVtt ? "vtt" : "srt", cues };
+}
+
+/** 將全部字幕時間軸平移指定毫秒數（支援正數延後／負數提前，自動下限夾至 00:00:00）。 */
+export function shiftSubtitles(cues, offsetMs) {
+  const delta = Math.round(Number(offsetMs) || 0);
+  return cues.map((c) => {
+    const dur = Math.max(50, c.endMs - c.startMs);
+    const startMs = Math.max(0, c.startMs + delta);
+    return { startMs, endMs: Math.max(startMs + 50, c.endMs + delta > startMs ? c.endMs + delta : startMs + dur), text: c.text };
+  });
+}
+
+/** 序列化字幕陣列為 SRT / WebVTT / LRC / 純文字逐字稿。 */
+export function formatSubtitles(cues, targetFormat = "srt") {
+  const fmt = String(targetFormat || "srt").toLowerCase();
+  if (fmt === "txt") {
+    return cues.map((c) => c.text.replace(/<[^>]+>/g, "").trim()).filter(Boolean).join("\n");
+  }
+  if (fmt === "lrc") {
+    return cues
+      .map((c) => {
+        const totalCs = Math.floor(Math.max(0, c.startMs) / 10);
+        const cs = totalCs % 100;
+        const totalSec = Math.floor(totalCs / 100);
+        const ss = totalSec % 60;
+        const mm = Math.floor(totalSec / 60);
+        const singleLine = c.text.replace(/\s*\n\s*/g, " ");
+        return `[${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}.${String(cs).padStart(2, "0")}]${singleLine}`;
+      })
+      .join("\n");
+  }
+  if (fmt === "vtt") {
+    const body = cues
+      .map((c) => `${formatSubTime(c.startMs, ".")} --> ${formatSubTime(c.endMs, ".")}\n${c.text}`)
+      .join("\n\n");
+    return `WEBVTT\n\n${body}\n`;
+  }
+  return (
+    cues
+      .map((c, i) => `${i + 1}\n${formatSubTime(c.startMs, ",")} --> ${formatSubTime(c.endMs, ",")}\n${c.text}`)
+      .join("\n\n") + "\n"
+  );
+}
