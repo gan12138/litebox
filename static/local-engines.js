@@ -71,6 +71,7 @@ export function detectClientCapabilities() {
       webAudio,
       videoRecorderMime,
       webCrypto: Boolean(window.crypto && window.crypto.subtle),
+      compressionStream: typeof CompressionStream !== "undefined",
     };
   })();
   return _capsPromise;
@@ -383,6 +384,402 @@ export async function buildImagesPdfBlob(imageEntries, options = {}) {
   return new Blob(chunks, { type: "application/pdf" });
 }
 
+// === 純 JS 標準 IEEE CRC32（供本地 ZIP 打包與 PNG8 編碼共用） ===
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+export function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// === 純 JS 瀏覽器端免壓縮 ZIP_STORED 批次打包器（支援 UTF-8 繁中檔名，0% VPS 流量） ===
+export async function buildZipStoredBlob(entries) {
+  // entries: Array<{ name: string, blob?: Blob, bytes?: Uint8Array }>
+  const enc = new TextEncoder();
+  const seen = new Map();
+  const prepared = [];
+
+  for (const ent of entries) {
+    const rawBytes = ent.bytes ? ent.bytes : new Uint8Array(await ent.blob.arrayBuffer());
+    const origName = (ent.name || "file").replace(/[\\/]+/g, "_");
+    const key = origName.toLowerCase();
+    let finalName = origName;
+    if (seen.has(key)) {
+      const n = seen.get(key) + 1;
+      seen.set(key, n);
+      const dot = origName.lastIndexOf(".");
+      finalName = dot > 0 ? `${origName.slice(0, dot)} (${n})${origName.slice(dot)}` : `${origName} (${n})`;
+    } else {
+      seen.set(key, 1);
+    }
+    prepared.push({
+      nameBytes: enc.encode(finalName),
+      data: rawBytes,
+      crc: crc32(rawBytes),
+    });
+  }
+
+  const parts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const item of prepared) {
+    const nLen = item.nameBytes.length;
+    const dLen = item.data.length;
+
+    // Local file header (30 bytes + filename)
+    const lh = new Uint8Array(30 + nLen);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); // signature
+    lv.setUint16(4, 20, true); // version needed 2.0
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true); // method = 0 (STORE)
+    lv.setUint16(10, 0, true); // mod time
+    lv.setUint16(12, 0x5421, true); // mod date
+    lv.setUint32(14, item.crc, true);
+    lv.setUint32(18, dLen, true);
+    lv.setUint32(22, dLen, true);
+    lv.setUint16(26, nLen, true);
+    lv.setUint16(28, 0, true);
+    lh.set(item.nameBytes, 30);
+
+    // Central directory header (46 bytes + filename)
+    const ch = new Uint8Array(46 + nLen);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x5421, true);
+    cv.setUint32(16, item.crc, true);
+    cv.setUint32(20, dLen, true);
+    cv.setUint32(24, dLen, true);
+    cv.setUint16(28, nLen, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(item.nameBytes, 46);
+
+    parts.push(lh, item.data);
+    cdParts.push(ch);
+    offset += lh.length + dLen;
+  }
+
+  const cdOffset = offset;
+  let cdSize = 0;
+  for (const ch of cdParts) {
+    parts.push(ch);
+    cdSize += ch.length;
+  }
+
+  // End of central directory (22 bytes)
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, prepared.length, true);
+  ev.setUint16(10, prepared.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, cdOffset, true);
+  ev.setUint16(20, 0, true);
+  parts.push(eocd);
+
+  return new Blob(parts, { type: "application/zip" });
+}
+
+// === 純 JS Median-Cut 索引色 PNG8 調色盤壓縮器（搭配原生 CompressionStream zlib，省 50–75% 體積） ===
+function _makePngChunk(typeAscii, dataBytes) {
+  const len = dataBytes.length;
+  const out = new Uint8Array(12 + len);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, len, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = typeAscii.charCodeAt(i);
+  out.set(dataBytes, 8);
+  const crcVal = crc32(out.subarray(4, 8 + len));
+  view.setUint32(8 + len, crcVal, false);
+  return out;
+}
+
+async function _zlibCompress(bytes) {
+  if (typeof CompressionStream === "undefined") return null;
+  const cs = new CompressionStream("deflate");
+  const writer = cs.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  const ab = await new Response(cs.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+export async function encodeCanvasToPng8(canvas, maxColors = 256) {
+  if (typeof CompressionStream === "undefined") return null;
+  const w = canvas.width;
+  const h = canvas.height;
+  const { data } = canvas.getContext("2d").getImageData(0, 0, w, h);
+
+  const targetColors = Math.max(16, Math.min(256, maxColors));
+  // 以 5-bit RGB + 4-bit Alpha 聚類直方圖（快速且低記憶體，O(1) 像素對應）
+  const hist = new Map();
+  let hasTransparent = false;
+  let hasSemiAlpha = false;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a < 16) {
+      hasTransparent = true;
+      continue;
+    }
+    if (a < 250) hasSemiAlpha = true;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const key = ((r >> 3) << 14) | ((g >> 3) << 9) | ((b >> 3) << 4) | (a >> 4);
+    let bucket = hist.get(key);
+    if (!bucket) {
+      bucket = { key, rSum: 0, gSum: 0, bSum: 0, aSum: 0, count: 0 };
+      hist.set(key, bucket);
+    }
+    bucket.rSum += r;
+    bucket.gSum += g;
+    bucket.bSum += b;
+    bucket.aSum += a;
+    bucket.count++;
+  }
+
+  const buckets = [...hist.values()].map((bk) => ({
+    key: bk.key,
+    r: bk.rSum / bk.count,
+    g: bk.gSum / bk.count,
+    b: bk.bSum / bk.count,
+    a: bk.aSum / bk.count,
+    count: bk.count,
+  }));
+
+  const palette = [];
+  if (hasTransparent) palette.push([0, 0, 0, 0]);
+  const availSlots = Math.max(1, targetColors - palette.length);
+
+  if (buckets.length <= availSlots) {
+    for (const bk of buckets) {
+      palette.push([Math.round(bk.r), Math.round(bk.g), Math.round(bk.b), Math.round(bk.a)]);
+    }
+  } else {
+    // Median-Cut 分割箱體
+    const makeBox = (items) => {
+      let rMin = 255, rMax = 0, gMin = 255, gMax = 0, bMin = 255, bMax = 0, aMin = 255, aMax = 0;
+      let total = 0;
+      for (const it of items) {
+        if (it.r < rMin) rMin = it.r;
+        if (it.r > rMax) rMax = it.r;
+        if (it.g < gMin) gMin = it.g;
+        if (it.g > gMax) gMax = it.g;
+        if (it.b < bMin) bMin = it.b;
+        if (it.b > bMax) bMax = it.b;
+        if (it.a < aMin) aMin = it.a;
+        if (it.a > aMax) aMax = it.a;
+        total += it.count;
+      }
+      const rSpan = rMax - rMin;
+      const gSpan = gMax - gMin;
+      const bSpan = bMax - bMin;
+      const aSpan = aMax - aMin;
+      const maxSpan = Math.max(rSpan, gSpan, bSpan, aSpan);
+      const axis = maxSpan === gSpan ? "g" : maxSpan === rSpan ? "r" : maxSpan === bSpan ? "b" : "a";
+      return { items, total, maxSpan, axis, priority: maxSpan * Math.sqrt(total) };
+    };
+
+    const boxes = [makeBox(buckets)];
+    while (boxes.length < availSlots) {
+      let bestIdx = -1;
+      let bestPrio = 0;
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i].items.length > 1 && boxes[i].priority > bestPrio) {
+          bestPrio = boxes[i].priority;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      const box = boxes.splice(bestIdx, 1)[0];
+      const ax = box.axis;
+      box.items.sort((x, y) => x[ax] - y[ax]);
+      const half = box.total / 2;
+      let acc = 0;
+      let splitAt = 1;
+      for (let i = 0; i < box.items.length - 1; i++) {
+        acc += box.items[i].count;
+        if (acc >= half) {
+          splitAt = i + 1;
+          break;
+        }
+      }
+      boxes.push(makeBox(box.items.slice(0, splitAt)), makeBox(box.items.slice(splitAt)));
+    }
+
+    for (const box of boxes) {
+      let rs = 0, gs = 0, bs = 0, as = 0, cnt = 0;
+      for (const it of box.items) {
+        rs += it.r * it.count;
+        gs += it.g * it.count;
+        bs += it.b * it.count;
+        as += it.a * it.count;
+        cnt += it.count;
+      }
+      palette.push([Math.round(rs / cnt), Math.round(gs / cnt), Math.round(bs / cnt), Math.round(as / cnt)]);
+    }
+  }
+
+  if (palette.length === 0) palette.push([255, 255, 255, 255]);
+
+  // 建立 5-bit 顏色鍵 → 最近調色盤索引快取
+  const keyToIdx = new Map();
+  const startIdx = hasTransparent ? 1 : 0;
+  for (const bk of buckets) {
+    let bestI = startIdx < palette.length ? startIdx : 0;
+    let bestDist = Infinity;
+    for (let i = startIdx; i < palette.length; i++) {
+      const p = palette[i];
+      const dr = bk.r - p[0];
+      const dg = bk.g - p[1];
+      const db = bk.b - p[2];
+      const da = bk.a - p[3];
+      const dist = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11 + da * da * 0.5;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestI = i;
+      }
+    }
+    keyToIdx.set(bk.key, bestI);
+  }
+
+  // 寫入 PNG 掃描列（每列開頭 1 byte 濾波器型別 0 = None）
+  const rawScan = new Uint8Array(h * (1 + w));
+  for (let y = 0; y < h; y++) {
+    const rowOut = y * (1 + w);
+    rawScan[rowOut] = 0;
+    const rowIn = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const si = rowIn + x * 4;
+      const a = data[si + 3];
+      if (a < 16 && hasTransparent) {
+        rawScan[rowOut + 1 + x] = 0;
+      } else {
+        const key = ((data[si] >> 3) << 14) | ((data[si + 1] >> 3) << 9) | ((data[si + 2] >> 3) << 4) | (a >> 4);
+        rawScan[rowOut + 1 + x] = keyToIdx.get(key) ?? 0;
+      }
+    }
+  }
+
+  const idatBytes = await _zlibCompress(rawScan);
+  if (!idatBytes) return null;
+
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, w, false);
+  iv.setUint32(4, h, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 3; // indexed-color (PLTE)
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const plte = new Uint8Array(palette.length * 3);
+  palette.forEach((p, i) => {
+    plte[i * 3] = p[0];
+    plte[i * 3 + 1] = p[1];
+    plte[i * 3 + 2] = p[2];
+  });
+
+  const chunks = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    _makePngChunk("IHDR", ihdr),
+    _makePngChunk("PLTE", plte),
+  ];
+
+  if (hasTransparent || hasSemiAlpha) {
+    const trns = new Uint8Array(palette.length);
+    palette.forEach((p, i) => {
+      trns[i] = p[3];
+    });
+    chunks.push(_makePngChunk("tRNS", trns));
+  }
+
+  chunks.push(_makePngChunk("IDAT", idatBytes));
+  chunks.push(_makePngChunk("IEND", new Uint8Array(0)));
+  return new Blob(chunks, { type: "image/png" });
+}
+
+// === 純 JS 安全 SVG 精簡與本地高解析渲染（免伺服器 XXE/SSRF 風險，0% VPS CPU） ===
+export function sanitizeSvgText(svgText) {
+  return String(svgText || "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+}
+
+export function optimizeSvgText(svgText) {
+  return sanitizeSvgText(svgText)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<metadata\b[^>]*>[\s\S]*?<\/metadata>/gi, "")
+    .replace(/\s+(?:inkscape|sodipodi|sketch):[a-zA-Z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*')/g, "")
+    .replace(/>\s+</g, "><")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export async function renderSvgFileToCanvas(file, options = {}) {
+  const raw = await file.text();
+  const safeSvg = sanitizeSvgText(raw);
+  const blob = new Blob([safeSvg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("無法解析此 SVG 檔案內容。"));
+      el.src = url;
+    });
+    const scaleFactor = Math.max(1, Math.min(4, Number(options.svgScale) || 2));
+    const baseW = img.naturalWidth || 800;
+    const baseH = img.naturalHeight || 600;
+    let w = Math.min(4096, Math.max(16, Math.round(baseW * scaleFactor)));
+    let h = Math.min(4096, Math.max(16, Math.round(baseH * scaleFactor)));
+    const maxDim = Number(options.maxDim) || 0;
+    if (maxDim > 0 && Math.max(w, h) > maxDim) {
+      const sc = maxDim / Math.max(w, h);
+      w = Math.max(1, Math.round(w * sc));
+      h = Math.max(1, Math.round(h * sc));
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (options.fillWhite) {
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.drawImage(img, 0, 0, w, h);
+    if (options.watermarkText) drawWatermarkOnCanvas(ctx, w, h, options.watermarkText, options.watermarkOpts);
+    return { canvas, width: w, height: h, origWidth: baseW, origHeight: baseH };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // === 圖片解碼、旋轉、翻轉、浮水印與本地轉檔 ===
 export async function decodeImageBitmapSafe(file) {
   try {
@@ -426,8 +823,11 @@ export function drawWatermarkOnCanvas(ctx, width, height, text, opts = {}) {
   ctx.restore();
 }
 
-/** 渲染來源圖片至 Canvas（支援等比縮放、旋轉 90/180/270、水平/垂直翻轉、浮水印）。 */
+/** 渲染來源圖片至 Canvas（支援一般圖片與 SVG、等比縮放、旋轉 90/180/270、翻轉、浮水印）。 */
 export async function renderImageToCanvas(file, options = {}) {
+  if (/\.svg$/i.test(file?.name || "") || file?.type === "image/svg+xml") {
+    return renderSvgFileToCanvas(file, options);
+  }
   const bitmap = await decodeImageBitmapSafe(file);
   try {
     const rotate = ((Number(options.rotateDeg) || 0) % 360 + 360) % 360;
@@ -480,11 +880,46 @@ export async function renderImageToCanvas(file, options = {}) {
 export async function processImageLocally(item, caps) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const quality = QUALITY_MAP[item.preset] ?? 0.75;
+
+  // SVG 壓縮瘦身（純文字精簡，零失真、零上傳）
+  if (item.normExt === "svg" && targetExt === "svg") {
+    const raw = await item.file.text();
+    const minified = optimizeSvgText(raw);
+    const minBlob = new Blob([minified], { type: "image/svg+xml;charset=utf-8" });
+    const outBlob = minBlob.size < item.file.size ? minBlob : item.file;
+    const stem = item.name.replace(/\.[^.]+$/, "");
+    const outName = `${stem}_compressed.svg`;
+    const blobUrl = URL.createObjectURL(outBlob);
+    const deltaPct = item.file.size > 0 ? Number((((outBlob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+    recordLocalSavings(item.file.size);
+    return {
+      id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+      isLocal: true,
+      status: "done",
+      category: "image",
+      action: item.action,
+      original_filename: item.name,
+      source_ext: "svg",
+      target_ext: "svg",
+      original_size: item.file.size,
+      output_filename: outName,
+      output_size: outBlob.size,
+      delta_pct: deltaPct,
+      engine_used: "瀏覽器 SVG 精簡器（本地零上傳）",
+      note: "已移除註解、編輯器中繼資料與腳本 · 零上傳不扣額度",
+      created_at: Date.now() / 1000,
+      blobUrl,
+      blob: outBlob,
+      previewType: "image",
+    };
+  }
+
   const needsWhite = targetExt === "jpg" || targetExt === "bmp" || targetExt === "pdf";
 
   const rendered = await renderImageToCanvas(item.file, {
     maxDim: item.maxDim || 0,
     rotateDeg: item.rotateDeg || 0,
+    svgScale: item.preset === "high" ? 3 : item.preset === "small" ? 1 : 2,
     fillWhite: needsWhite,
     watermarkText: item.watermarkText || "",
   });
@@ -507,11 +942,24 @@ export async function processImageLocally(item, caps) {
     if (!blob || blob.type !== "image/avif") return null;
     engineLabel = "瀏覽器原生 AVIF（本地零上傳）";
   } else if (targetExt === "png") {
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob || blob.type !== "image/png") return null;
-    // 若使用者要求壓縮同格式 PNG 且瀏覽器輸出反大於原檔，退回伺服器由 Pillow 調色盤量化壓縮
-    if (item.action === "compress" && item.normExt === "png" && !item.rotateDeg && !item.watermarkText && blob.size >= item.file.size) {
-      return null;
+    const losslessBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!losslessBlob || losslessBlob.type !== "image/png") return null;
+    blob = losslessBlob;
+
+    // 壓縮模式或省空間等級自動在瀏覽器端執行 Median-Cut 256/128 色調色盤量化並取最小檔
+    const wantQuant = item.action === "compress" || item.preset === "small" || item.preset === "balanced";
+    if (wantQuant && caps?.compressionStream) {
+      const colors = item.preset === "small" ? 128 : 256;
+      try {
+        const qBlob = await encodeCanvasToPng8(canvas, colors);
+        if (qBlob && qBlob.size < blob.size) {
+          blob = qBlob;
+          engineLabel = "瀏覽器 PNG8 智慧調色盤（本地零上傳）";
+          notes.push(`已於本地套用 ${colors} 色調色盤瘦身`);
+        }
+      } catch {
+        // 退回標準 PNG
+      }
     }
   } else if (targetExt === "bmp") {
     blob = encodeCanvasToBmp(canvas);
@@ -571,6 +1019,7 @@ export async function processImageLocally(item, caps) {
     note: notes.join(" · "),
     created_at: Date.now() / 1000,
     blobUrl,
+    blob,
     previewType: targetExt === "pdf" ? null : "image",
   };
 }
@@ -716,6 +1165,7 @@ export async function processAudioJobLocally(item) {
     note: `${preset.label} · 片長 ${res.duration.toFixed(1)}s · 零上傳不扣額度`,
     created_at: Date.now() / 1000,
     blobUrl,
+    blob: res.blob,
     previewType: "audio",
   };
 }

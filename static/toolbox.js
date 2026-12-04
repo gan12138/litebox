@@ -7,7 +7,7 @@ import {
   processAudioToWavLocally,
   recordLocalSavings,
   renderImageToCanvas,
-} from "./local-engines.js?v=1";
+} from "./local-engines.js?v=2";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 
 function esc(s) {

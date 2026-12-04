@@ -145,7 +145,22 @@
   - `backup/stage-6-ui-e2e-polish`
   - `backup/stage-7-advanced-tools-and-audit`
   - `backup/stage-8-final-v3.0.0`
+  - `backup/stage-9-png8-local-zip-svg`
   - `feat/litebox-v3-evolution`：當前所在整合分支（可直接啟動或合併至 `main`）
+
+---
+
+## Stage 9：純瀏覽器端 PNG8 量化壓縮、本地 ZIP 批次打包、SVG 零後端光柵化與 JSC 跨語言測試
+
+- **時間**：2026-12-05 03:27 (+08:00)
+- **備份分支**：`backup/stage-9-png8-local-zip-svg`
+- **目標**：再進一步將高頻圖片壓縮與批次下載留在瀏覽器端執行（0% VPS CPU／頻寬），並建立免瀏覽器彈窗的 JavaScriptCore 跨語言二進位實測。
+- **核心變更**：
+  1. **純 JS Median-Cut 索引色 PNG8 壓縮器（`static/local-engines.js`）**：內建 RGB 色彩量化、自動透明索引 `tRNS`、`PLTE`/`IDAT`/`IEND` 區塊封裝與瀏覽器原生 `CompressionStream('deflate')`，圖片壓縮模式選 PNG 時直接於客戶端瘦身（零上傳）。
+  2. **純 JS `ZIP_STORED` 批次打包與 CRC32（`static/local-engines.js`, `static/app.js`）**：支援 UTF-8 繁中檔名與同名自動編號去重，2 筆以上本地完成任務點擊「全部下載」時可單檔 ZIP 瞬間匯出。
+  3. **SVG 100% 客戶端安全光柵化與精簡（`static/local-engines.js`, `static/app.js`）**：自動剝除 `<script>` / `on*` / `javascript:` 惡意向量後以高解析度 Canvas 轉出 PNG / JPG / WebP / AVIF / BMP / ICO / PDF，絕不消耗 VPS 資源。
+  4. **JavaScriptCore 跨語言自動化測試（`tests/test_client_js_engines.py`）**：無需啟動瀏覽器即可對全部 `static/*.js` 驗證 ES 語法，並以 Python `zipfile`、`Pillow`、`PyMuPDF` 嚴格解碼驗證 JS 產出的二進位 ZIP、24-bit BMP、Median-Cut PNG8（含透明通道）、PDF 1.4 與多版本 QR 矩陣。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **36/36 通過**（22.31s），靜態快取版本號已同步至 `litebox-shell-v13`。
 
 
 

@@ -1,6 +1,7 @@
 // 輕匣 LiteBox v3.0 — 模組化零建置前端工作台（影片引擎 + 瀏覽器極限本地分流 + PDF 工具箱 + 本地百寶箱 + 預設 AI 視覺）
 import {
   buildImagesPdfBlob,
+  buildZipStoredBlob,
   compressVideoLocallyWebm,
   detectClientCapabilities,
   getLocalSavings,
@@ -8,7 +9,7 @@ import {
   processAudioJobLocally,
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
-} from "./local-engines.js?v=1";
+} from "./local-engines.js?v=2";
 
 const FORMAT_CATALOG = {
   document: {
@@ -23,7 +24,7 @@ const FORMAT_CATALOG = {
   },
   image: {
     label: "照片",
-    inputs: ["heic", "heif", "jpg", "jpeg", "png", "webp", "avif", "gif", "bmp", "tiff", "tif", "ico"],
+    inputs: ["heic", "heif", "jpg", "jpeg", "png", "webp", "avif", "gif", "bmp", "tiff", "tif", "ico", "svg"],
     outputs: ["jpg", "webp", "png", "avif", "heic", "gif", "bmp", "tiff", "ico", "pdf", "docx"],
     presets: [
       { value: "high", label: "高畫質 88%" },
@@ -57,7 +58,7 @@ const FORMAT_CATALOG = {
 };
 
 const EXT_ALIAS = { jpeg: "jpg", heif: "heic", tif: "tiff", aif: "aiff", m4v: "mp4", mpg: "mpeg", htm: "html" };
-const BROWSER_DEC_IMG_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif", "ico", "avif"]);
+const BROWSER_DEC_IMG_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif", "ico", "avif", "svg"]);
 const BROWSER_DEC_AUD_EXTS = new Set(["wav", "mp3", "m4a", "aac", "ogg", "flac", "opus", "aiff", "aif"]);
 const BROWSER_DEC_VID_EXTS = new Set(["mp4", "m4v", "webm", "mov"]);
 
@@ -177,6 +178,7 @@ function pickDefaultTarget(category, normExt, action) {
   if (action === "compress") return normExt;
   if (category === "document") return normExt === "pdf" ? "docx" : "pdf";
   if (category === "image") {
+    if (normExt === "svg") return "png";
     if (normExt === "heic") return "jpg";
     if (normExt === "jpg") return "webp";
     return "jpg";
@@ -244,6 +246,11 @@ function canRunInBrowser(item) {
   if (item.category === "image") {
     if (!isCategoryAllowed("image")) return false;
     if (!BROWSER_DEC_IMG_EXTS.has(item.ext)) return false;
+    // SVG 永遠強制於瀏覽器沙箱本地處理，杜絕伺服器端 SVG XXE/SSRF 風險
+    if (item.normExt === "svg") {
+      const tgt = item.action === "compress" ? "svg" : item.target;
+      return ["svg", "png", "jpg", "webp", "avif", "bmp", "ico", "pdf"].includes(tgt);
+    }
     // 若使用者要求保留 EXIF、自動去白邊或文件掃描高對比增強，交給伺服器 Pillow 處理
     if (item.stripExif === false || item.autoTrim || item.docEnhance) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
@@ -251,8 +258,13 @@ function canRunInBrowser(item) {
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
     if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);
     if (tgt === "png") {
-      // 轉成 PNG、縮放或旋轉可在本地完成；單純同格式 PNG 壓縮留給伺服器 256 色調色盤量化以獲得更佳壓縮率
-      return item.normExt !== "png" || Number(item.maxDim) > 0 || Number(item.rotateDeg) > 0;
+      // 支援瀏覽器原生 CompressionStream 時，連同格式 PNG 調色盤壓縮亦 100% 本地零上傳完成！
+      return (
+        Boolean(state.clientCaps.compressionStream) ||
+        item.normExt !== "png" ||
+        Number(item.maxDim) > 0 ||
+        Number(item.rotateDeg) > 0
+      );
     }
     return false;
   }
@@ -1541,6 +1553,7 @@ async function processItemLocally(item) {
       note: `${res.width}×${res.height} · 靜音本地壓縮 · 零上傳不扣額度`,
       created_at: Date.now() / 1000,
       blobUrl,
+      blob: res.blob,
       previewType: "video",
     };
   }
@@ -2149,9 +2162,32 @@ $("#download-all-btn").addEventListener("click", async () => {
     triggerDownload(serverDone[0], false);
   }
 
-  localDone.forEach((job, idx) => {
-    setTimeout(() => triggerDownload(job, true), (idx + (serverDone.length ? 1 : 0)) * 350);
-  });
+  if (localDone.length >= 2) {
+    try {
+      const entries = [];
+      for (const lj of localDone) {
+        const b = lj.blob || (lj.blobUrl ? await (await fetch(lj.blobUrl)).blob() : null);
+        if (b) entries.push({ name: lj.output_filename || "file", blob: b });
+      }
+      if (entries.length >= 2) {
+        const zipBlob = await buildZipStoredBlob(entries);
+        const url = URL.createObjectURL(zipBlob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `LiteBox_本地打包_${entries.length}檔.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showToast(`已於瀏覽器本地打包下載 ${entries.length} 個檔案（零上傳）`);
+      }
+    } catch (err) {
+      showToast(err.message || "本地打包失敗，改逐檔下載", true);
+      localDone.forEach((job, idx) => setTimeout(() => triggerDownload(job, true), idx * 350));
+    }
+  } else if (localDone.length === 1) {
+    triggerDownload(localDone[0], true);
+  }
 });
 
 $("#clear-done-btn").addEventListener("click", async () => {
