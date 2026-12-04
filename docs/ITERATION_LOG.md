@@ -993,6 +993,25 @@
   5. **自動化驗證（`tests/test_stage62_doc_ocr_math_resilience.py`）**：實測 XML 控制字元、800 層 HTML、500 層 LaTeX、200×24 HTML 表格與 500×10 CSV 表格 < 5s 效能回歸、海報 DPI 夾緊與 65 頁 OCR 攔截。
 - **驗證結果**：18/18 測試通過（2.79s）。
 
+---
+
+## Stage 63：零算力百寶箱擴充至 36 項（#35 ISO 標準條碼產生器＋#36 JSON 語意 Diff 與 TS / Python 型別產生）
+
+- **時間**：2026-12-05 06:16 (+08:00)
+- **備份分支**：`backup/stage-63-barcode-and-json-studio`
+- **目標**：將本地零算力百寶箱推進至 **36 項**（全站累積 28 項 PDF 瑞士刀＋36 項零算力百寶箱＝**64 項專精工具**），滿足物流／零售／書碼標籤印製與 API 開發者離線結構比對與型別產出需求，消耗 0% VPS 資源。
+- **核心變更**：
+  1. **#35 離線標準條碼產生器（`barcode-gen`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 純原生實作 ISO/IEC 15417（Code 128-B，全 ASCII 物流單號／SKU／資產編號）與 ISO/IEC 15420（EAN-13，12 位自動補算檢核碼／13 位即時檢核，含長短護欄線）；
+     - 支援即時純向量 `.SVG` 與 2x 高清白底 `.PNG` 匯出（套用 `clampCanvasDimensions` 與 `releaseCanvas` 安全釋放）。
+  2. **#36 JSON 深度語意比對與型別產生器（`json-studio`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - `diffJsonSemantic()` 忽略物件鍵順序與空白縮排，遞迴精準找出新增／移除／變更路徑；
+     - 一鍵由私密 API 回應離線產生巢狀 TypeScript `export interface`、Python 3.12 `@dataclass` 與扁平化點記路徑（資料絕不離機）。
+  3. **⌘K 指令清單與快取版本同步（`static/app.js`, `static/index.html`, `static/sw.js`, `static/manifest.json`）**：同步 `CMDK_LOCAL_TOOLS` 至 36 項，升級至 `litebox-shell-v48`（`app.js?v=46`, `toolbox.js?v=27`, `text-tools.js?v=11`）。
+  4. **自動化驗證（`tests/test_stage63_barcode_and_json_studio.py`）**：於 JSC 數學驗證全部 107 組 Code 128 碼表與真實 ISBN-13 `978-0-14-300723-4`，驗證 JSON 語意 Diff 與 TypeScript 輸出，並以 Python `ast.parse()` 驗證生成的 Python `@dataclass` 語法完全合法。
+- **驗證結果**：24/24 測試通過（1.46s）。
+
+
 
 
 

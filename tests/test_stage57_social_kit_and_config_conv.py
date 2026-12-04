@@ -79,7 +79,7 @@ def test_toolbox_reaches_34_zero_vps_tools():
     tb = (STATIC / "toolbox.js").read_text(encoding="utf-8")
     tabs = set(re.findall(r'data-tb="([^"]+)"', tb))
     panes = set(re.findall(r'data-tb-pane="([^"]+)"', tb))
-    assert len(tabs) == 34
+    assert len(tabs) >= 34
     assert tabs == panes
     assert "social-kit" in tabs
     assert "config-conv" in tabs

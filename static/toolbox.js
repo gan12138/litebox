@@ -47,21 +47,28 @@ import {
   convertStorageBytes,
   csvToJson,
   decodeJwtLocal,
+  diffJsonSemantic,
   diffLinesLcs,
+  encodeCode128B,
+  encodeEan13,
   explainCronZh,
+  flattenJsonPaths,
   formatSubtitles,
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
+  jsonToPythonDataclass,
+  jsonToTypeScript,
   parseDataUriMeta,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
+  renderBarcodeSvg,
   renderMarkdownSafeHtml,
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=10";
+} from "./text-tools.js?v=11";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -176,15 +183,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 34 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 36 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 34 項工具（例：社群尺寸、.env 互轉、AES 加密、錄屏、去背、GIF）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 36 項工具（例：條碼、JSON Diff、社群尺寸、.env、AES 加密、去背）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (34)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (36)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -226,6 +233,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="unit-calc" data-tb-cat="dev" data-tb-kw="碼率 bitrate 檔案大小 容量 mb gb dpi 印刷 換算 傳輸">碼率・容量・DPI 換算</button>
       <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
       <button type="button" class="tb-tab" data-tb="config-conv" data-tb-cat="dev" data-tb-kw="env json yaml docker compose query 設定檔 互轉 排序">ENV / JSON / YAML 互轉</button>
+      <button type="button" class="tb-tab" data-tb="json-studio" data-tb-cat="dev" data-tb-kw="json diff 比對 typescript interface python dataclass 型別 路徑 結構">JSON 語意 Diff・型別</button>
+      <button type="button" class="tb-tab" data-tb="barcode-gen" data-tb-cat="dev" data-tb-kw="條碼 barcode code128 ean13 isbn 商品 物流 標籤 svg png">標準條碼產生器</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1213,6 +1222,48 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <textarea id="tb-cfg-out" rows="7" class="text-input mono" readonly placeholder="轉換結果顯示於此（100% 本機執行，絕不傳送機密 .env 至伺服器）"></textarea>
       </div>
       <div id="tb-cfg-status" class="tb-hint">專為開發者與自架管理員設計：離線轉換 .env、JSON、Docker Compose environment 與 Query 參數（0% VPS）。</div>
+    </div>
+
+    <!-- 35. 離線標準條碼產生器（Code 128-B / EAN-13，純向量 SVG + 高解析 PNG） -->
+    <div class="tb-pane hidden" data-tb-pane="barcode-gen">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <select id="tb-bc-type" class="select-input select-sm" aria-label="條碼標準">
+          <option value="code128" selected>Code 128-B（物流單號／SKU／資產編號）</option>
+          <option value="ean13">EAN-13（商品國際條碼／ISBN-13）</option>
+        </select>
+        <input type="text" id="tb-bc-val" class="text-input mono" style="flex:1; min-width:200px;" value="LITEBOX-2026" placeholder="輸入英數編號或 12/13 位 EAN 數字" />
+        <select id="tb-bc-scale" class="select-input select-sm" aria-label="條碼粗細倍數">
+          <option value="2" selected>標準寬度 2x</option>
+          <option value="3">高清列印 3x</option>
+          <option value="4">超大標籤 4x</option>
+        </select>
+        <label class="inline-check">
+          <input type="checkbox" id="tb-bc-showtext" checked />
+          <span>顯示底部文字</span>
+        </label>
+        <button type="button" id="tb-bc-dl-svg" class="btn btn-subtle btn-sm">下載 .SVG</button>
+        <button type="button" id="tb-bc-dl-png" class="btn btn-primary btn-sm">下載高清 .PNG</button>
+      </div>
+      <div id="tb-bc-preview" style="margin-top:10px; padding:16px; background:#ffffff; border:1px solid var(--border-crisp); border-radius:8px; text-align:center; overflow-x:auto;"></div>
+      <div id="tb-bc-status" class="tb-hint">依循 ISO/IEC 15417（Code 128）與 ISO/IEC 15420（EAN-13）純瀏覽器即時產生，自動補算 EAN 檢核碼（0% VPS）。</div>
+    </div>
+
+    <!-- 36. JSON 深度語意比對（忽略鍵序）與 TypeScript / Python 型別產生器 -->
+    <div class="tb-pane hidden" data-tb-pane="json-studio">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <button type="button" id="tb-js-diff" class="btn btn-primary btn-sm">語意比對（左右 JSON）</button>
+        <button type="button" id="tb-js-ts" class="btn btn-subtle btn-sm">左側 → TypeScript Interface</button>
+        <button type="button" id="tb-js-py" class="btn btn-subtle btn-sm">左側 → Python Dataclass</button>
+        <button type="button" id="tb-js-paths" class="btn btn-subtle btn-sm">左側 → 扁平化路徑</button>
+        <input type="text" id="tb-js-root" class="text-input mono" style="width:140px;" value="ApiPayload" placeholder="根型別名稱" aria-label="根型別名稱" />
+        <button type="button" id="tb-js-copy" class="btn btn-ghost btn-sm">複製輸出</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-js-left" rows="6" class="text-input mono" placeholder='左側（舊版／來源 JSON），例：{"id":1,"name":"LiteBox","tags":["pdf","local"]}'></textarea>
+        <textarea id="tb-js-right" rows="6" class="text-input mono" placeholder='右側（新版 JSON，比對時填寫；忽略鍵序與縮排差異）'></textarea>
+      </div>
+      <textarea id="tb-js-out" rows="7" class="text-input mono" style="margin-top:8px;" readonly placeholder="語意差異報告、TypeScript interface、Python @dataclass 或 JSON 扁平路徑將顯示於此（0% VPS）。"></textarea>
+      <div id="tb-js-status" class="tb-hint">即使 JSON 鍵順序顛倒或壓成單行也能精準比出新增／刪除／變更欄位，私密 API 回應絕不外傳（0% VPS）。</div>
     </div>
   `;
 
@@ -4206,5 +4257,169 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     if (!cfgOut.value) return;
     await navigator.clipboard?.writeText(cfgOut.value);
     showToast("已複製轉換結果");
+  });
+
+  // === 工具 35：離線標準條碼產生器（Code 128-B / EAN-13，0% VPS） ===
+  const bcType = container.querySelector("#tb-bc-type");
+  const bcVal = container.querySelector("#tb-bc-val");
+  const bcScale = container.querySelector("#tb-bc-scale");
+  const bcShowText = container.querySelector("#tb-bc-showtext");
+  const bcPreview = container.querySelector("#tb-bc-preview");
+  const bcStatus = container.querySelector("#tb-bc-status");
+  const bcDlSvg = container.querySelector("#tb-bc-dl-svg");
+  const bcDlPng = container.querySelector("#tb-bc-dl-png");
+  let lastBarcodeSvg = null;
+
+  const updateBarcode = () => {
+    try {
+      const mode = bcType.value;
+      const encoded = mode === "ean13" ? encodeEan13(bcVal.value) : encodeCode128B(bcVal.value);
+      const rendered = renderBarcodeSvg(encoded, {
+        barWidth: Number(bcScale.value) || 2,
+        height: 86,
+        showText: Boolean(bcShowText.checked),
+      });
+      lastBarcodeSvg = { ...rendered, encoded };
+      bcPreview.innerHTML = rendered.svg;
+      bcStatus.textContent =
+        mode === "ean13"
+          ? `EAN-13 有效（完整 13 碼：${encoded.fullDigits}，檢核碼 ${encoded.checkDigit} · ${rendered.width}×${rendered.height}px · 0% VPS）。`
+          : `Code 128-B 已產生（校驗值 ${encoded.checksum} · ${rendered.width}×${rendered.height}px · 0% VPS）。`;
+    } catch (err) {
+      lastBarcodeSvg = null;
+      bcPreview.innerHTML = `<span style="color:#b91c1c; font-size:13px;">${esc(err.message || "條碼內容不合法")}</span>`;
+      bcStatus.textContent = err.message || "條碼產生失敗";
+    }
+  };
+
+  bcType.addEventListener("change", () => {
+    if (bcType.value === "ean13" && !/^\d{12,13}$/.test(bcVal.value.replace(/[\s-]/g, ""))) {
+      bcVal.value = "471008841234";
+    } else if (bcType.value === "code128" && /^\d{12,13}$/.test(bcVal.value.trim())) {
+      bcVal.value = "LITEBOX-2026";
+    }
+    updateBarcode();
+  });
+  bcVal.addEventListener("input", updateBarcode);
+  bcScale.addEventListener("change", updateBarcode);
+  bcShowText.addEventListener("change", updateBarcode);
+  updateBarcode();
+
+  bcDlSvg.addEventListener("click", () => {
+    if (!lastBarcodeSvg) return;
+    const blob = new Blob([lastBarcodeSvg.svg], { type: "image/svg+xml;charset=utf-8" });
+    downloadBlob(blob, `barcode_${lastBarcodeSvg.encoded.format.toLowerCase()}.svg`);
+    showToast("已下載向量條碼 .SVG");
+  });
+
+  bcDlPng.addEventListener("click", async () => {
+    if (!lastBarcodeSvg) return;
+    const svgBlob = new Blob([lastBarcodeSvg.svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(svgBlob);
+    try {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error("瀏覽器無法光柵化條碼 SVG"));
+        img.src = url;
+      });
+      const c = document.createElement("canvas");
+      const safeDim = clampCanvasDimensions(lastBarcodeSvg.width * 2, lastBarcodeSvg.height * 2);
+      c.width = safeDim.width;
+      c.height = safeDim.height;
+      try {
+        const ctx = c.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const pngBlob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+        if (pngBlob) {
+          downloadBlob(pngBlob, `barcode_${lastBarcodeSvg.encoded.format.toLowerCase()}.png`);
+          showToast("已下載高清條碼 .PNG（0% VPS）");
+        }
+      } finally {
+        releaseCanvas(c);
+      }
+    } catch (err) {
+      showToast(err.message || "條碼匯出 PNG 失敗", true);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+
+  // === 工具 36：JSON 深度語意比對與 TS / Python 型別產生器（0% VPS） ===
+  const jsLeft = container.querySelector("#tb-js-left");
+  const jsRight = container.querySelector("#tb-js-right");
+  const jsOut = container.querySelector("#tb-js-out");
+  const jsRoot = container.querySelector("#tb-js-root");
+  const jsStatus = container.querySelector("#tb-js-status");
+
+  const parseLeftJson = () => {
+    const raw = (jsLeft.value || "").trim();
+    if (!raw) throw new Error("請先於左側貼上合法的 JSON 資料。");
+    return JSON.parse(raw);
+  };
+
+  container.querySelector("#tb-js-diff").addEventListener("click", () => {
+    try {
+      const a = parseLeftJson();
+      const rawR = (jsRight.value || "").trim();
+      if (!rawR) throw new Error("請於右側貼上要比對的新版 JSON。");
+      const b = JSON.parse(rawR);
+      const res = diffJsonSemantic(a, b);
+      if (res.stats.equal) {
+        jsOut.value = "兩份 JSON 語意完全一致（忽略鍵順序與空白差異）。";
+        jsStatus.textContent = "比對完成：0 項差異（語意完全一致 · 0% VPS）。";
+        return;
+      }
+      const lines = res.changes.map((ch) => {
+        if (ch.type === "added") return `[+ 新增] ${ch.path} = ${JSON.stringify(ch.after)}`;
+        if (ch.type === "removed") return `[- 移除] ${ch.path} (原為 ${JSON.stringify(ch.before)})`;
+        return `[~ 變更] ${ch.path}: ${JSON.stringify(ch.before)} -> ${JSON.stringify(ch.after)}`;
+      });
+      if (res.truncated) lines.push("…（差異超過 400 筆已截斷顯示）");
+      jsOut.value = lines.join("\n");
+      jsStatus.textContent = `比對完成：新增 ${res.stats.added}、移除 ${res.stats.removed}、變更 ${res.stats.changed}（0% VPS）。`;
+    } catch (err) {
+      jsOut.value = "";
+      jsStatus.textContent = `JSON 解析或比對失敗：${err.message}`;
+    }
+  });
+
+  container.querySelector("#tb-js-ts").addEventListener("click", () => {
+    try {
+      const data = parseLeftJson();
+      jsOut.value = jsonToTypeScript(data, jsRoot.value || "ApiPayload");
+      jsStatus.textContent = "已由左側 JSON 產生 TypeScript Interface 定義（0% VPS）。";
+    } catch (err) {
+      jsStatus.textContent = `解析失敗：${err.message}`;
+    }
+  });
+
+  container.querySelector("#tb-js-py").addEventListener("click", () => {
+    try {
+      const data = parseLeftJson();
+      jsOut.value = jsonToPythonDataclass(data, jsRoot.value || "ApiPayload");
+      jsStatus.textContent = "已由左側 JSON 產生 Python @dataclass 定義（0% VPS）。";
+    } catch (err) {
+      jsStatus.textContent = `解析失敗：${err.message}`;
+    }
+  });
+
+  container.querySelector("#tb-js-paths").addEventListener("click", () => {
+    try {
+      const data = parseLeftJson();
+      const lines = flattenJsonPaths(data);
+      jsOut.value = lines.join("\n");
+      jsStatus.textContent = `已展開 ${lines.length} 條 JSON 扁平化鍵值路徑（0% VPS）。`;
+    } catch (err) {
+      jsStatus.textContent = `解析失敗：${err.message}`;
+    }
+  });
+
+  container.querySelector("#tb-js-copy").addEventListener("click", async () => {
+    if (!jsOut.value) return;
+    await navigator.clipboard?.writeText(jsOut.value);
+    showToast("已複製 JSON 工具輸出");
   });
 }

@@ -1514,3 +1514,389 @@ export function applyQuickScenarioPreset(item, presetId) {
       return null;
   }
 }
+
+// === 工具 #35：離線標準條碼產生器（Code 128-B & EAN-13，100% ISO 規範、零外部相依） ===
+const CODE128_PATTERNS = [
+  "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213",
+  "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132",
+  "221231", "213212", "223112", "312131", "311222", "321122", "321221", "312212", "322112", "322211",
+  "212123", "212321", "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+  "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121", "313121", "211331",
+  "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111",
+  "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214",
+  "112412", "122114", "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+  "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141",
+  "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311", "113141",
+  "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+];
+
+function _widthsToBits(pattern) {
+  let bits = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const w = Number(pattern[i]);
+    bits += (i % 2 === 0 ? "1" : "0").repeat(w);
+  }
+  return bits;
+}
+
+export function encodeCode128B(rawText) {
+  const text = String(rawText ?? "");
+  if (!text) throw new Error("請輸入要產生 Code 128 條碼的文字或編號。");
+  if (text.length > 80) throw new Error("Code 128 單筆內容請不超過 80 字元以確保可掃描。");
+  const values = [];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 32 || code > 126) {
+      throw new Error(`Code 128-B 僅支援標準英數字與可見 ASCII 符號（不支援字元「${text[i]}」）。`);
+    }
+    values.push(code - 32);
+  }
+  const startCode = 104; // Start Code B
+  let sum = startCode;
+  for (let i = 0; i < values.length; i++) sum += values[i] * (i + 1);
+  const checksum = sum % 103;
+  const seq = [startCode, ...values, checksum, 106];
+  const bits = seq.map((idx) => _widthsToBits(CODE128_PATTERNS[idx])).join("");
+  return { format: "CODE128", bits, display: text, checksum, symbolCount: seq.length };
+}
+
+const EAN_L = [
+  "0001101", "0011001", "0010011", "0111101", "0100011",
+  "0110001", "0101111", "0111011", "0110111", "0001011",
+];
+const EAN_R = EAN_L.map((s) => s.replace(/[01]/g, (b) => (b === "1" ? "0" : "1")));
+const EAN_G = EAN_R.map((s) => s.split("").reverse().join(""));
+const EAN13_PARITY = [
+  "LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
+  "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL",
+];
+
+export function computeEan13CheckDigit(digits12) {
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    const d = Number(digits12[i]);
+    sum += i % 2 === 0 ? d : d * 3;
+  }
+  return (10 - (sum % 10)) % 10;
+}
+
+export function encodeEan13(rawDigits) {
+  const clean = String(rawDigits ?? "").replace(/[\s-]/g, "");
+  if (!/^\d{12,13}$/.test(clean)) {
+    throw new Error("EAN-13 請輸入 12 位數字（自動補算檢核碼）或 13 位完整數字。");
+  }
+  const body12 = clean.slice(0, 12);
+  const expected = computeEan13CheckDigit(body12);
+  if (clean.length === 13 && Number(clean[12]) !== expected) {
+    throw new Error(`EAN-13 第 13 位檢核碼錯誤（輸入為 ${clean[12]}，正確應為 ${expected}）。`);
+  }
+  const full = `${body12}${expected}`;
+  const parity = EAN13_PARITY[Number(full[0])];
+  let bits = "101"; // Start guard
+  for (let i = 0; i < 6; i++) {
+    const d = Number(full[i + 1]);
+    bits += parity[i] === "L" ? EAN_L[d] : EAN_G[d];
+  }
+  bits += "01010"; // Center guard
+  for (let i = 7; i < 13; i++) {
+    bits += EAN_R[Number(full[i])];
+  }
+  bits += "101"; // End guard
+  return {
+    format: "EAN13",
+    bits,
+    display: `${full[0]} ${full.slice(1, 7)} ${full.slice(7)}`,
+    fullDigits: full,
+    checkDigit: expected,
+  };
+}
+
+export function renderBarcodeSvg(encoded, opts = {}) {
+  const bits = String(encoded?.bits || "");
+  if (!bits) throw new Error("缺少條碼位元資料。");
+  const modW = Math.max(1, Math.min(6, Number(opts.barWidth) || 2));
+  const barH = Math.max(36, Math.min(220, Number(opts.height) || 84));
+  const showText = opts.showText !== false;
+  const fg = String(opts.fg || "#0f172a");
+  const bg = String(opts.bg || "#ffffff");
+  const quiet = 10;
+  const padY = 12;
+  const textArea = showText ? 26 : 0;
+  const totalW = (bits.length + quiet * 2) * modW;
+  const totalH = padY * 2 + barH + textArea;
+  const isEan13 = encoded.format === "EAN13";
+
+  const rects = [];
+  let i = 0;
+  while (i < bits.length) {
+    if (bits[i] !== "1") {
+      i++;
+      continue;
+    }
+    const isGuard = isEan13 && (i < 3 || (i >= 45 && i < 50) || i >= 92);
+    let j = i + 1;
+    while (j < bits.length && bits[j] === "1") {
+      const nextGuard = isEan13 && (j < 3 || (j >= 45 && j < 50) || j >= 92);
+      if (nextGuard !== isGuard) break;
+      j++;
+    }
+    const x = (quiet + i) * modW;
+    const w = (j - i) * modW;
+    const h = isGuard && showText ? barH + 8 : barH;
+    rects.push(`<rect x="${x}" y="${padY}" width="${w}" height="${h}" fill="${fg}" />`);
+    i = j;
+  }
+
+  const label = _escHtmlMd(opts.caption || encoded.display || "");
+  const textEl = showText
+    ? `<text x="${Math.round(totalW / 2)}" y="${padY + barH + 20}" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600" fill="${fg}">${label}</text>`
+    : "";
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}">`,
+    bg !== "transparent" ? `  <rect width="100%" height="100%" fill="${bg}" />` : "",
+    ...rects.map((r) => `  ${r}`),
+    textEl ? `  ${textEl}` : "",
+    "</svg>",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { svg, width: totalW, height: totalH };
+}
+
+// === 工具 #36：JSON 深度語意比對（忽略鍵順序）、扁平路徑提取與 TS / Python 型別產生 ===
+function _isPlainObj(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+export function diffJsonSemantic(leftVal, rightVal, maxChanges = 400) {
+  const changes = [];
+  let truncated = false;
+
+  function walk(a, b, path, depth) {
+    if (changes.length >= maxChanges) {
+      truncated = true;
+      return;
+    }
+    if (depth > 32) return;
+    if (Object.is(a, b)) return;
+    const label = path || "$";
+
+    if (_isPlainObj(a) && _isPlainObj(b)) {
+      const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+      for (const k of keys) {
+        const nextPath = path ? `${path}.${k}` : k;
+        if (!(k in a)) {
+          changes.push({ path: nextPath, type: "added", before: undefined, after: b[k] });
+        } else if (!(k in b)) {
+          changes.push({ path: nextPath, type: "removed", before: a[k], after: undefined });
+        } else {
+          walk(a[k], b[k], nextPath, depth + 1);
+        }
+        if (changes.length >= maxChanges) {
+          truncated = true;
+          return;
+        }
+      }
+      return;
+    }
+
+    if (Array.isArray(a) && Array.isArray(b)) {
+      const len = Math.max(a.length, b.length);
+      for (let i = 0; i < len; i++) {
+        const nextPath = `${label}[${i}]`;
+        if (i >= a.length) {
+          changes.push({ path: nextPath, type: "added", before: undefined, after: b[i] });
+        } else if (i >= b.length) {
+          changes.push({ path: nextPath, type: "removed", before: a[i], after: undefined });
+        } else {
+          walk(a[i], b[i], nextPath, depth + 1);
+        }
+        if (changes.length >= maxChanges) {
+          truncated = true;
+          return;
+        }
+      }
+      return;
+    }
+
+    changes.push({ path: label, type: "changed", before: a, after: b });
+  }
+
+  walk(leftVal, rightVal, "", 0);
+  const stats = { added: 0, removed: 0, changed: 0, equal: changes.length === 0 };
+  for (const ch of changes) stats[ch.type]++;
+  return { changes, stats, truncated };
+}
+
+function _toPascalCase(raw, fallback = "Item") {
+  const cleaned = String(raw || "")
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join("");
+  if (!cleaned) return fallback;
+  return /^\d/.test(cleaned) ? `T${cleaned}` : cleaned;
+}
+
+export function jsonToTypeScript(value, rootName = "Root") {
+  const defs = [];
+  const usedNames = new Set();
+
+  function allocName(hint) {
+    let base = _toPascalCase(hint, "Item");
+    let name = base;
+    let n = 2;
+    while (usedNames.has(name)) {
+      name = `${base}${n++}`;
+    }
+    usedNames.add(name);
+    return name;
+  }
+
+  function infer(val, hint, depth) {
+    if (val === null) return "null";
+    if (typeof val === "string") return "string";
+    if (typeof val === "number") return "number";
+    if (typeof val === "boolean") return "boolean";
+    if (depth > 16) return "unknown";
+
+    if (Array.isArray(val)) {
+      if (val.length === 0) return "unknown[]";
+      if (val.every(_isPlainObj)) {
+        const merged = {};
+        const keyCounts = {};
+        for (const row of val) {
+          for (const [k, v] of Object.entries(row)) {
+            keyCounts[k] = (keyCounts[k] || 0) + 1;
+            if (!(k in merged) || merged[k] === null) merged[k] = v;
+          }
+        }
+        const elemName = emitInterface(merged, `${hint}Item`, depth + 1, keyCounts, val.length);
+        return `${elemName}[]`;
+      }
+      const types = [...new Set(val.map((el) => infer(el, `${hint}Item`, depth + 1)))];
+      return types.length === 1 ? `${types[0]}[]` : `(${types.join(" | ")})[]`;
+    }
+
+    if (_isPlainObj(val)) {
+      return emitInterface(val, hint, depth + 1);
+    }
+    return "unknown";
+  }
+
+  function emitInterface(obj, hint, depth, keyCounts = null, totalRows = 1) {
+    const name = allocName(hint);
+    const lines = [`export interface ${name} {`];
+    for (const [k, v] of Object.entries(obj)) {
+      const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
+      const opt = keyCounts && keyCounts[k] < totalRows ? "?" : "";
+      const t = infer(v, k, depth);
+      lines.push(`  ${safeKey}${opt}: ${t};`);
+    }
+    lines.push("}");
+    defs.push(lines.join("\n"));
+    return name;
+  }
+
+  const rootClean = _toPascalCase(rootName, "Root");
+  if (_isPlainObj(value)) {
+    emitInterface(value, rootClean, 0);
+  } else {
+    const t = infer(value, rootClean, 0);
+    defs.push(`export type ${rootClean} = ${t};`);
+  }
+  return defs.reverse().join("\n\n");
+}
+
+export function jsonToPythonDataclass(value, rootName = "Root") {
+  const defs = [];
+  const usedNames = new Set();
+
+  function allocName(hint) {
+    let base = _toPascalCase(hint, "Item");
+    let name = base;
+    let n = 2;
+    while (usedNames.has(name)) name = `${base}${n++}`;
+    usedNames.add(name);
+    return name;
+  }
+
+  function infer(val, hint, depth) {
+    if (val === null) return "Any | None";
+    if (typeof val === "boolean") return "bool";
+    if (typeof val === "number") return Number.isInteger(val) ? "int" : "float";
+    if (typeof val === "string") return "str";
+    if (depth > 16) return "Any";
+
+    if (Array.isArray(val)) {
+      if (val.length === 0) return "list[Any]";
+      if (val.every(_isPlainObj)) {
+        const merged = {};
+        for (const row of val) {
+          for (const [k, v] of Object.entries(row)) {
+            if (!(k in merged) || merged[k] === null) merged[k] = v;
+          }
+        }
+        return `list[${emitClass(merged, `${hint}Item`, depth + 1)}]`;
+      }
+      const types = [...new Set(val.map((el) => infer(el, `${hint}Item`, depth + 1)))];
+      return `list[${types.join(" | ")}]`;
+    }
+
+    if (_isPlainObj(val)) return emitClass(val, hint, depth + 1);
+    return "Any";
+  }
+
+  function emitClass(obj, hint, depth) {
+    const name = allocName(hint);
+    const entries = Object.entries(obj);
+    const lines = ["@dataclass", `class ${name}:`];
+    if (entries.length === 0) {
+      lines.push("    pass");
+    } else {
+      for (const [k, v] of entries) {
+        const pyField = k.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^(\d)/, "f_$1") || "field";
+        lines.push(`    ${pyField}: ${infer(v, k, depth)}`);
+      }
+    }
+    defs.push(lines.join("\n"));
+    return name;
+  }
+
+  const rootClean = _toPascalCase(rootName, "Root");
+  const header = "from __future__ import annotations\nfrom dataclasses import dataclass\nfrom typing import Any\n";
+  if (_isPlainObj(value)) {
+    emitClass(value, rootClean, 0);
+  } else {
+    defs.push(`${rootClean} = ${infer(value, rootClean, 0)}`);
+  }
+  return `${header}\n${defs.join("\n\n")}`;
+}
+
+export function flattenJsonPaths(value, maxLines = 500) {
+  const out = [];
+  function walk(v, path, depth) {
+    if (out.length >= maxLines || depth > 24) return;
+    if (_isPlainObj(v)) {
+      const keys = Object.keys(v);
+      if (keys.length === 0) {
+        out.push(`${path || "$"} = {}`);
+        return;
+      }
+      for (const k of keys) walk(v[k], path ? `${path}.${k}` : k, depth + 1);
+    } else if (Array.isArray(v)) {
+      if (v.length === 0) {
+        out.push(`${path || "$"} = []`);
+        return;
+      }
+      for (let i = 0; i < v.length; i++) walk(v[i], `${path || "$"}[${i}]`, depth + 1);
+    } else {
+      out.push(`${path || "$"} = ${JSON.stringify(v)}`);
+    }
+  }
+  walk(value, "", 0);
+  return out;
+}
