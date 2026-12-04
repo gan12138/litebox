@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import io
 import math
 import zipfile
@@ -37,6 +38,7 @@ VALID_PDF_TOOLS = (
     "remove_blank",
     "crop_margins",
     "grayscale",
+    "compare_diff",
     "encrypt",
     "decrypt",
     "to_image",
@@ -201,27 +203,47 @@ def _open_pdf_unlocked(path: Path, password: str = "") -> fitz.Document:
     return doc
 
 
-def _tool_merge(input_paths: list[Path], output_path: Path, job: JobRecord) -> tuple[str, str]:
+def _tool_merge(
+    input_paths: list[Path],
+    output_path: Path,
+    job: JobRecord,
+    *,
+    input_names: list[str] | None = None,
+) -> tuple[str, str]:
     if len(input_paths) < 2:
         raise ValueError("合併 PDF 至少需要上傳 2 個 PDF 檔案。")
     merged = fitz.open()
     total_pages = 0
+    toc_entries: list[list[Any]] = []
     try:
         for idx, p in enumerate(input_paths):
             if job.is_cancelled():
                 raise JobCancelledError("任務已手動中止。")
             src = _open_pdf_unlocked(p)
             try:
+                start_page_1based = total_pages + 1
+                raw_label = input_names[idx] if (input_names and idx < len(input_names)) else p.name
+                bookmark_title = Path(raw_label).stem[:80] or f"文件 {idx + 1}"
+                toc_entries.append([1, bookmark_title, start_page_1based])
+                # 保留各分檔原有子書籤並自動縮排一階
+                for lvl, title, page_num in src.get_toc(simple=True):
+                    if 1 <= page_num <= len(src):
+                        toc_entries.append([min(6, int(lvl) + 1), str(title)[:100], total_pages + int(page_num)])
                 merged.insert_pdf(src)
                 total_pages += len(src)
             finally:
                 src.close()
             job.progress_pct = min(95, max(5, int(((idx + 1) / len(input_paths)) * 95)))
             job.progress_detail = f"已合併 {idx + 1} / {len(input_paths)} 份檔案（共 {total_pages} 頁）"
+        if toc_entries and total_pages > 0:
+            try:
+                merged.set_toc(toc_entries)
+            except Exception:
+                pass
         merged.save(str(output_path), garbage=4, deflate=True)
     finally:
         merged.close()
-    return "PyMuPDF 零損合併引擎", f"已合併 {len(input_paths)} 份 PDF，合計 {total_pages} 頁"
+    return "PyMuPDF 零損合併＋書籤目錄引擎", f"已合併 {len(input_paths)} 份 PDF（合計 {total_pages} 頁，並自動建立分檔書籤目錄）"
 
 
 def _tool_split(src_path: Path, output_path: Path, page_range: str, password: str, job: JobRecord) -> tuple[str, str]:
@@ -316,25 +338,115 @@ def _tool_watermark(
         doc.close()
 
 
-def _tool_encrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+def _tool_encrypt(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+    *,
+    allow_print: bool = True,
+    allow_copy: bool = True,
+) -> tuple[str, str]:
     pw = (password or "").strip()
     if len(pw) < 3 or len(pw) > 64:
         raise ValueError("PDF 加密密碼長度須介於 3 至 64 個字元。")
     doc = _open_pdf_unlocked(src_path)
     try:
-        perms = int(fitz.PDF_PERM_PRINT | fitz.PDF_PERM_COPY | fitz.PDF_PERM_ACCESSIBILITY)
+        perms = int(fitz.PDF_PERM_ACCESSIBILITY)
+        perm_notes: list[str] = []
+        if allow_print:
+            perms |= int(fitz.PDF_PERM_PRINT)
+        else:
+            perm_notes.append("禁止列印")
+        if allow_copy:
+            perms |= int(fitz.PDF_PERM_COPY)
+        else:
+            perm_notes.append("禁止複製文字")
+        # 若停用部分權限，額外使用獨立 owner_pw 讓檢視器嚴格遵守唯讀／禁印權限旗標
+        owner_pw = pw if (allow_print and allow_copy) else f"{pw}#lb_owner"
         doc.save(
             str(output_path),
             encryption=fitz.PDF_ENCRYPT_AES_256,
             user_pw=pw,
-            owner_pw=pw,
+            owner_pw=owner_pw,
             permissions=perms,
             garbage=4,
             deflate=True,
         )
-        return "PyMuPDF AES-256 加密引擎", f"已以 AES-256 加密保護（共 {len(doc)} 頁）"
+        suffix = f"・{'、'.join(perm_notes)}" if perm_notes else ""
+        return "PyMuPDF AES-256 加密引擎", f"已以 AES-256 加密保護（共 {len(doc)} 頁{suffix}）"
     finally:
         doc.close()
+
+
+def _tool_compare_diff(
+    input_paths: list[Path],
+    output_path: Path,
+    job: JobRecord,
+    *,
+    input_names: list[str] | None = None,
+) -> tuple[str, str]:
+    """零額外依賴比對兩份 PDF（舊版 vs 新版）逐頁文字差異，輸出潔淨繁中差異對照報告 (.txt)。"""
+    if len(input_paths) != 2:
+        raise ValueError("PDF 文字差異比對請剛好上傳 2 份 PDF 檔案（第 1 份為舊版，第 2 份為新版）。")
+    doc_a = _open_pdf_unlocked(input_paths[0])
+    doc_b = _open_pdf_unlocked(input_paths[1])
+    try:
+        name_a = input_names[0] if (input_names and len(input_names) >= 1) else "舊版.pdf"
+        name_b = input_names[1] if (input_names and len(input_names) >= 2) else "新版.pdf"
+        pages_a = len(doc_a)
+        pages_b = len(doc_b)
+        max_pages = max(pages_a, pages_b)
+        if max_pages > 200:
+            raise ValueError("為保護 1C1G 伺服器效能，單次比對頁數上限為 200 頁。")
+
+        sections: list[str] = []
+        changed_pages = 0
+        total_added = 0
+        total_removed = 0
+
+        for idx in range(max_pages):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            lines_a = (doc_a[idx].get_text("text") or "").splitlines() if idx < pages_a else []
+            lines_b = (doc_b[idx].get_text("text") or "").splitlines() if idx < pages_b else []
+            diff_lines = list(
+                difflib.unified_diff(
+                    lines_a,
+                    lines_b,
+                    fromfile=f"{name_a} (第 {idx + 1} 頁)",
+                    tofile=f"{name_b} (第 {idx + 1} 頁)",
+                    lineterm="",
+                    n=2,
+                )
+            )
+            if diff_lines:
+                changed_pages += 1
+                added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
+                removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
+                total_added += added
+                total_removed += removed
+                sections.append(
+                    f"================ 第 {idx + 1} 頁（+{added} 新增 / -{removed} 刪除） ================\n"
+                    + "\n".join(diff_lines)
+                )
+            job.progress_pct = min(95, max(5, int(((idx + 1) / max(1, max_pages)) * 95)))
+
+        header = [
+            "輕匣 LiteBox — 雙份 PDF 逐頁文字差異比對報告",
+            f"舊版檔案：{name_a}（共 {pages_a} 頁）",
+            f"新版檔案：{name_b}（共 {pages_b} 頁）",
+            f"比對摘要：共 {changed_pages} / {max_pages} 頁存在文字變動（累計 +{total_added} 行新增、-{total_removed} 行刪除）",
+            "",
+        ]
+        body = "\n\n".join(sections) if sections else "兩份 PDF 全部頁面之文字內容完全一致，未偵測到任何差異。"
+        output_path.write_text("\n".join(header) + "\n" + body + "\n", encoding="utf-8")
+        return (
+            "PyMuPDF + difflib 文字比對引擎",
+            f"已比對 {pages_a} 頁 vs {pages_b} 頁：{changed_pages} 頁有變動（+{total_added} / -{total_removed}）",
+        )
+    finally:
+        doc_a.close()
+        doc_b.close()
 
 
 def _tool_decrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
@@ -947,6 +1059,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "remove_blank": "_noblank",
         "crop_margins": "_cropped",
         "grayscale": "_gray",
+        "compare_diff": "_diff_report",
         "encrypt": "_protected",
         "decrypt": "_unlocked",
         "to_image": "_pages",
@@ -964,14 +1077,18 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         out_ext = img_fmt
     elif tool in ("to_images_zip", "extract_images", "extract_office_media"):
         out_ext = "zip"
+    elif tool == "compare_diff":
+        out_ext = "txt"
     else:
         out_ext = "pdf"
 
     output_filename = f"{stem}{tag_map[tool]}.{out_ext}"
     output_path = job.job_dir / output_filename
 
+    input_names = opts.get("input_names") if isinstance(opts.get("input_names"), list) else None
+
     if tool == "merge":
-        eng, note = _tool_merge(all_inputs, output_path, job)
+        eng, note = _tool_merge(all_inputs, output_path, job, input_names=input_names)
     elif tool == "split":
         eng, note = _tool_split(job.input_path, output_path, page_range, password, job)
     elif tool == "rotate":
@@ -1021,8 +1138,16 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             job,
         )
+    elif tool == "compare_diff":
+        eng, note = _tool_compare_diff(all_inputs, output_path, job, input_names=input_names)
     elif tool == "encrypt":
-        eng, note = _tool_encrypt(job.input_path, output_path, password)
+        eng, note = _tool_encrypt(
+            job.input_path,
+            output_path,
+            password,
+            allow_print=bool(opts.get("allow_print", True)),
+            allow_copy=bool(opts.get("allow_copy", True)),
+        )
     elif tool == "decrypt":
         eng, note = _tool_decrypt(job.input_path, output_path, password)
     elif tool == "strip_meta":

@@ -434,6 +434,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="remove_blank"><strong>移除空白頁</strong><span>自動清除掃描全白頁</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="crop_margins"><strong>自動裁切白邊</strong><span>無損放大閱讀區域</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="grayscale"><strong>灰階省墨列印</strong><span>彩色 PDF 轉黑白省墨</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="compare_diff"><strong>雙檔文字比對</strong><span>逐頁找出新版增刪差異</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
@@ -503,6 +504,10 @@
         <div id="pt-opt-pass" class="form-field hidden">
           <label class="field-label" for="pt-password" id="pt-pass-label">PDF 密碼（處理完立刻從伺服器記憶體銷毀）</label>
           <input id="pt-password" type="password" class="text-input" autocomplete="off" placeholder="輸入 3–64 碼密碼" />
+          <div id="pt-opt-enc-perms" class="hidden" style="display:flex; gap:14px; flex-wrap:wrap; margin-top:6px;">
+            <label class="inline-check"><input type="checkbox" id="pt-allow-print" checked /><span>允許列印</span></label>
+            <label class="inline-check"><input type="checkbox" id="pt-allow-copy" checked /><span>允許複製文字</span></label>
+          </div>
         </div>
         <div id="pt-opt-img-fmt" class="form-field hidden">
           <label class="field-label" for="pt-img-format">長圖輸出格式與解析度</label>
@@ -585,6 +590,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=22"></script>
+  <script type="module" src="/static/app.js?v=23"></script>
 </body>
 </html>

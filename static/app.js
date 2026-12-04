@@ -2444,7 +2444,7 @@ async function runPdfQuickInspect(file) {
 
 function syncPdfToolUi() {
   const tool = state.pdfTool;
-  const isMultiPdf = tool === "merge";
+  const isMultiPdf = tool === "merge" || tool === "compare_diff";
   const isImages = tool === "images_to_pdf";
   const isOffice = tool === "extract_office_media";
   const input = $("#pt-file-input");
@@ -2460,8 +2460,10 @@ function syncPdfToolUi() {
     ? "＋ 選擇多張圖片（JPG / PNG / WebP / HEIC）"
     : isOffice
     ? "＋ 選擇 1 份 DOCX 或 PPTX 檔案"
-    : isMultiPdf
-    ? "＋ 選擇 2–20 份 PDF 檔案（可複選）"
+    : tool === "compare_diff"
+    ? "＋ 選擇 2 份 PDF 檔案（#1 舊版、#2 新版）"
+    : tool === "merge"
+    ? "＋ 選擇 2–20 份 PDF 檔案（合併自動建書籤）"
     : "＋ 選擇 1 份 PDF 檔案";
 
   $("#pt-opt-range").classList.toggle(
@@ -2485,6 +2487,7 @@ function syncPdfToolUi() {
   $("#pt-opt-pagenum")?.classList.toggle("hidden", tool !== "page_numbers");
   $("#pt-opt-nup")?.classList.toggle("hidden", tool !== "nup");
   $("#pt-opt-pass").classList.toggle("hidden", !["encrypt", "decrypt"].includes(tool));
+  $("#pt-opt-enc-perms")?.classList.toggle("hidden", tool !== "encrypt");
   $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
@@ -2500,8 +2503,8 @@ function renderPdfToolFiles() {
   if (!listEl || !runBtn) return;
 
   const tool = state.pdfTool;
-  const minNeed = tool === "merge" ? 2 : 1;
-  runBtn.disabled = state.pdfFiles.length < minNeed;
+  const minNeed = tool === "merge" || tool === "compare_diff" ? 2 : 1;
+  runBtn.disabled = tool === "compare_diff" ? state.pdfFiles.length !== 2 : state.pdfFiles.length < minNeed;
 
   const canLocalBundle =
     tool === "images_to_pdf" &&
@@ -2514,12 +2517,17 @@ function renderPdfToolFiles() {
 
   if (state.pdfFiles.length === 0) {
     listEl.className = "tb-mini-list empty-state";
-    listEl.textContent = tool === "merge" ? "請選擇至少 2 份 PDF，並可透過 ↑↓ 調整合併先後順序。" : "尚未選取檔案。";
+    listEl.textContent =
+      tool === "compare_diff"
+        ? "請依序選擇 2 份 PDF（#1 為舊版、#2 為新版），並可用 ↑↓ 互換順序。"
+        : tool === "merge"
+        ? "請選擇至少 2 份 PDF，並可透過 ↑↓ 調整合併先後順序（自動建立分檔書籤目錄）。"
+        : "尚未選取檔案。";
     return;
   }
 
   listEl.className = "tb-mini-list";
-  const allowReorder = tool === "merge" || tool === "images_to_pdf";
+  const allowReorder = tool === "merge" || tool === "images_to_pdf" || tool === "compare_diff";
   listEl.innerHTML = state.pdfFiles
     .map(
       (f, i) => `
@@ -2547,7 +2555,9 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
   const nextTool = btn.dataset.pdfTool;
   const kindOf = (t) => (t === "images_to_pdf" ? "img" : t === "extract_office_media" ? "office" : "pdf");
   if (kindOf(state.pdfTool) !== kindOf(nextTool)) state.pdfFiles = [];
-  if (nextTool !== "merge" && nextTool !== "images_to_pdf" && state.pdfFiles.length > 1) {
+  if (nextTool === "compare_diff" && state.pdfFiles.length > 2) {
+    state.pdfFiles = state.pdfFiles.slice(0, 2);
+  } else if (!["merge", "images_to_pdf", "compare_diff"].includes(nextTool) && state.pdfFiles.length > 1) {
     state.pdfFiles = state.pdfFiles.slice(0, 1);
   }
   state.pdfTool = nextTool;
@@ -2561,6 +2571,9 @@ $("#pt-file-input")?.addEventListener("change", (e) => {
   if (!picked.length) return;
   if (state.pdfTool === "merge" || state.pdfTool === "images_to_pdf") {
     state.pdfFiles.push(...picked.slice(0, Math.max(0, 20 - state.pdfFiles.length)));
+  } else if (state.pdfTool === "compare_diff") {
+    state.pdfFiles.push(...picked);
+    state.pdfFiles = state.pdfFiles.slice(0, 2);
   } else {
     state.pdfFiles = [picked[0]];
   }
@@ -2660,6 +2673,8 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   fd.append("page_num_start", $("#pt-pagenum-start")?.value || "1");
   fd.append("nup_layout", $("#pt-nup-layout")?.value || "2up");
   fd.append("pdf_password", $("#pt-password")?.value || "");
+  fd.append("allow_print", $("#pt-allow-print")?.checked !== false ? "true" : "false");
+  fd.append("allow_copy", $("#pt-allow-copy")?.checked !== false ? "true" : "false");
   fd.append("image_format", $("#pt-img-format")?.value || "jpg");
   fd.append("image_dpi", $("#pt-img-dpi")?.value || "144");
 

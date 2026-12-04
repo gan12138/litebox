@@ -1103,6 +1103,8 @@ async def create_pdf_tool_job(
     page_num_start: int = Form(1),
     nup_layout: str = Form("2up"),
     pdf_password: str = Form(""),
+    allow_print: bool = Form(True),
+    allow_copy: bool = Form(True),
     image_format: str = Form("jpg"),
     image_dpi: int = Form(144),
     actor: Actor = Depends(require_portal_access),
@@ -1133,6 +1135,9 @@ async def create_pdf_tool_job(
     if clean_tool == "merge" and len(files) < 2:
         await _close_all()
         raise HTTPException(status_code=400, detail="PDF 合併至少需要上傳 2 份 PDF 檔案。")
+    if clean_tool == "compare_diff" and len(files) != 2:
+        await _close_all()
+        raise HTTPException(status_code=400, detail="PDF 文字差異比對請剛好上傳 2 份 PDF 檔案（舊版與新版）。")
 
     required_cat = "image" if clean_tool == "images_to_pdf" else "document"
     if required_cat not in policy["allowed_categories"]:
@@ -1241,6 +1246,8 @@ async def create_pdf_tool_job(
             out_ext = clean_img_fmt
         elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media"):
             out_ext = "zip"
+        elif clean_tool == "compare_diff":
+            out_ext = "txt"
         else:
             out_ext = "pdf"
 
@@ -1273,6 +1280,7 @@ async def create_pdf_tool_job(
             options={
                 "tool": clean_tool,
                 "extra_input_paths": [str(p) for p in saved_paths[1:]],
+                "input_names": safe_names,
                 "page_range": page_range.strip(),
                 "rotate_angle": int(rotate_angle or 90),
                 "watermark_text": watermark_text.strip()[:80],
@@ -1282,6 +1290,8 @@ async def create_pdf_tool_job(
                 "page_num_start": int(page_num_start or 1),
                 "nup_layout": nup_layout.strip(),
                 "pdf_password": pdf_password,
+                "allow_print": bool(allow_print),
+                "allow_copy": bool(allow_copy),
                 "image_format": clean_img_fmt,
                 "image_dpi": int(image_dpi or 144),
             },

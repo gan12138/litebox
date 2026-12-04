@@ -370,6 +370,20 @@
   3. **JSC 幾何無重疊驗證與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：驗證全部 4 種證件照規格於 1800×1200 相紙上零越界、零重疊；本地零算力百寶箱擴充至 **18 項工具**，快取同步至 `litebox-shell-v24`。
 - **驗證結果**：12/12 測試通過（2.26s）。
 
+---
+
+## Stage 23：PDF 瑞士刀工具箱 v4（合併自動分檔書籤 TOC、AES-256 禁印禁複製權限與雙檔文字差異比對）
+
+- **時間**：2026-12-05 04:04 (+08:00)
+- **備份分支**：`backup/stage-23-pdf-toolkit-v4`
+- **目標**：進一步提升商業合約／論文審閱與合輯整理的實用性，零額外依賴擴充至 18 項 PDF／Office 工具。
+- **核心變更**：
+  1. **合併 PDF 自動建立分檔書籤目錄（`app/converters/pdf_tools.py::_tool_merge`）**：自動依上傳檔名建立一級章節書籤，並保留原本各檔子書籤自動縮排一階。
+  2. **AES-256 加密細緻權限控制（`app/converters/pdf_tools.py::_tool_encrypt`, `app/main.py`）**：支援選擇性停用「允許列印」與「允許複製文字」，並自動分離 `owner_pw` 確保檢視器確實執行權限保護。
+  3. **雙份 PDF 逐頁文字差異對照報告（`compare_diff`）**：透過 PyMuPDF 與標準庫 `difflib.unified_diff` 產出繁中結構化 `.txt` 差異報告（標註變動頁數與每行 `+`/`-` 增刪，上限 200 頁保護 1C1G）。
+  4. **前後端整合與實測（`static/index.html`, `static/app.js`, `static/sw.js`, `tests/test_stage23_pdf_v4.py`）**：同步快取至 `litebox-shell-v25`，完整實測書籤 TOC、禁止列印／複製權限位元與雙檔差異報告。
+- **驗證結果**：12/12 測試通過（1.96s）。
+
 
 
 
