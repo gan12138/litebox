@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import io
 import ipaddress
+import json
 import socket
 import time
 from dataclasses import dataclass
@@ -49,14 +50,32 @@ _LOCAL_HOST_NAMES = frozenset({
     "gateway.docker.internal",
 })
 
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+MAX_LLM_RESPONSE_BYTES = 4 * 1024 * 1024  # 嚴格限制單次外部 LLM 回應體積 ≤ 4 MB，防惡意 BYOK 端點撐爆 1C1G RAM
+_ORIG_HTTPX_POST = httpx.Client.post
+
 
 def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool) -> bool:
-    if addr.is_link_local or addr.is_unspecified or addr.is_multicast:
-        return True
-    if str(addr) in _BLOCKED_METADATA_HOSTS:
-        return True
-    if not allow_private and (addr.is_loopback or addr.is_private or addr.is_reserved):
-        return True
+    # 展開 IPv4-mapped / 6to4 / Teredo IPv6 隧道位址，杜絕 ::ffff:100.100.100.200 等雲端中繼資料繞過
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [addr]
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            candidates.append(addr.ipv4_mapped)
+        if addr.sixtofour is not None:
+            candidates.append(addr.sixtofour)
+        if addr.teredo is not None:
+            candidates.extend(addr.teredo)
+
+    for ip_item in candidates:
+        if ip_item.is_link_local or ip_item.is_unspecified or ip_item.is_multicast:
+            return True
+        if str(ip_item) in _BLOCKED_METADATA_HOSTS:
+            return True
+        if not allow_private:
+            if ip_item.is_loopback or ip_item.is_private or ip_item.is_reserved:
+                return True
+            if isinstance(ip_item, ipaddress.IPv4Address) and ip_item in _CGNAT_NET:
+                return True
     return False
 
 
@@ -65,6 +84,8 @@ def validate_llm_base_url(url: str, *, allow_private_hosts: bool = False) -> Non
     parsed = urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https"):
         raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
+    if parsed.username or parsed.password:
+        raise ValueError("基於安全原則，LLM Base URL 禁止內嵌帳號密碼憑證。")
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("無效的 LLM Base URL（缺少主機名稱）。")
@@ -214,12 +235,14 @@ class _TransientLLMError(RuntimeError):
         self.retry_after = retry_after
 
 
-def _raise_for_llm_status(provider: str, resp: httpx.Response) -> None:
-    if resp.status_code < 400:
+def _raise_for_llm_status(provider: str, status_code: int, body_text: str, headers: Any = None) -> None:
+    if 300 <= status_code < 400:
+        raise RuntimeError(f"外部 {provider} API 回傳重導向（HTTP {status_code}），基於 SSRF 安全原則已拒絕自動跳轉，請確認 Base URL。")
+    if status_code < 400:
         return
-    msg = _format_http_error(provider, resp.status_code, resp.text)
-    if resp.status_code in (429, 502, 503, 504):
-        ra_raw = resp.headers.get("retry-after", "").strip()
+    msg = _format_http_error(provider, status_code, body_text)
+    if status_code in (429, 502, 503, 504):
+        ra_raw = str((headers.get("retry-after") if headers else "") or "").strip()
         ra_val: float | None = None
         if ra_raw:
             try:
@@ -228,6 +251,54 @@ def _raise_for_llm_status(provider: str, resp: httpx.Response) -> None:
                 ra_val = None
         raise _TransientLLMError(msg, retry_after=ra_val)
     raise RuntimeError(msg)
+
+
+def _post_llm_json(
+    provider: str,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout_seconds: int,
+) -> dict[str, Any]:
+    """帶串流體積硬上限（4 MB）與禁止重導向之安全 HTTP JSON POST，杜絕惡意 BYOK 端點 OOM。"""
+    with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
+        use_stream = (
+            getattr(type(client), "post", None) is _ORIG_HTTPX_POST
+            and callable(getattr(client, "stream", None))
+        )
+        if use_stream:
+            with client.stream("POST", url, json=payload, headers=headers) as resp:
+                status_code = resp.status_code
+                resp_headers = getattr(resp, "headers", {}) or {}
+                chunks = bytearray()
+                for chunk in resp.iter_bytes():
+                    chunks.extend(chunk)
+                    if len(chunks) > MAX_LLM_RESPONSE_BYTES:
+                        raise RuntimeError(
+                            f"外部 {provider} API 回應內容超過安全上限（{MAX_LLM_RESPONSE_BYTES // (1024 * 1024)} MB），已中止連線以保護伺服器記憶體。"
+                        )
+                body_text = chunks.decode("utf-8", errors="replace")
+            _raise_for_llm_status(provider, status_code, body_text, resp_headers)
+            try:
+                parsed = json.loads(body_text)
+            except json.JSONDecodeError:
+                raise RuntimeError(f"外部 {provider} API 未回傳有效的 JSON 回應，請確認 Base URL 是否正確。")
+        else:
+            resp = client.post(url, json=payload, headers=headers)
+            body_text = getattr(resp, "text", "") or ""
+            if len(body_text.encode("utf-8", errors="ignore")) > MAX_LLM_RESPONSE_BYTES:
+                raise RuntimeError(
+                    f"外部 {provider} API 回應內容超過安全上限（{MAX_LLM_RESPONSE_BYTES // (1024 * 1024)} MB），已中止連線以保護伺服器記憶體。"
+                )
+            _raise_for_llm_status(provider, resp.status_code, body_text, getattr(resp, "headers", {}) or {})
+            try:
+                parsed = resp.json()
+            except Exception:
+                raise RuntimeError(f"外部 {provider} API 未回傳有效的 JSON 回應，請確認 Base URL 是否正確。")
+
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"外部 {provider} API 回傳格式異常（預期 JSON 物件）。")
+    return parsed
 
 
 def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = None, mime: str = "image/jpeg") -> str:
@@ -257,11 +328,7 @@ def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = 
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
-    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
-        resp = client.post(url, json=payload, headers=headers)
-    _raise_for_llm_status("OpenAI 相容", resp)
-
-    data = resp.json()
+    data = _post_llm_json("OpenAI 相容", url, payload, headers, cfg.timeout_seconds)
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError("外部 LLM 回傳空白結果（choices 為空）。")
@@ -295,11 +362,7 @@ def _call_gemini_native(cfg: LLMConfig, user_text: str, image_b64: str | None = 
         "Content-Type": "application/json",
         "x-goog-api-key": cfg.api_key,
     }
-    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
-        resp = client.post(url, json=payload, headers=headers)
-    _raise_for_llm_status("Gemini", resp)
-
-    data = resp.json()
+    data = _post_llm_json("Gemini", url, payload, headers, cfg.timeout_seconds)
     cands = data.get("candidates") or []
     if not cands:
         raise RuntimeError("Gemini 回傳空白結果（可能觸發安全過濾或模型無回應）。")
@@ -335,11 +398,7 @@ def _call_anthropic_native(cfg: LLMConfig, user_text: str, image_b64: str | None
         "x-api-key": cfg.api_key,
         "anthropic-version": "2023-06-01",
     }
-    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
-        resp = client.post(url, json=payload, headers=headers)
-    _raise_for_llm_status("Anthropic Claude", resp)
-
-    data = resp.json()
+    data = _post_llm_json("Anthropic Claude", url, payload, headers, cfg.timeout_seconds)
     blocks = data.get("content") or []
     texts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
     return "".join(texts).strip()

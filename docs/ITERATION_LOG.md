@@ -858,6 +858,24 @@
   4. **自動化驗證（`tests/test_stage54_command_palette.py`）**：於 JSC 實測多詞搜尋與前綴權重排序，並永久守衛 `CMDK_LOCAL_TOOLS` 與 32 項百寶箱工具 100% 同步。
 - **驗證結果**：19/19 測試通過（1.34s）。
 
+---
+
+## Stage 55：Vision LLM 進階 SSRF 繞過封堵（IPv4-mapped／6to4／CGNAT）與 4 MB 串流防爆記憶體
+
+- **時間**：2026-12-05 05:36 (+08:00)
+- **備份分支**：`backup/stage-55-llm-ssrf-oom-guard`
+- **目標**：封堵針對 1C1G 雲端主機的進階 SSRF 繞過手法，並杜絕惡意自訂 BYOK 端點以無限串流回應撐爆伺服器記憶體或丟出未處理例外。
+- **核心變更**：
+  1. **封堵 IPv4-mapped IPv6／6to4／Teredo 與 CGNAT SSRF 繞過（`app/converters/llm_vision.py`）**：
+     - 於 `_is_forbidden_ip()` 展開 `ipv4_mapped`、`sixtofour` 與 `teredo` 內嵌位址，實測徹底封鎖原本可繞過檢核的阿里雲中繼資料位址 `http://[::ffff:100.100.100.200]/` 與 `2002:a9fe:a9fe::`；
+     - 針對非管理員 BYOK 一併封鎖 RFC 6598 CGNAT 雲端私網段（`100.64.0.0/10`），並全面禁止 URL 內嵌 `user:pass@host` 憑證。
+  2. **統一安全 JSON 串流客戶端 `_post_llm_json()`（`app/converters/llm_vision.py`）**：
+     - 正式環境使用 `httpx.Client.stream("POST", ...)` 施加 **4 MB 回應體積硬上限**（超標即中止讀取，防惡意端點 OOM）；
+     - 明確拒絕 HTTP `3xx` 重導向（不讓 302 跌入 JSON 解析），並將非 JSON 200 網頁回應轉譯為友善繁中錯誤提示，同時 100% 相容既有測試 Mock。
+  3. **自動化驗證（`tests/test_stage55_llm_ssrf_and_oom_guard.py`）**：實測封鎖 `::ffff:100.100.100.200`、`::ffff:169.254.169.254`、`2002:a9fe:a9fe::1`、CGNAT、URL 內嵌憑證、`file://`，以及 302 重導向、HTML 200 與 6 MB 惡意串流截斷。
+- **驗證結果**：9/9 相關整合與安全測試通過（2.54s）。
+
+
 
 
 
