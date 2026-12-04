@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import json
 import os
+import stat
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+from pathlib import Path
+from typing import Any
 
 __version__ = "3.0.0"
 
@@ -25,9 +30,23 @@ def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:
             time.sleep(0.25)
 
 
-def _cmd_check() -> int:
-    from pathlib import Path
+def _read_linux_swap_mb() -> int | None:
+    """於 Linux VPS 讀取 /proc/meminfo 之 SwapTotal（MB），非 Linux 回傳 None。"""
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("SwapTotal:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return round(int(parts[1]) / 1024)
+    except OSError:
+        return None
+    return None
 
+
+def _cmd_check(*, as_json: bool = False) -> int:
     from app.config import settings
     from app.converters import detect_capabilities
     from app.runtime_config import db, runtime_config
@@ -44,6 +63,31 @@ def _cmd_check() -> int:
     wal_file = Path(f"{settings.db_path}-wal")
     db_kb = round(db_file.stat().st_size / 1024, 1) if db_file.is_file() else 0.0
     wal_kb = round(wal_file.stat().st_size / 1024, 1) if wal_file.is_file() else 0.0
+    free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
+    healthy = bool(db_ok and health["ocr_isolated"])
+
+    if as_json:
+        payload = {
+            "version": __version__,
+            "healthy": healthy,
+            "engines": eng,
+            "health": health,
+            "disk_free_mb": free_mb,
+            "max_temp_dir_mb": rt.max_temp_dir_mb,
+            "file_ttl_minutes": rt.file_ttl_minutes,
+            "database": {
+                "path": str(settings.db_path),
+                "quick_check_ok": db_ok,
+                "db_kb": db_kb,
+                "wal_kb": wal_kb,
+            },
+            "admin_enabled": settings.admin_enabled,
+            "trust_proxy_headers": settings.trust_proxy_headers,
+            "video_max_duration_seconds": rt.video_max_duration_seconds,
+            "preset_llm_ready": rt.preset_llm_ready,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if healthy else 1
 
     print(f"輕匣 LiteBox v{__version__} — 1C1G 系統環境與健康自檢")
     print("-" * 54)
@@ -68,7 +112,6 @@ def _cmd_check() -> int:
     )
     print(f"  主行程 RSS：{health['process_rss_mb']} MB | OCR 記憶體隔離：{ocr_tag}")
     print(f"  記憶體概況：{mem_str} | CPU 核心數：{health['cpu_count']}")
-    free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
     print(f"  磁碟可用空間：{free_mb} MB | 暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘")
     db_status = "正常" if db_ok else "異常（請檢查）"
     print(f"  資料庫：{settings.db_path}（{db_status} · 主檔 {db_kb} KB / WAL {wal_kb} KB）")
@@ -78,33 +121,250 @@ def _cmd_check() -> int:
     print(f"  代理 IP 信任：{settings.trust_proxy_headers} | 影片重編碼上限：{rt.video_max_duration_seconds}s")
     llm_info = f"{rt.llm_provider} / {rt.llm_model}" if rt.preset_llm_ready else "未預設（可於管理後台設定）"
     print(f"  預設 Vision LLM：{llm_info}")
+    return 0 if healthy else 1
+
+
+def _cmd_db_backup(*, out_path: str | None = None, keep: int = 7, as_json: bool = False) -> int:
+    from app.config import settings
+    from app.runtime_config import db
+
+    using_default_dir = not out_path
+    if out_path:
+        target = Path(out_path).expanduser().resolve()
+    else:
+        backup_dir = Path(settings.db_path).parent / "backups"
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = backup_dir / f"litebox-{stamp}.db"
+
+    saved = db.backup_to_path(target)
+    size_bytes = saved.stat().st_size if saved.is_file() else 0
+    pruned: list[str] = []
+
+    if using_default_dir and keep > 0:
+        candidates = sorted(
+            saved.parent.glob("litebox-*.db"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in candidates[keep:]:
+            try:
+                old.unlink()
+                pruned.append(old.name)
+            except OSError:
+                pass
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "backup_path": str(saved),
+                    "size_bytes": size_bytes,
+                    "pruned_count": len(pruned),
+                    "pruned_files": pruned,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"[OK] SQLite 熱備份完成：{saved}（{round(size_bytes / 1024, 1)} KB，權限 0600，PRAGMA quick_check 通過）")
+    if pruned:
+        print(f"     已自動輪替清理 {len(pruned)} 份逾額舊備份（保留最新 {keep} 份）。")
     return 0
+
+
+def _cmd_db_optimize(*, as_json: bool = False) -> int:
+    from app.runtime_config import db
+
+    res = db.optimize_and_vacuum()
+    if as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("quick_check_ok") else 1
+
+    reclaimed_kb = round(res["reclaimed_bytes"] / 1024, 1)
+    after_kb = round(res["after_bytes"] / 1024, 1)
+    wal_kb = round(res["wal_after_bytes"] / 1024, 1)
+    tag = "OK" if res["quick_check_ok"] else "FAIL"
+    print(f"[{tag}] SQLite 壓實與 WAL 截斷完成：主檔 {after_kb} KB / WAL {wal_kb} KB（回收 {reclaimed_kb} KB）")
+    return 0 if res["quick_check_ok"] else 1
+
+
+def _detect_system_cjk_font() -> str | None:
+    """純標準函式庫偵測系統繁體中文字型，避免匯入 PyMuPDF／docx 增加主行程常駐記憶體。"""
+    candidates = (
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    )
+    for p in candidates:
+        if Path(p).is_file():
+            return p
+    return None
+
+
+def _cmd_doctor(*, as_json: bool = False) -> int:
+    from app.config import settings
+    from app.converters import detect_capabilities
+    from app.runtime_config import db
+    from app.storage import storage_manager
+    from app.system_health import get_system_health
+
+    checks: list[dict[str, Any]] = []
+
+    def add(key: str, level: str, title: str, detail: str) -> None:
+        checks.append({"key": key, "level": level, "title": title, "detail": detail})
+
+    # 1. SQLite 完整性
+    db_ok = db.quick_check()
+    add(
+        "sqlite_integrity",
+        "ok" if db_ok else "fail",
+        "SQLite 資料庫完整性",
+        "PRAGMA quick_check 通過" if db_ok else "資料庫檢查異常，請立即執行熱備份並排查磁碟",
+    )
+
+    # 2. POSIX 資料庫權限檢查
+    db_file = Path(settings.db_path)
+    if os.name == "posix" and db_file.is_file():
+        mode = stat.S_IMODE(db_file.stat().st_mode)
+        if mode & 0o077 == 0:
+            add("db_permissions", "ok", "資料庫權限隔離", f"{db_file.name} 權限 {oct(mode)}（僅擁有者可讀寫）")
+        else:
+            add("db_permissions", "warn", "資料庫權限過寬", f"{db_file.name} 目前權限 {oct(mode)}，建議 chmod 600")
+
+    # 3. OCR 隔離與主行程 RSS
+    health = get_system_health()
+    add(
+        "ocr_isolation",
+        "ok" if health["ocr_isolated"] else "fail",
+        "OCR 記憶體隔離",
+        f"主行程 RSS {health['process_rss_mb']} MB，未常駐 ONNX"
+        if health["ocr_isolated"]
+        else "主行程意外載入 ONNX/RapidOCR，1C1G 可能面臨 OOM",
+    )
+    rss = float(health["process_rss_mb"] or 0.0)
+    add(
+        "idle_rss",
+        "ok" if rss < 120.0 else "warn",
+        "主行程常駐記憶體",
+        f"目前 {rss} MB（1C1G 建議閒置低於 120 MB）",
+    )
+
+    # 4. Linux Swap 建議（針對 ≤ 1.5 GB VPS）
+    swap_mb = _read_linux_swap_mb()
+    mem_limit = health.get("memory_limit_mb")
+    if swap_mb is not None:
+        if mem_limit and mem_limit <= 1536 and swap_mb < 512:
+            add("linux_swap", "warn", "1C1G Swap 空間偏低", f"目前 Swap {swap_mb} MB，建議配置 1–2 GB Swap 防止大檔尖峰 OOM")
+        else:
+            add("linux_swap", "ok", "Linux Swap 配置", f"SwapTotal {swap_mb} MB")
+
+    # 5. 磁碟空間
+    disk = storage_manager.get_disk_stats()
+    free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
+    add(
+        "disk_free",
+        "ok" if free_mb >= 500 else ("warn" if free_mb >= 150 else "fail"),
+        "可用磁碟空間",
+        f"剩餘 {free_mb} MB（低於 150 MB 將觸發 507 防爆碟保護）",
+    )
+
+    # 6. 核心轉檔引擎 & 繁中字型
+    eng = detect_capabilities()["engines"]
+    add(
+        "ffmpeg_engine",
+        "ok" if eng["ffmpeg"] else "warn",
+        "FFmpeg 影音引擎",
+        "已就緒（支援影片轉檔壓縮與音訊處理）" if eng["ffmpeg"] else "未偵測到 ffmpeg，影音轉檔將停用",
+    )
+    cjk_font = _detect_system_cjk_font()
+    add(
+        "cjk_font",
+        "ok" if cjk_font else "warn",
+        "繁體中文字型（PDF 浮水印／文件轉檔）",
+        f"已偵測 {Path(cjk_font).name}" if cjk_font else "未偵測系統中文字型，建議安裝 fonts-noto-cjk",
+    )
+
+    # 7. 管理後台密碼強度提示
+    if settings.admin_enabled:
+        pw_len = len(settings.admin_password or "")
+        add(
+            "admin_security",
+            "ok" if pw_len >= 12 else "warn",
+            "專屬管理後台安全性",
+            f"已啟用（{settings.admin_path}，初始密碼長度 {pw_len} 字元）"
+            if pw_len >= 12
+            else "管理密碼偏短（建議至少 12 字元以上高熵隨機字串）",
+        )
+
+    fail_count = sum(1 for c in checks if c["level"] == "fail")
+    warn_count = sum(1 for c in checks if c["level"] == "warn")
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "version": __version__,
+                    "ok": fail_count == 0,
+                    "fail_count": fail_count,
+                    "warn_count": warn_count,
+                    "checks": checks,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if fail_count == 0 else 1
+
+    print(f"輕匣 LiteBox v{__version__} — 1C1G VPS 安全與可靠性深度診斷 (doctor)")
+    print("-" * 60)
+    tag_map = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}
+    for c in checks:
+        print(f"  [{tag_map[c['level']]}] {c['title']}：{c['detail']}")
+    print("-" * 60)
+    print(f"  總結：{len(checks) - fail_count - warn_count} 項正常 / {warn_count} 項建議 / {fail_count} 項異常")
+    return 0 if fail_count == 0 else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="litebox",
-        description="輕匣 LiteBox — 專為 1C1G VPS 與個人使用打造的輕量文件、照片、語音轉檔壓縮工具箱",
+        description="輕匣 LiteBox — 專為 1C1G VPS 與個人使用打造的輕量文件、照片、語音、影片轉檔壓縮工具箱",
     )
     parser.add_argument("-V", "--version", action="version", version=f"輕匣 LiteBox {__version__}")
     parser.add_argument(
         "command",
         nargs="?",
         default="serve",
-        choices=["serve", "check"],
-        help="serve（預設）：啟動網頁服務；check：檢查本機轉檔引擎與設定",
+        choices=["serve", "check", "doctor", "db-backup", "db-optimize"],
+        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；db-backup：熱備份資料庫；db-optimize：資料庫壓實與 WAL 截斷",
     )
     parser.add_argument("--host", default=None, help="監聽位址（預設 127.0.0.1，部署 VPS 可設 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None, help="監聽埠號（預設讀 .env PORT 或 8000）")
     parser.add_argument("--no-open", action="store_true", help="啟動後不自動開啟瀏覽器")
     parser.add_argument("--reload", action="store_true", help="開發模式自動重載")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / db-backup / db-optimize）")
+    parser.add_argument("--out", default=None, help="db-backup 輸出路徑（省略時自動寫入 data/backups/ 並自動輪替）")
+    parser.add_argument("--keep", type=int, default=7, help="db-backup 使用預設目錄時保留最新份數（預設 7，設 0 不刪舊檔）")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "check":
-        return _cmd_check()
+        return _cmd_check(as_json=args.as_json)
+    if args.command == "doctor":
+        return _cmd_doctor(as_json=args.as_json)
+    if args.command == "db-backup":
+        return _cmd_db_backup(out_path=args.out, keep=args.keep, as_json=args.as_json)
+    if args.command == "db-optimize":
+        return _cmd_db_optimize(as_json=args.as_json)
 
     from app.config import settings
 

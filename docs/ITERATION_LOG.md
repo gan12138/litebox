@@ -704,3 +704,21 @@
   4. **自動化驗證（`tests/test_stage44_darkmode_a11y_mobile.py`）**：新增深色模式覆寫守衛、零淺色硬編碼邊框檢查、ARIA 狀態與行動版媒體查詢檢查，並以 JSC 驗證全站 10 份 JS 零語法錯誤。
 - **驗證結果**：14/14 測試通過（1.27s），10/10 JS 語法檢核通過。
 
+---
+
+## Stage 45：1C1G VPS 命令列維運工具組（`doctor`、`check --json`、原子 `db-backup` 輪替、`db-optimize`）
+
+- **時間**：2026-12-05 05:03 (+08:00)
+- **備份分支**：`backup/stage-45-cli-ops-superpowers`
+- **目標**：讓 1C1G VPS 自架管理員能直接透過 SSH／Cron／監控探針執行線上熱備份、排程壓實、JSON 健康檢查與安全深度診斷，零額外相依與超低記憶體執行。
+- **核心變更**：
+  1. **SQLite 原子熱備份強化（`app/db.py`）**：升級 `backup_to_path()` 為先寫入 `.tmp.<pid>`、以 `PRAGMA quick_check` 驗證備份完整性、套用 `0600` 檔案權限後再以 `os.replace()` 原子置換，杜絕中途斷電殘留損毀備份檔。
+  2. **四項零相依 VPS 維運 CLI 指令（`app/cli.py`）**：
+     - `litebox check --json`：輸出結構化引擎／RSS／磁碟／資料庫健康 JSON，若資料庫異常或 ONNX 洩漏回傳 exit code `1`；
+     - `litebox doctor [--json]`：檢查 SQLite 完整性、POSIX `0600` 權限、OCR 記憶體隔離、主行程 RSS、Linux `/proc/meminfo` Swap 配置、磁碟可用空間、FFmpeg、繁中字型與管理密碼強度（以純標準函式庫偵測字型，實測 CLI RSS 僅 **45.6 MB**）；
+     - `litebox db-backup [--out PATH] [--keep N] [--json]`：線上 WAL 安全熱備份，省略 `--out` 時自動寫入 `data/backups/` 並自動輪替清理逾額舊檔（預設保留最新 7 份）防止 1C1G 硬碟爆滿；
+     - `litebox db-optimize [--json]`：從排程直接執行 `PRAGMA optimize` ＋ WAL 截斷 ＋ `VACUUM`。
+  3. **自動化驗證（`tests/test_stage45_cli_ops.py`）**：實測 `check --json`、`doctor`、`db-backup`（含 `0600` 權限、零 `.tmp` 殘留、`PRAGMA quick_check`、`--keep 2` 輪替）與 `db-optimize --json`。
+- **驗證結果**：11/11 測試通過（0.41s），`litebox doctor` 7/7 正常且主行程 RSS 僅 45.6 MB。
+
+

@@ -1075,17 +1075,38 @@ class Database:
                 conn.close()
 
     def backup_to_path(self, dst_path: Path) -> Path:
-        """使用 SQLite 原生線上備份 API（WAL 安全、不鎖死主服務）產生一致性熱備份檔案。"""
+        """使用 SQLite 原生線上備份 API（WAL 安全、不鎖死主服務）產生原子驗證熱備份（0600 權限）。"""
+        dst_path = Path(dst_path)
         dst_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dst_path.with_name(f".{dst_path.name}.tmp.{os.getpid()}")
         with self._lock:
             src = self._connect()
-            dst = sqlite3.connect(str(dst_path), timeout=10.0)
+            dst = sqlite3.connect(str(tmp_path), timeout=10.0)
             try:
                 src.backup(dst)
                 dst.commit()
-            finally:
+                row = dst.execute("PRAGMA quick_check;").fetchone()
+                if not row or str(row[0]).lower() != "ok":
+                    raise RuntimeError("熱備份資料庫完整性檢核失敗")
+            except Exception:
                 dst.close()
                 src.close()
+                tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                try:
+                    dst.close()
+                except Exception:
+                    pass
+                try:
+                    src.close()
+                except Exception:
+                    pass
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, dst_path)
         return dst_path
 
     def clear_settings(self, *, keep_secret_keys: bool = True) -> int:
