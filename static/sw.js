@@ -1,5 +1,14 @@
-const CACHE_NAME = "litebox-shell-v9";
-const SHELL_ASSETS = ["/", "/static/styles.css?v=7", "/static/app.js?v=7", "/manifest.json", "/icon.svg"];
+const CACHE_NAME = "litebox-shell-v11";
+const SHELL_ASSETS = [
+  "/",
+  "/static/styles.css?v=9",
+  "/static/app.js?v=9",
+  "/static/local-engines.js?v=1",
+  "/static/toolbox.js?v=2",
+  "/static/qr.js?v=1",
+  "/manifest.json",
+  "/icon.svg",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -1,4 +1,14 @@
-// 輕匣 LiteBox — 模組化零建置前端工作台（三層會員配額 + 瀏覽器本地照片分流 + 預設 AI 視覺引擎）
+// 輕匣 LiteBox v3.0 — 模組化零建置前端工作台（影片引擎 + 瀏覽器極限本地分流 + PDF 工具箱 + 本地百寶箱 + 預設 AI 視覺）
+import {
+  buildImagesPdfBlob,
+  compressVideoLocallyWebm,
+  detectClientCapabilities,
+  getLocalSavings,
+  probeMediaInBrowser,
+  processAudioJobLocally,
+  processImageLocally as runLocalImageEngine,
+  recordLocalSavings,
+} from "./local-engines.js?v=1";
 
 const FORMAT_CATALOG = {
   document: {
@@ -14,7 +24,7 @@ const FORMAT_CATALOG = {
   image: {
     label: "照片",
     inputs: ["heic", "heif", "jpg", "jpeg", "png", "webp", "avif", "gif", "bmp", "tiff", "tif", "ico"],
-    outputs: ["jpg", "webp", "png", "avif", "heic", "gif", "bmp", "tiff", "ico", "docx"],
+    outputs: ["jpg", "webp", "png", "avif", "heic", "gif", "bmp", "tiff", "ico", "pdf", "docx"],
     presets: [
       { value: "high", label: "高畫質 88%" },
       { value: "balanced", label: "均衡 75%（推薦）" },
@@ -23,7 +33,7 @@ const FORMAT_CATALOG = {
   },
   audio: {
     label: "語音",
-    inputs: ["m4a", "caf", "aac", "mp3", "wav", "ogg", "opus", "flac", "aiff", "aif", "amr", "wma", "webm", "3gp"],
+    inputs: ["m4a", "caf", "aac", "mp3", "wav", "ogg", "opus", "flac", "aiff", "aif", "amr", "wma"],
     outputs: ["mp3", "m4a", "opus", "ogg", "wav", "aac", "flac", "caf", "aiff"],
     presets: [
       { value: "high", label: "高音質 192k" },
@@ -32,11 +42,24 @@ const FORMAT_CATALOG = {
       { value: "tiny", label: "極致語音 32k 單聲道" },
     ],
   },
+  video: {
+    label: "影片",
+    inputs: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "wmv", "ts", "mpeg", "mpg", "3gp"],
+    outputs: ["mp4", "webm", "mov", "mkv", "gif", "webp", "mp3", "m4a", "opus", "wav"],
+    presets: [
+      { value: "remux", label: "極速無損換殼（近零 CPU）" },
+      { value: "high", label: "高畫質 1080p" },
+      { value: "balanced", label: "均衡壓縮 720p（推薦）" },
+      { value: "small", label: "輕量分享 480p" },
+      { value: "tiny", label: "極致瘦身 360p" },
+    ],
+  },
 };
 
-const EXT_ALIAS = { jpeg: "jpg", heif: "heic", tif: "tiff", aif: "aiff" };
-const BROWSER_DEC_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp"]);
-const QUALITY_MAP = { high: 0.88, balanced: 0.75, small: 0.56 };
+const EXT_ALIAS = { jpeg: "jpg", heif: "heic", tif: "tiff", aif: "aiff", m4v: "mp4", mpg: "mpeg" };
+const BROWSER_DEC_IMG_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif", "ico", "avif"]);
+const BROWSER_DEC_AUD_EXTS = new Set(["wav", "mp3", "m4a", "aac", "ogg", "flac", "opus", "aiff", "aif"]);
+const BROWSER_DEC_VID_EXTS = new Set(["mp4", "m4v", "webm", "mov"]);
 
 const LLM_STORAGE_KEY = "litebox_llm_cfg_v1";
 const LLM_PROVIDER_DEFAULTS = {
@@ -82,6 +105,7 @@ function saveLLMToStorage(cfg) {
 
 const state = {
   mode: "all",
+  clientCaps: { canvasWebp: true, canvasAvif: false, webAudio: true, videoRecorderMime: "" },
   auth: null, // /api/auth/status
   info: null, // /api/info
   sharedQueue: null, // /api/queue 即時共用排隊快照
@@ -90,6 +114,8 @@ const state = {
   uploadingJobs: [], // 點擊開始處理後立刻顯示上傳進度，杜絕大檔上傳期間畫面消失
   localJobs: [],
   serverJobs: [],
+  pdfTool: "merge",
+  pdfFiles: [],
   pollTimer: null,
   idleQueueTimer: null,
   countdownTimer: null,
@@ -156,7 +182,20 @@ function pickDefaultTarget(category, normExt, action) {
     return "jpg";
   }
   if (category === "audio") return normExt === "mp3" ? "m4a" : "mp3";
+  if (category === "video") return normExt === "mp4" ? "gif" : "mp4";
   return normExt;
+}
+
+function updateLocalSavingsBadge() {
+  const chip = $("#local-savings-chip");
+  if (!chip) return;
+  const s = getLocalSavings();
+  if (s.count > 0) {
+    chip.textContent = `已本地處理 ${s.count} 檔 · 省下 VPS ${formatBytes(s.savedBytes)} 流量`;
+    chip.classList.remove("hidden");
+  } else {
+    chip.classList.add("hidden");
+  }
 }
 
 function isLocalUrl(url) {
@@ -199,13 +238,40 @@ function isLLMReady() {
 }
 
 function canRunInBrowser(item) {
-  const enabled = $("#opt-local-image").checked;
-  if (!enabled || item.category !== "image") return false;
-  if (!isCategoryAllowed("image")) return false;
-  if (!BROWSER_DEC_EXTS.has(item.ext)) return false;
-  const tgt = item.action === "compress" ? item.normExt : item.target;
-  if (tgt === "jpg" || tgt === "webp") return true;
-  if (tgt === "png" && Number(item.maxDim) > 0) return true;
+  const enabled = $("#opt-local-image")?.checked;
+  if (!enabled) return false;
+
+  if (item.category === "image") {
+    if (!isCategoryAllowed("image")) return false;
+    if (!BROWSER_DEC_IMG_EXTS.has(item.ext)) return false;
+    // 若使用者明確要求保留 EXIF，交給伺服器 Pillow 處理
+    if (item.stripExif === false) return false;
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    if (tgt === "jpg" || tgt === "bmp" || tgt === "ico" || tgt === "pdf") return true;
+    if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
+    if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);
+    if (tgt === "png") {
+      // 轉成 PNG、縮放或旋轉可在本地完成；單純同格式 PNG 壓縮留給伺服器 256 色調色盤量化以獲得更佳壓縮率
+      return item.normExt !== "png" || Number(item.maxDim) > 0 || Number(item.rotateDeg) > 0;
+    }
+    return false;
+  }
+
+  if (item.category === "audio") {
+    if (!state.clientCaps.webAudio) return false;
+    if (!BROWSER_DEC_AUD_EXTS.has(item.ext)) return false;
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    return tgt === "wav";
+  }
+
+  if (item.category === "video") {
+    if (!item.localVideoWebm) return false;
+    if (!state.clientCaps.videoRecorderMime) return false;
+    if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    return tgt === "webm";
+  }
+
   return false;
 }
 
@@ -723,6 +789,7 @@ function roleTierLabel(role) {
 }
 
 function actionLabel(cat, action) {
+  if (action === "pdf_tool") return "PDF 工具箱";
   const catName = FORMAT_CATALOG[cat]?.label || cat;
   return action === "compress" ? `${catName}壓縮` : `${catName}轉換`;
 }
@@ -867,8 +934,8 @@ function updateEnginePopover(caps, queue) {
   const items = [
     { name: "Apple HEIC / 照片", ok: eng.pillow_heif },
     { name: "AVIF / WebP 影像", ok: eng.pillow_avif && eng.pillow_webp },
-    { name: "FFmpeg 語音 / CAF", ok: eng.ffmpeg },
-    { name: "PyMuPDF / pdf2docx", ok: eng.pymupdf && eng.pdf2docx },
+    { name: "FFmpeg 語音 / 影片 / CAF", ok: eng.ffmpeg },
+    { name: "PyMuPDF / PDF 工具箱", ok: eng.pymupdf && eng.pdf2docx },
     { name: "PP-OCRv6 離線辨識", ok: eng.rapidocr },
     { name: "LibreOffice (Office)", ok: eng.libreoffice },
     { name: "Ghostscript (PDF 壓縮)", ok: eng.ghostscript },
@@ -925,31 +992,67 @@ $("#purge-btn").addEventListener("click", async () => {
 function updateAcceptAttr() {
   const input = $("#file-input");
   const map = {
-    all: [...FORMAT_CATALOG.document.inputs, ...FORMAT_CATALOG.image.inputs, ...FORMAT_CATALOG.audio.inputs],
+    all: [
+      ...FORMAT_CATALOG.document.inputs,
+      ...FORMAT_CATALOG.image.inputs,
+      ...FORMAT_CATALOG.audio.inputs,
+      ...FORMAT_CATALOG.video.inputs,
+    ],
     document: FORMAT_CATALOG.document.inputs,
     image: FORMAT_CATALOG.image.inputs,
     audio: FORMAT_CATALOG.audio.inputs,
+    video: FORMAT_CATALOG.video.inputs,
   };
   const exts = map[state.mode] || map.all;
   const acceptList = exts.map((e) => `.${e}`);
   if (state.mode === "image" || state.mode === "all") acceptList.push("image/*");
   if (state.mode === "audio" || state.mode === "all") acceptList.push("audio/*");
+  if (state.mode === "video" || state.mode === "all") acceptList.push("video/*");
   input.setAttribute("accept", acceptList.join(","));
 
   const descMap = {
-    all: "支援 PDF / Word / PPT 互轉與壓縮、Apple HEIC 與各式照片、Apple CAF / M4A 與常見語音格式",
+    all: "支援文件（PDF/Word/PPT）、照片（HEIC/JPG/PNG/WebP/AVIF）、語音（M4A/CAF/MP3/Opus）與影片（MP4/MOV/MKV/GIF/抽音軌）",
     document: "支援 PDF、DOC、DOCX、PPT、PPTX 互相轉換與 PDF / Office 檔案瘦身壓縮",
-    image: "支援 Apple HEIC/HEIF、JPG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 互轉與畫質尺寸壓縮",
-    audio: "支援 Apple M4A / CAF / AAC、MP3、WAV、OGG、Opus、FLAC、AIFF、AMR 互轉與單聲道語音壓縮",
+    image: "支援 Apple HEIC/HEIF、JPG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 互轉、旋轉、轉 PDF 與畫質尺寸壓縮",
+    audio: "支援 Apple M4A / CAF / AAC、MP3、WAV、OGG、Opus、FLAC、AIFF、AMR 互轉與單聲道語音壓縮（轉 WAV 自動本地處理）",
+    video: "支援 MP4、MOV、MKV、WebM、AVI、TS、3GP 極速無損換殼、720p/480p/360p 壓縮、剪輯、靜音、動態 GIF/WebP 與抽音軌",
   };
-  $("#drop-desc").textContent = descMap[state.mode];
+  if (descMap[state.mode]) $("#drop-desc").textContent = descMap[state.mode];
+}
+
+async function syncActivePanelVisibility() {
+  const isPdfTools = state.mode === "pdf-tools";
+  const isToolbox = state.mode === "toolbox";
+  const isConverter = !isPdfTools && !isToolbox;
+
+  $("#drop-panel")?.classList.toggle("hidden", !isConverter);
+  $("#staging-section")?.classList.toggle("hidden", !isConverter || state.staged.length === 0);
+  $("#pdf-tools-panel")?.classList.toggle("hidden", !isPdfTools);
+  $("#toolbox-panel")?.classList.toggle("hidden", !isToolbox);
+  $("#jobs-section")?.classList.toggle("hidden", isToolbox);
+
+  if (isToolbox) {
+    const root = $("#toolbox-root");
+    if (root && root.dataset.mounted !== "1") {
+      try {
+        const mod = await import("./toolbox.js?v=2");
+        mod.mountLocalToolbox(root, {
+          showToast,
+          onSavingsUpdate: updateLocalSavingsBadge,
+        });
+      } catch (err) {
+        root.textContent = `載入本地百寶箱失敗：${err.message}`;
+      }
+    }
+  }
 }
 
 document.querySelectorAll(".mode-tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     const mode = btn.dataset.mode;
-    if (mode !== "all" && !isCategoryAllowed(mode)) {
-      showToast(`「${FORMAT_CATALOG[mode]?.label || mode}」處理需登入會員後使用`, true);
+    const reqCat = mode === "pdf-tools" ? "document" : mode === "toolbox" || mode === "all" ? null : mode;
+    if (reqCat && !isCategoryAllowed(reqCat)) {
+      showToast(`「${FORMAT_CATALOG[reqCat]?.label || reqCat}」處理需登入會員後使用`, true);
       if (!state.info?.account?.authenticated) openAuthModal("login");
       return;
     }
@@ -961,7 +1064,34 @@ document.querySelectorAll(".mode-tab").forEach((btn) => {
     btn.setAttribute("aria-selected", "true");
     state.mode = mode;
     updateAcceptAttr();
+    syncActivePanelVisibility();
   });
+});
+
+// 全域剪貼簿貼圖快捷鍵（Ctrl+V / Cmd+V 直接貼上截圖開始轉換）
+window.addEventListener("paste", (e) => {
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea") return;
+  if (state.mode === "toolbox" || state.mode === "pdf-tools") return;
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  const pastedFiles = [];
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  for (const it of items) {
+    if (it.kind === "file") {
+      const f = it.getAsFile();
+      if (f) {
+        const ext = getExt(f.name) || (f.type === "image/jpeg" ? "jpg" : f.type === "image/webp" ? "webp" : "png");
+        const named = f.name && f.name !== "image.png" ? f : new File([f], `剪貼簿圖片_${stamp}.${ext}`, { type: f.type });
+        pastedFiles.push(named);
+      }
+    }
+  }
+  if (pastedFiles.length > 0) {
+    e.preventDefault();
+    addFilesToStaging(pastedFiles);
+    showToast(`已從剪貼簿加入 ${pastedFiles.length} 個檔案`);
+  }
 });
 
 const dropzone = $("#dropzone");
@@ -1019,8 +1149,16 @@ function addFilesToStaging(files) {
       continue;
     }
     const normExt = normalizeExt(ext);
-    const defaultAction = "convert";
+    const defaultAction = category === "video" && normExt === "mp4" ? "compress" : "convert";
     const defaultTarget = pickDefaultTarget(category, normExt, defaultAction);
+    const defaultPreset =
+      category === "audio"
+        ? "voice"
+        : category === "video"
+        ? defaultAction === "convert" && ["mov", "mkv", "ts", "m4v"].includes(ext) && defaultTarget === "mp4"
+          ? "remux"
+          : "balanced"
+        : "balanced";
     const item = {
       uid: `st_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
       file,
@@ -1030,10 +1168,17 @@ function addFilesToStaging(files) {
       category,
       action: defaultAction,
       target: defaultTarget,
-      preset: category === "audio" ? "voice" : "balanced",
+      preset: defaultPreset,
       pdfMode: "auto",
       maxDim: 0,
+      rotateDeg: 0,
       stripExif: true,
+      maxHeight: 0,
+      trimStart: "",
+      trimEnd: "",
+      muteVideo: false,
+      localVideoWebm: false,
+      mediaMeta: null,
     };
     if (!canRunInBrowser(item) && file.size > maxBytes) {
       const extra = !state.info?.account?.authenticated
@@ -1044,6 +1189,15 @@ function addFilesToStaging(files) {
       continue;
     }
     state.staged.push(item);
+
+    // 毫秒級非同步本地探測音／影片片長與解析度（完全不佔 VPS 資源）
+    if (category === "video" || category === "audio") {
+      probeMediaInBrowser(file, category).then((meta) => {
+        if (!meta) return;
+        item.mediaMeta = meta;
+        if (state.staged.includes(item)) renderStaging();
+      });
+    }
   }
   renderStaging();
   if (promptAuth) openAuthModal("register");
@@ -1096,10 +1250,14 @@ function renderStaging() {
       const isLocal = canRunInBrowser(item);
       const targetOpts = meta.outputs
         .map((o) => {
-          const suffix =
-            item.category === "image" && o === "docx"
-              ? `（OCR / AI 轉 Word${!pol.allow_ocr && !isLLMReady() ? "・需登入" : ""}）`
-              : "";
+          let suffix = "";
+          if (item.category === "image" && o === "docx") {
+            suffix = `（OCR / AI 轉 Word${!pol.allow_ocr && !isLLMReady() ? "・需登入" : ""}）`;
+          } else if (item.category === "video" && ["mp3", "m4a", "opus", "wav"].includes(o)) {
+            suffix = "（提取音軌・近零 CPU）";
+          } else if (item.category === "video" && (o === "gif" || o === "webp")) {
+            suffix = "（動態圖片）";
+          }
           return `<option value="${o}" ${item.target === o ? "selected" : ""}>輸出 .${o.toUpperCase()}${suffix}</option>`;
         })
         .join("");
@@ -1142,12 +1300,74 @@ function renderStaging() {
               <option value="1280" ${item.maxDim === 1280 ? "selected" : ""}>長邊 ≤ 1280px</option>
               <option value="800" ${item.maxDim === 800 ? "selected" : ""}>長邊 ≤ 800px</option>
             </select>
+            <select class="select-input select-sm" data-uid="${item.uid}" data-field="rotateDeg" aria-label="旋轉角度">
+              <option value="0" ${item.rotateDeg === 0 ? "selected" : ""}>不旋轉</option>
+              <option value="90" ${item.rotateDeg === 90 ? "selected" : ""}>順時針 90°</option>
+              <option value="180" ${item.rotateDeg === 180 ? "selected" : ""}>旋轉 180°</option>
+              <option value="270" ${item.rotateDeg === 270 ? "selected" : ""}>逆時針 90°</option>
+            </select>
             <label class="inline-check">
               <input type="checkbox" data-uid="${item.uid}" data-field="stripExif" ${item.stripExif ? "checked" : ""} />
               <span>清 EXIF</span>
             </label>
           `
           : "";
+
+      const effVidTarget = item.action === "compress" ? item.normExt : item.target;
+      const isVidAudioOnly = item.category === "video" && ["mp3", "m4a", "opus", "wav"].includes(effVidTarget);
+      const canOfferLocalWebm =
+        item.category === "video" &&
+        effVidTarget === "webm" &&
+        Boolean(state.clientCaps.videoRecorderMime) &&
+        BROWSER_DEC_VID_EXTS.has(item.ext) &&
+        (!item.mediaMeta?.duration || item.mediaMeta.duration <= 60);
+
+      const videoExtras =
+        item.category === "video"
+          ? `
+            ${
+              !isVidAudioOnly
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="maxHeight" aria-label="影片解析度上限">
+                    <option value="0" ${item.maxHeight === 0 ? "selected" : ""}>跟隨等級解析度</option>
+                    <option value="1080" ${item.maxHeight === 1080 ? "selected" : ""}>≤ 1080p</option>
+                    <option value="720" ${item.maxHeight === 720 ? "selected" : ""}>≤ 720p</option>
+                    <option value="480" ${item.maxHeight === 480 ? "selected" : ""}>≤ 480p</option>
+                    <option value="360" ${item.maxHeight === 360 ? "selected" : ""}>≤ 360p</option>
+                  </select>`
+                : ""
+            }
+            <span class="trim-group">
+              <span>剪輯</span>
+              <input type="text" class="text-input mono trim-input" data-uid="${item.uid}" data-field="trimStart" value="${escapeHtml(item.trimStart)}" placeholder="00:00" title="開始時間（秒或 MM:SS）" />
+              <span>–</span>
+              <input type="text" class="text-input mono trim-input" data-uid="${item.uid}" data-field="trimEnd" value="${escapeHtml(item.trimEnd)}" placeholder="結束" title="結束時間（秒或 MM:SS）" />
+            </span>
+            ${
+              !isVidAudioOnly && effVidTarget !== "gif" && effVidTarget !== "webp"
+                ? `<label class="inline-check">
+                    <input type="checkbox" data-uid="${item.uid}" data-field="muteVideo" ${item.muteVideo ? "checked" : ""} />
+                    <span>靜音</span>
+                  </label>`
+                : ""
+            }
+            ${
+              canOfferLocalWebm
+                ? `<label class="inline-check" title="透過瀏覽器 Canvas 實時錄製壓縮（靜音，不消耗 VPS 算力）">
+                    <input type="checkbox" data-uid="${item.uid}" data-field="localVideoWebm" ${item.localVideoWebm ? "checked" : ""} />
+                    <span>瀏覽器本地壓縮（靜音）</span>
+                  </label>`
+                : ""
+            }
+          `
+          : "";
+
+      let mediaMetaChip = "";
+      if (item.mediaMeta) {
+        const parts = [];
+        if (item.mediaMeta.width && item.mediaMeta.height) parts.push(`${item.mediaMeta.width}×${item.mediaMeta.height}`);
+        if (item.mediaMeta.duration) parts.push(`${item.mediaMeta.duration.toFixed(1)}s`);
+        if (parts.length) mediaMetaChip = `<span class="file-size mono">${parts.join(" · ")}</span>`;
+      }
 
       return `
         <div class="staged-row" data-uid="${item.uid}">
@@ -1156,6 +1376,7 @@ function renderStaging() {
               <span class="badge badge-cat">${meta.label}</span>
               <span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
               <span class="file-size mono">${formatBytes(item.file.size)}</span>
+              ${mediaMetaChip}
               <span class="badge ${isLocal ? "badge-local" : "badge-server"}">
                 ${isLocal ? "瀏覽器本地・不計次數" : "VPS 單工處理"}
               </span>
@@ -1179,6 +1400,7 @@ function renderStaging() {
             }
             ${docPdfWordExtras}
             ${imageExtras}
+            ${videoExtras}
           </div>
         </div>
       `;
@@ -1197,11 +1419,21 @@ $("#staging-list").addEventListener("change", (e) => {
   const pol = currentPolicy();
   if (field === "stripExif") {
     item.stripExif = el.checked;
-  } else if (field === "maxDim") {
-    item.maxDim = Number(el.value) || 0;
+  } else if (field === "muteVideo") {
+    item.muteVideo = el.checked;
+  } else if (field === "localVideoWebm") {
+    item.localVideoWebm = el.checked;
+  } else if (field === "maxDim" || field === "rotateDeg" || field === "maxHeight") {
+    item[field] = Number(el.value) || 0;
+  } else if (field === "trimStart" || field === "trimEnd") {
+    item[field] = el.value.trim();
+    return;
   } else if (field === "action") {
     item.action = el.value;
     item.target = pickDefaultTarget(item.category, item.normExt, item.action);
+    if (item.category === "video" && item.action === "compress" && item.preset === "remux") {
+      item.preset = "balanced";
+    }
   } else {
     item[field] = el.value;
     if (field === "target" && item.category === "image" && item.target === "docx") {
@@ -1254,63 +1486,51 @@ $("#clear-staging-btn").addEventListener("click", () => {
   renderStaging();
 });
 
-// === 瀏覽器本地照片極速處理（零 VPS 流量與次數） ===
-async function processImageLocally(item) {
-  const targetExt = item.action === "compress" ? item.normExt : item.target;
-  const mimeMap = { jpg: "image/jpeg", webp: "image/webp", png: "image/png" };
-  const targetMime = mimeMap[targetExt];
-  if (!targetMime) return null;
-
-  const quality = QUALITY_MAP[item.preset] ?? 0.75;
-  const bitmap = await createImageBitmap(item.file);
-  try {
-    let w = bitmap.width;
-    let h = bitmap.height;
-    if (item.maxDim > 0 && Math.max(w, h) > item.maxDim) {
-      const scale = item.maxDim / Math.max(w, h);
-      w = Math.max(1, Math.round(w * scale));
-      h = Math.max(1, Math.round(h * scale));
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (targetExt === "jpg") {
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(0, 0, w, h);
-    }
-    ctx.drawImage(bitmap, 0, 0, w, h);
-
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, targetMime, quality));
-    if (!blob || blob.type !== targetMime) return null;
-
+// === 瀏覽器本地極速處理分派器（圖片 / Web Audio / 選配短片 WebM，零 VPS 算力） ===
+async function processItemLocally(item) {
+  if (item.category === "image") {
+    const res = await runLocalImageEngine(item, state.clientCaps);
+    if (res) updateLocalSavingsBadge();
+    return res;
+  }
+  if (item.category === "audio") {
+    const res = await processAudioJobLocally(item);
+    if (res) updateLocalSavingsBadge();
+    return res;
+  }
+  if (item.category === "video" && item.localVideoWebm) {
+    const maxHMap = { high: 720, balanced: 480, small: 360, tiny: 360, remux: 480 };
+    const bpsMap = { high: 1_200_000, balanced: 750_000, small: 450_000, tiny: 280_000, remux: 750_000 };
+    const res = await compressVideoLocallyWebm(item.file, {
+      maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
+      videoBitsPerSecond: bpsMap[item.preset] || 700_000,
+    });
     const stem = item.name.replace(/\.[^.]+$/, "");
-    const suffix = item.action === "compress" && targetExt === item.normExt ? "_compressed" : "";
-    const outName = `${stem}${suffix}.${targetExt}`;
-    const blobUrl = URL.createObjectURL(blob);
-    const deltaPct = item.file.size > 0 ? Number((((blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
-
+    const outName = `${stem}_local.webm`;
+    const blobUrl = URL.createObjectURL(res.blob);
+    const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+    updateLocalSavingsBadge();
     return {
       id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
       isLocal: true,
       status: "done",
-      category: "image",
+      category: "video",
       action: item.action,
       original_filename: item.name,
       source_ext: item.normExt,
-      target_ext: targetExt,
+      target_ext: "webm",
       original_size: item.file.size,
       output_filename: outName,
-      output_size: blob.size,
+      output_size: res.blob.size,
       delta_pct: deltaPct,
-      engine_used: "瀏覽器 Canvas（本地零上傳）",
-      note: item.maxDim > 0 ? `已縮放為 ${w}×${h} · 不扣後端額度` : "未上傳至伺服器・不扣後端額度",
+      engine_used: "瀏覽器 MediaRecorder（本地零上傳）",
+      note: `${res.width}×${res.height} · 靜音本地壓縮 · 零上傳不扣額度`,
       created_at: Date.now() / 1000,
       blobUrl,
+      previewType: "video",
     };
-  } finally {
-    bitmap.close();
   }
+  return null;
 }
 
 // === XHR 帶即時上傳進度條的任務提交（杜絕大檔上傳期間任務從畫面消失）===
@@ -1442,7 +1662,7 @@ $("#start-btn").addEventListener("click", async () => {
 
     if (localCandidate) {
       try {
-        const localResult = await processImageLocally(item);
+        const localResult = await processItemLocally(item);
         if (localResult) {
           state.localJobs.unshift(localResult);
           renderJobs();
@@ -1482,8 +1702,15 @@ $("#start-btn").addEventListener("click", async () => {
     formData.append("target_format", item.action === "compress" ? "same" : item.target);
     formData.append("preset", item.preset);
     formData.append("max_dimension", String(item.maxDim || 0));
+    formData.append("rotate_deg", String(item.rotateDeg || 0));
     formData.append("strip_exif", item.stripExif ? "true" : "false");
     formData.append("pdf_mode", item.pdfMode || "auto");
+    if (item.category === "video") {
+      formData.append("max_height", String(item.maxHeight || 0));
+      formData.append("trim_start", item.trimStart || "");
+      formData.append("trim_end", item.trimEnd || "");
+      formData.append("mute_video", item.muteVideo ? "true" : "false");
+    }
     // 僅在使用者有填寫個人 BYOK 金鑰且身分允許時傳送；留空則由後端決定是否套用伺服器預設大模型
     if (item.pdfMode === "llm" && hasByokLLM()) {
       formData.append("llm_provider", state.llm.provider || "openai");
@@ -1697,6 +1924,7 @@ function renderJobCard(job) {
         <span class="mono">${formatBytes(job.original_size)}</span>
       </div>
     `;
+    actionsHtml = `<button type="button" class="btn btn-danger-ghost btn-sm" data-cancel-running="${job.id}" title="立即中止伺服器轉檔行程並釋放算力">中止處理</button>`;
   } else if (job.status === "done") {
     const orig = Math.max(1, job.original_size || 1);
     const out = job.output_size || 0;
@@ -1711,7 +1939,19 @@ function renderJobCard(job) {
           job.remaining_seconds
         )} 後自動銷毀</span>`;
 
+    let previewHtml = "";
+    if (isLocal && job.blobUrl) {
+      if (job.previewType === "image") {
+        previewHtml = `<div class="local-preview-row"><img src="${job.blobUrl}" alt="${escapeHtml(job.output_filename || "")}" class="local-preview-thumb" /></div>`;
+      } else if (job.previewType === "audio") {
+        previewHtml = `<div class="local-preview-row"><audio controls src="${job.blobUrl}" class="local-preview-audio"></audio></div>`;
+      } else if (job.previewType === "video") {
+        previewHtml = `<div class="local-preview-row"><video controls muted src="${job.blobUrl}" class="local-preview-thumb" style="max-height:110px;"></video></div>`;
+      }
+    }
+
     bodyHtml = `
+      ${previewHtml}
       <div class="delta-strip">
         <div class="delta-bars">
           <div class="delta-track">
@@ -1732,6 +1972,9 @@ function renderJobCard(job) {
       <button type="button" class="btn btn-primary btn-sm" data-download="${job.id}" data-local="${isLocal ? "1" : "0"}">下載檔案</button>
       <button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" data-local="${isLocal ? "1" : "0"}" title="立即刪除">✕</button>
     `;
+  } else if (job.status === "cancelled") {
+    bodyHtml = `<div class="job-foot"><span>${escapeHtml(job.error || "此任務已手動中止並釋放伺服器資源。")}</span></div>`;
+    actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
   } else if (job.status === "error") {
     bodyHtml = `<div class="job-error-box">${escapeHtml(job.error || "處理失敗")}</div>`;
     actionsHtml = job.isUploading
@@ -1807,6 +2050,19 @@ $("#jobs-list").addEventListener("click", async (e) => {
     return;
   }
 
+  const cancelRun = e.target.closest("[data-cancel-running]");
+  if (cancelRun) {
+    const id = cancelRun.dataset.cancelRunning;
+    try {
+      await apiFetch(`/api/jobs/${id}/cancel`, { method: "POST" });
+      showToast("已送出中止訊號，正在釋放伺服器算力…");
+      await refreshServerJobs();
+    } catch (err) {
+      showToast(err.message || "無法中止此任務", true);
+    }
+    return;
+  }
+
   const dlBtn = e.target.closest("[data-download]");
   if (dlBtn) {
     const id = dlBtn.dataset.download;
@@ -1863,6 +2119,219 @@ $("#clear-done-btn").addEventListener("click", async () => {
   renderJobs();
 });
 
+// === PDF 瑞士刀工具箱面板控制 ===
+function syncPdfToolUi() {
+  const tool = state.pdfTool;
+  const isMultiPdf = tool === "merge";
+  const isImages = tool === "images_to_pdf";
+  const input = $("#pt-file-input");
+  if (!input) return;
+
+  input.multiple = isMultiPdf || isImages;
+  input.accept = isImages ? "image/*,.heic,.heif,.tiff,.tif" : ".pdf,application/pdf";
+  $("#pt-pick-label").textContent = isImages
+    ? "＋ 選擇多張圖片（JPG / PNG / WebP / HEIC）"
+    : isMultiPdf
+    ? "＋ 選擇 2–20 份 PDF 檔案（可複選）"
+    : "＋ 選擇 1 份 PDF 檔案";
+
+  $("#pt-opt-range").classList.toggle("hidden", !["split", "rotate", "watermark", "to_image"].includes(tool));
+  $("#pt-opt-angle").classList.toggle("hidden", tool !== "rotate");
+  $("#pt-opt-wm-text").classList.toggle("hidden", tool !== "watermark");
+  $("#pt-opt-wm-op").classList.toggle("hidden", tool !== "watermark");
+  $("#pt-opt-pass").classList.toggle("hidden", !["encrypt", "decrypt"].includes(tool));
+  $("#pt-opt-img-fmt").classList.toggle("hidden", tool !== "to_image");
+
+  if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
+  else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
+
+  renderPdfToolFiles();
+}
+
+function renderPdfToolFiles() {
+  const listEl = $("#pt-file-list");
+  const runBtn = $("#pt-run-btn");
+  if (!listEl || !runBtn) return;
+
+  const tool = state.pdfTool;
+  const minNeed = tool === "merge" ? 2 : 1;
+  runBtn.disabled = state.pdfFiles.length < minNeed;
+
+  const canLocalBundle =
+    tool === "images_to_pdf" &&
+    $("#opt-local-image")?.checked &&
+    state.pdfFiles.length >= 1 &&
+    state.pdfFiles.every((f) => BROWSER_DEC_IMG_EXTS.has(getExt(f.name)));
+  runBtn.textContent = canLocalBundle
+    ? `立即於瀏覽器本地合成 PDF（${state.pdfFiles.length} 張・零上傳）`
+    : `開始執行（${state.pdfFiles.length} 個檔案）`;
+
+  if (state.pdfFiles.length === 0) {
+    listEl.className = "tb-mini-list empty-state";
+    listEl.textContent = tool === "merge" ? "請選擇至少 2 份 PDF，並可透過 ↑↓ 調整合併先後順序。" : "尚未選取檔案。";
+    return;
+  }
+
+  listEl.className = "tb-mini-list";
+  const allowReorder = tool === "merge" || tool === "images_to_pdf";
+  listEl.innerHTML = state.pdfFiles
+    .map(
+      (f, i) => `
+      <div class="tb-mini-row">
+        <span class="mono" style="color:var(--ink-muted);">#${i + 1}</span>
+        <span class="file-name">${escapeHtml(f.name)}</span>
+        <span class="mono file-size">${formatBytes(f.size)}</span>
+        <div class="inline-actions" style="margin-left:auto;">
+          ${
+            allowReorder
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-pt-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+                 <button type="button" class="btn btn-ghost btn-sm" data-pt-down="${i}" ${i === state.pdfFiles.length - 1 ? "disabled" : ""}>↓</button>`
+              : ""
+          }
+          <button type="button" class="btn btn-ghost btn-icon" data-pt-del="${i}">✕</button>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+$("#pdf-tool-grid")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-pdf-tool]");
+  if (!btn) return;
+  const nextTool = btn.dataset.pdfTool;
+  const wasImages = state.pdfTool === "images_to_pdf";
+  const nowImages = nextTool === "images_to_pdf";
+  if (wasImages !== nowImages) state.pdfFiles = [];
+  if (nextTool !== "merge" && nextTool !== "images_to_pdf" && state.pdfFiles.length > 1) {
+    state.pdfFiles = state.pdfFiles.slice(0, 1);
+  }
+  state.pdfTool = nextTool;
+  document.querySelectorAll("[data-pdf-tool]").forEach((b) => b.classList.toggle("active", b === btn));
+  syncPdfToolUi();
+});
+
+$("#pt-file-input")?.addEventListener("change", (e) => {
+  const picked = Array.from(e.target.files || []);
+  e.target.value = "";
+  if (!picked.length) return;
+  if (state.pdfTool === "merge" || state.pdfTool === "images_to_pdf") {
+    state.pdfFiles.push(...picked.slice(0, Math.max(0, 20 - state.pdfFiles.length)));
+  } else {
+    state.pdfFiles = [picked[0]];
+  }
+  renderPdfToolFiles();
+});
+
+$("#pt-file-list")?.addEventListener("click", (e) => {
+  const up = e.target.closest("[data-pt-up]");
+  const down = e.target.closest("[data-pt-down]");
+  const del = e.target.closest("[data-pt-del]");
+  if (up) {
+    const i = Number(up.dataset.ptUp);
+    if (i > 0) [state.pdfFiles[i - 1], state.pdfFiles[i]] = [state.pdfFiles[i], state.pdfFiles[i - 1]];
+    renderPdfToolFiles();
+  } else if (down) {
+    const i = Number(down.dataset.ptDown);
+    if (i < state.pdfFiles.length - 1) [state.pdfFiles[i + 1], state.pdfFiles[i]] = [state.pdfFiles[i], state.pdfFiles[i + 1]];
+    renderPdfToolFiles();
+  } else if (del) {
+    state.pdfFiles.splice(Number(del.dataset.ptDel), 1);
+    renderPdfToolFiles();
+  }
+});
+
+$("#pt-clear-btn")?.addEventListener("click", () => {
+  state.pdfFiles = [];
+  renderPdfToolFiles();
+});
+
+$("#pt-run-btn")?.addEventListener("click", async () => {
+  if (state.pdfFiles.length === 0) return;
+  const tool = state.pdfTool;
+  const runBtn = $("#pt-run-btn");
+  runBtn.disabled = true;
+
+  // 若為多圖合 PDF 且全部為瀏覽器原生支援照片，直接於本地零上傳合成！
+  const allLocalImg =
+    tool === "images_to_pdf" &&
+    $("#opt-local-image")?.checked &&
+    state.pdfFiles.every((f) => BROWSER_DEC_IMG_EXTS.has(getExt(f.name)));
+
+  if (allLocalImg) {
+    try {
+      const totalBytes = state.pdfFiles.reduce((s, f) => s + f.size, 0);
+      const blob = await buildImagesPdfBlob(
+        state.pdfFiles.map((file) => ({ file })),
+        { pageMode: "a4", quality: 0.86 }
+      );
+      const blobUrl = URL.createObjectURL(blob);
+      const outName = `${state.pdfFiles[0].name.replace(/\.[^.]+$/, "")}_等${state.pdfFiles.length}張.pdf`;
+      recordLocalSavings(totalBytes);
+      updateLocalSavingsBadge();
+      state.localJobs.unshift({
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "document",
+        action: "pdf_tool",
+        original_filename: outName,
+        source_ext: "img",
+        target_ext: "pdf",
+        original_size: totalBytes,
+        output_filename: outName,
+        output_size: blob.size,
+        delta_pct: totalBytes > 0 ? Number((((blob.size - totalBytes) / totalBytes) * 100).toFixed(1)) : 0,
+        engine_used: "瀏覽器 PDF 產生器（本地零上傳）",
+        note: `已於本地合併 ${state.pdfFiles.length} 張照片為 A4 PDF · 不扣額度`,
+        created_at: Date.now() / 1000,
+        blobUrl,
+      });
+      state.pdfFiles = [];
+      renderPdfToolFiles();
+      renderJobs();
+      showToast("已於瀏覽器本地合成 PDF，可於下方工作匣下載");
+    } catch (err) {
+      showToast(err.message || "本地合成 PDF 失敗", true);
+    } finally {
+      runBtn.disabled = state.pdfFiles.length === 0;
+    }
+    return;
+  }
+
+  // 送往 /api/pdf-tools 透過 1C1G 單工排隊處理
+  const fd = new FormData();
+  for (const f of state.pdfFiles) fd.append("files", f);
+  fd.append("tool", tool);
+  fd.append("page_range", $("#pt-page-range")?.value.trim() || "");
+  fd.append("rotate_angle", $("#pt-rotate-angle")?.value || "90");
+  fd.append("watermark_text", $("#pt-watermark-text")?.value.trim() || "");
+  fd.append("watermark_opacity", $("#pt-watermark-op")?.value || "0.22");
+  fd.append("pdf_password", $("#pt-password")?.value || "");
+  fd.append("image_format", $("#pt-img-format")?.value || "jpg");
+  fd.append("image_dpi", $("#pt-img-dpi")?.value || "144");
+
+  try {
+    const res = await apiFetch("/api/pdf-tools", { method: "POST", body: fd });
+    if ($("#pt-password")) $("#pt-password").value = "";
+    state.pdfFiles = [];
+    renderPdfToolFiles();
+    updateStorageMeter(res.storage);
+    if (state.info && res.usage) {
+      state.info.usage = res.usage;
+      renderTierBar();
+    }
+    if (res.shared_queue) renderSharedQueueBar(res.shared_queue);
+    upsertServerJob(res.job);
+    renderJobs();
+    showToast("PDF 工具任務已送出，處理中…");
+    await refreshServerJobs();
+  } catch (err) {
+    showToast(err.message || "PDF 工具提交失敗", true);
+  } finally {
+    renderPdfToolFiles();
+  }
+});
+
 // 註冊 PWA Service Worker
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -1870,5 +2339,11 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+detectClientCapabilities().then((caps) => {
+  state.clientCaps = caps;
+  renderStaging();
+});
+updateLocalSavingsBadge();
+syncPdfToolUi();
 updateAcceptAttr();
 bootWorkbench();

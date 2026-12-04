@@ -170,6 +170,7 @@ function populateSettingsForms(cfg) {
   $("#cfg-max-temp").value = cfg.max_temp_dir_mb;
   $("#cfg-min-disk").value = cfg.min_free_disk_mb;
   $("#cfg-timeout").value = cfg.job_timeout_seconds;
+  if ($("#cfg-video-dur")) $("#cfg-video-dur").value = cfg.video_max_duration_seconds ?? 600;
 
   // 訪客規則
   $("#cfg-guest-enabled").checked = Boolean(cfg.guest_enabled);
@@ -223,6 +224,40 @@ function populateSettingsForms(cfg) {
     : "目前尚未設定伺服器 API Key（若使用本機 Ollama 可留空）。";
 }
 
+function formatUptime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${s % 60}s`;
+}
+
+function renderSystemHealth(h) {
+  const strip = $("#sys-health-strip");
+  if (!strip || !h) return;
+  const ramText =
+    h.memory_used_mb != null && h.memory_limit_mb
+      ? `${h.memory_used_mb} / ${h.memory_limit_mb} MB (${h.memory_pct ?? 0}% · ${h.memory_source === "cgroup" ? "容器" : "主機"})`
+      : h.memory_limit_mb
+      ? `總計 ${h.memory_limit_mb} MB`
+      : "—";
+  const loadText = Array.isArray(h.load_avg) ? h.load_avg.join(" / ") : "—";
+  const ocrBadge = h.ocr_isolated
+    ? `<span class="badge badge-local">OCR 子行程隔離正常</span>`
+    : `<span class="badge badge-warn">主行程已載入 OCR</span>`;
+  strip.innerHTML = `
+    <span class="badge badge-cat">1C1G 系統即時健康度</span>
+    <span class="health-metric">主行程 RSS：<strong class="mono">${h.process_rss_mb ?? 0} MB</strong></span>
+    <span class="health-metric">記憶體：<strong class="mono">${escapeHtml(ramText)}</strong></span>
+    <span class="health-metric">CPU Load：<strong class="mono">${escapeHtml(loadText)}</strong>（${h.cpu_count || 1} 核）</span>
+    <span class="health-metric">運行時間：<strong class="mono">${formatUptime(h.uptime_seconds)}</strong></span>
+    ${ocrBadge}
+  `;
+  strip.classList.remove("hidden");
+}
+
 function renderOverview(data) {
   const s = data.users_summary || {};
   const t = data.today_global || {};
@@ -260,13 +295,14 @@ function renderOverview(data) {
     ? `處理中（排隊 ${q.queued_count} / ${q.max_queue_size} · ${modeLabel}）`
     : `共用進程閒置（上限 ${q.max_queue_size} · ${modeLabel}）`;
 
+  renderSystemHealth(data.system_health);
   renderAdminQueueLive(data.shared_queue);
 
   const eng = data.capabilities?.engines || {};
   const items = [
     { name: "Apple HEIC / 照片", ok: eng.pillow_heif },
     { name: "AVIF / WebP 影像", ok: eng.pillow_avif && eng.pillow_webp },
-    { name: "FFmpeg 語音 / CAF", ok: eng.ffmpeg },
+    { name: "FFmpeg 語音 / 影片 / CAF", ok: eng.ffmpeg },
     { name: "PyMuPDF / pdf2docx", ok: eng.pymupdf && eng.pdf2docx },
     { name: "PP-OCRv6 離線辨識", ok: eng.rapidocr },
     { name: "LibreOffice (Office)", ok: eng.libreoffice },
@@ -301,7 +337,10 @@ function renderAdminQueueLive(sq) {
           <strong class="file-name">${escapeHtml(c.original_filename || "")}</strong>
           <span class="mono" style="font-size:11.5px; color:var(--ink-muted);">${escapeHtml(route)}</span>
         </div>
-        <span class="mono" style="font-size:12px; color:var(--accent-cobalt);">已執行 ${c.elapsed_seconds}s · 預估剩餘 ~${c.estimated_remaining_seconds}s</span>
+        <div class="inline-actions">
+          <span class="mono" style="font-size:12px; color:var(--accent-cobalt);">已執行 ${c.elapsed_seconds}s · 預估剩餘 ~${c.estimated_remaining_seconds}s</span>
+          <button type="button" class="btn btn-danger-ghost btn-sm" data-admin-cancel-job="${escapeHtml(c.job_id || "")}" data-is-running="1">強制中止</button>
+        </div>
       </div>
     `);
   }
@@ -335,6 +374,7 @@ async function refreshAdminQueueOnly() {
       ? `處理中（排隊 ${q.queued_count} / ${q.max_queue_size} · ${modeLabel}）`
       : `共用進程閒置（上限 ${q.max_queue_size} · ${modeLabel}）`;
     renderAdminQueueLive(data.shared_queue);
+    if (data.system_health) renderSystemHealth(data.system_health);
   } catch {
     // ignore transient poll errors
   }
@@ -350,10 +390,12 @@ $("#ov-queue-live").addEventListener("click", async (e) => {
   if (!btn) return;
   const jid = btn.dataset.adminCancelJob;
   if (!jid) return;
+  const isRunning = btn.dataset.isRunning === "1";
+  if (isRunning && !confirm("確定要立即強制中止這個正在執行中的轉檔行程嗎？")) return;
   try {
     const res = await apiFetch(`/api/admin/queue/${encodeURIComponent(jid)}/cancel`, { method: "POST" });
     renderAdminQueueLive(res.shared_queue);
-    showToast("已取消該排隊任務並自動退還使用者當日額度");
+    showToast(isRunning ? "已送出強制中止訊號，正在回收子行程與 1C1G 算力" : "已取消該排隊任務並自動退還使用者當日額度");
   } catch (err) {
     showToast(err.message, true);
   }
@@ -398,6 +440,7 @@ $("#system-settings-form").addEventListener("submit", async (e) => {
         max_temp_dir_mb: Number($("#cfg-max-temp").value),
         min_free_disk_mb: Number($("#cfg-min-disk").value),
         job_timeout_seconds: Number($("#cfg-timeout").value),
+        video_max_duration_seconds: Number($("#cfg-video-dur")?.value || 600),
       }),
     });
     populateSettingsForms(res.settings);

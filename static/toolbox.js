@@ -159,8 +159,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-pane hidden" data-tb-pane="watermark">
       <div class="form-grid">
         <div class="form-field full">
-          <label class="btn btn-subtle btn-sm" style="cursor:pointer; width:fit-content;">
-            選擇要加浮水印的圖片（證件／合約／作品）
+          <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+            ＋ 選擇浮水印圖片
             <input type="file" id="tb-wm-input" accept="image/*" hidden />
           </label>
         </div>
@@ -209,7 +209,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-pane hidden" data-tb-pane="audio-trim">
       <div class="tb-controls-row">
         <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
-          選擇音檔（MP3 / M4A / WAV / OGG / FLAC）
+          ＋ 選擇音檔（MP3 / M4A / WAV）
           <input type="file" id="tb-aud-input" accept="audio/*" hidden />
         </label>
         <span id="tb-aud-meta" class="mono" style="font-size:12px; color:var(--ink-muted);">尚未載入音檔</span>
@@ -274,10 +274,10 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-pane hidden" data-tb-pane="hash-exif">
       <div class="tb-controls-row">
         <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
-          選擇任意檔案（計算 SHA-256 / 檢查照片 GPS 隱私）
+          ＋ 選擇檔案（SHA-256 / EXIF 檢查）
           <input type="file" id="tb-hx-input" hidden />
         </label>
-        <input id="tb-hx-expect" type="text" class="text-input mono" style="flex:1; min-width:200px;" placeholder="選填：貼上官方 SHA-256 比對是否一致" />
+        <input id="tb-hx-expect" type="text" class="text-input mono" style="flex:1; min-width:0; width:100%;" placeholder="選填：貼上官方 SHA-256 比對" />
       </div>
       <div id="tb-hx-result" class="tb-result-card hidden"></div>
     </div>

@@ -84,6 +84,23 @@
      - **檔案 SHA-256 / SHA-1 雜湊校驗與 JPEG EXIF/GPS 隱私掃描器**（內建輕量 TIFF/IFD 解析器，主動警示相片是否內含 GPS 定位座標）。
      - **離線 QR Code 產生器（含 Wi-Fi 一鍵範本）＋ JSON 美化壓縮與 UTF-8 Base64 編解碼**。
 
+---
+
+## Stage 6：前後端全功能 UI 整合、管理端升級與真實瀏覽器端對端除錯
+- **狀態**：已完成（27/27 後端測試＋實機瀏覽器桌面／`390×844` 手機版驗證全數通過，0 Console 錯誤、0 網路錯誤）
+- **備份分支**：`backup/stage-6-ui-e2e-polish`
+- **核心變更**：
+  1. **主工作台 7 頁籤整合（`static/index.html`, `static/app.js`, `static/styles.css`, `static/sw.js`）**：
+     - 新增「影片轉換壓縮」、「PDF 工具箱」、「本地百寶箱（零算力）」三個專屬入口。
+     - 支援全域 `Ctrl/Cmd+V` 直接貼上剪貼簿截圖、上傳前客戶端毫秒級音／影片探測（片長與解析度）、影片剪輯／解析度／靜音與選配瀏覽器本地 WebM 壓縮控制項、照片順時針旋轉、執行中任務「中止處理」按鈕、本地完成卡片即時圖／音／影預覽，以及本地累計省流省算力徽章。
+     - PDF 工具箱整合 9 種工具並於純 JPG/PNG/WebP 多圖合 PDF 時自動走瀏覽器本地零上傳合成；同步遞增靜態資源快取版本（`?v=9` 與 `litebox-shell-v11`）。
+  2. **管理控制台升級（`static/admin.html`, `static/admin.js`）**：
+     - 總覽頁新增 1C1G 即時系統健康度橫條（主行程 RSS、容器/系統 RAM、CPU Loadavg、運行時間、OCR 子行程隔離狀態）。
+     - 訪客與會員限額新增 `video` 分類權限核取方塊、新增 `video_max_duration_seconds` 熱修改欄位，並於即時佇列監控新增執行中任務「強制中止」按鈕。
+  3. **實機瀏覽器除錯發現與修復**：
+     - 在 `390×844` 手機版測試中發現本地百寶箱「雜湊與 EXIF 隱私」上傳按鈕因 `.btn` 的 `white-space: nowrap` 溢出卡片右緣約 10px，且部分長選項 `<select>` 與 `.toggle-item` 在窄螢幕容易撐寬容器；已為按鈕、表單控制項、`.toggle-item`、`.tb-controls-row` 與 `.panel` 補齊響應式換行與 `min-width: 0` / `max-width: 100%` 約束，複測確認 `390px <= 390px` 零溢位。
+
+
 
 
 

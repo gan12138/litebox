@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1D4ED8" />
   <title>管理控制台 — 輕匣 LiteBox</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <!-- 管理員專屬登入閘道 -->
@@ -148,6 +148,7 @@
     <!-- 1. 總覽與系統設定 -->
     <section id="tab-overview" class="file-list">
       <div id="kpi-grid" class="kpi-grid"></div>
+      <div id="sys-health-strip" class="health-strip hidden" aria-label="1C1G 系統即時資源健康度"></div>
 
       <section class="panel">
         <div class="panel-head">
@@ -211,6 +212,10 @@
             <label class="field-label" for="cfg-timeout">單筆任務逾時秒數（30–1800，預設 600 秒）</label>
             <input id="cfg-timeout" type="number" min="30" max="1800" class="text-input mono" required />
           </div>
+          <div class="form-field">
+            <label class="field-label" for="cfg-video-dur">影片重編碼片長上限秒數（30–3600，預設 600 秒）</label>
+            <input id="cfg-video-dur" type="number" min="30" max="3600" class="text-input mono" required />
+          </div>
           <div class="form-field full">
             <label class="toggle-item">
               <input type="checkbox" id="cfg-queue-public" />
@@ -256,6 +261,7 @@
                 <label class="toggle-item"><input type="checkbox" name="guest_cat" value="image" /><span>照片轉換壓縮</span></label>
                 <label class="toggle-item"><input type="checkbox" name="guest_cat" value="document" /><span>文件互轉壓縮</span></label>
                 <label class="toggle-item"><input type="checkbox" name="guest_cat" value="audio" /><span>語音轉換壓縮</span></label>
+                <label class="toggle-item"><input type="checkbox" name="guest_cat" value="video" /><span>影片轉換壓縮（較耗 CPU）</span></label>
               </div>
             </div>
             <div class="check-row">
@@ -307,6 +313,7 @@
                 <label class="toggle-item"><input type="checkbox" name="user_cat" value="document" /><span>文件</span></label>
                 <label class="toggle-item"><input type="checkbox" name="user_cat" value="image" /><span>照片</span></label>
                 <label class="toggle-item"><input type="checkbox" name="user_cat" value="audio" /><span>語音</span></label>
+                <label class="toggle-item"><input type="checkbox" name="user_cat" value="video" /><span>影片</span></label>
               </div>
             </div>
             <div class="check-row">
@@ -526,6 +533,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/admin.js?v=2"></script>
+  <script type="module" src="/static/admin.js?v=3"></script>
 </body>
 </html>

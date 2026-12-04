@@ -6,11 +6,11 @@
   <meta name="theme-color" content="#1D4ED8" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <title>輕匣 LiteBox — 文件・照片・語音互轉壓縮</title>
+  <title>輕匣 LiteBox — 文件・照片・語音・影片全能轉換與本地工具箱</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <!-- 登入 / 註冊彈窗 -->
@@ -342,10 +342,31 @@
         </div>
         <span class="tab-sub mono">M4A · CAF · MP3 · WAV · Opus</span>
       </button>
+      <button type="button" class="mode-tab" data-mode="video" role="tab" aria-selected="false">
+        <div class="mode-tab-head">
+          <span class="tab-title">影片轉換壓縮</span>
+          <span class="lock-tag hidden" data-lock-cat="video">需登入</span>
+        </div>
+        <span class="tab-sub mono">MP4 · MOV · GIF · 抽音軌</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="pdf-tools" role="tab" aria-selected="false">
+        <div class="mode-tab-head">
+          <span class="tab-title">PDF 工具箱</span>
+          <span class="lock-tag hidden" data-lock-cat="document">需登入</span>
+        </div>
+        <span class="tab-sub mono">合併 · 拆分 · 浮水印 · 加密</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="toolbox" role="tab" aria-selected="false">
+        <div class="mode-tab-head">
+          <span class="tab-title">本地百寶箱</span>
+          <span class="badge badge-local" style="font-size:10px; padding:1px 5px;">零算力</span>
+        </div>
+        <span class="tab-sub mono">浮水印 · 剪輯 · QR · 雜湊</span>
+      </button>
     </nav>
 
     <!-- 檔案拖放區 -->
-    <section class="panel drop-panel">
+    <section id="drop-panel" class="panel drop-panel">
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="選擇或拖曳檔案至此處">
         <input id="file-input" type="file" multiple hidden />
         <div class="drop-icon" aria-hidden="true">
@@ -354,9 +375,9 @@
             <path d="M4 15v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" />
           </svg>
         </div>
-        <h2 id="drop-title" class="drop-title">拖曳檔案到這裡，或點擊選擇</h2>
+        <h2 id="drop-title" class="drop-title">拖曳檔案到這裡，或點擊選擇（支援 Ctrl/Cmd+V 貼上截圖）</h2>
         <p id="drop-desc" class="drop-desc">
-          支援 PDF / Word / PPT 互轉與壓縮、Apple HEIC 與各式照片、Apple CAF / M4A 與常見語音格式
+          支援文件（PDF/Word/PPT）、照片（HEIC/JPG/PNG/WebP/AVIF）、語音（M4A/CAF/MP3/Opus）與影片（MP4/MOV/MKV/GIF/抽音軌）
         </p>
         <div class="drop-meta mono">
           <span id="limit-hint">單檔上限 10 MB</span>
@@ -371,14 +392,96 @@
       <div class="global-toggles">
         <label class="toggle-item">
           <input type="checkbox" id="opt-local-image" checked />
-          <span>常見照片（JPG / PNG / WebP）優先於瀏覽器本地處理（不計後端次數）</span>
+          <span>常見照片（含 AVIF/BMP/ICO/轉 PDF）與音訊轉 WAV 優先於瀏覽器本地處理</span>
           <span class="badge badge-local">零上傳</span>
         </label>
         <label class="toggle-item">
           <input type="checkbox" id="opt-burn-after" checked />
           <span>下載後立即銷毀伺服器暫存檔（閱後即焚）</span>
         </label>
+        <span id="local-savings-chip" class="badge badge-local hidden" title="由瀏覽器本機分流處理、完全不消耗 VPS 算力與流量的累計統計"></span>
       </div>
+    </section>
+
+    <!-- PDF 瑞士刀工具箱面板（選取 PDF 工具箱頁籤時顯示） -->
+    <section id="pdf-tools-panel" class="panel hidden" aria-label="PDF 瑞士刀工具箱">
+      <div class="toolbox-head">
+        <div>
+          <h3>PDF 瑞士刀工具箱</h3>
+          <p class="auth-sub">低耗能純 PyMuPDF 處理（單次 &lt; 1 秒）；純 JPG/PNG/WebP 多圖合 PDF 自動於瀏覽器本機合成（零上傳）。</p>
+        </div>
+        <span class="badge badge-cat">超低 CPU 耗能</span>
+      </div>
+
+      <div id="pdf-tool-grid" class="pdf-tool-grid" role="radiogroup" aria-label="選擇 PDF 工具">
+        <button type="button" class="pdf-tool-btn active" data-pdf-tool="merge"><strong>合併 PDF</strong><span>2–20 份依序合併</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="split"><strong>拆分 / 刪頁</strong><span>支援 1-3, odd, !2</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="strip_meta"><strong>清除中繼資料</strong><span>抹除作者與軟體紀錄</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="images_to_pdf"><strong>多圖合併 PDF</strong><span>支援 JPG/PNG/HEIC</span></button>
+      </div>
+
+      <div class="tb-controls-row" style="margin-bottom:10px;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          <span id="pt-pick-label">＋ 選擇 PDF 檔案（可複選）</span>
+          <input type="file" id="pt-file-input" accept=".pdf,application/pdf" multiple hidden />
+        </label>
+        <button type="button" id="pt-clear-btn" class="btn btn-ghost btn-sm">清空檔案</button>
+        <button type="button" id="pt-run-btn" class="btn btn-primary btn-sm" disabled>開始執行 PDF 工具</button>
+      </div>
+
+      <div id="pt-options" class="form-grid" style="margin-bottom:10px;">
+        <div id="pt-opt-range" class="form-field hidden">
+          <label class="field-label" for="pt-page-range">頁碼範圍（留空＝全部；例：1-3, 5 或 odd / even / reverse / !2）</label>
+          <input id="pt-page-range" type="text" class="text-input mono" placeholder="例如：1-3, 5 或 !2" />
+        </div>
+        <div id="pt-opt-angle" class="form-field hidden">
+          <label class="field-label" for="pt-rotate-angle">順時針旋轉角度</label>
+          <select id="pt-rotate-angle" class="select-input">
+            <option value="90">順時針 90°</option>
+            <option value="180">旋轉 180°</option>
+            <option value="270">逆時針 90°（270°）</option>
+          </select>
+        </div>
+        <div id="pt-opt-wm-text" class="form-field hidden">
+          <label class="field-label" for="pt-watermark-text">浮水印文字（支援繁體中文）</label>
+          <input id="pt-watermark-text" type="text" class="text-input" maxlength="80" placeholder="例如：僅供內部審核・請勿外流" />
+        </div>
+        <div id="pt-opt-wm-op" class="form-field hidden">
+          <label class="field-label" for="pt-watermark-op">浮水印透明度（0.08–0.65）</label>
+          <input id="pt-watermark-op" type="number" min="0.08" max="0.65" step="0.05" value="0.22" class="text-input mono" />
+        </div>
+        <div id="pt-opt-pass" class="form-field hidden">
+          <label class="field-label" for="pt-password" id="pt-pass-label">PDF 密碼（處理完立刻從伺服器記憶體銷毀）</label>
+          <input id="pt-password" type="password" class="text-input" autocomplete="off" placeholder="輸入 3–64 碼密碼" />
+        </div>
+        <div id="pt-opt-img-fmt" class="form-field hidden">
+          <label class="field-label" for="pt-img-format">長圖輸出格式與解析度</label>
+          <div style="display:flex; gap:8px;">
+            <select id="pt-img-format" class="select-input" style="flex:1;">
+              <option value="jpg">JPG（省空間推薦）</option>
+              <option value="webp">WebP（高壓縮）</option>
+              <option value="png">PNG（無損清晰）</option>
+            </select>
+            <select id="pt-img-dpi" class="select-input" style="width:120px;">
+              <option value="120">120 DPI</option>
+              <option value="144" selected>144 DPI</option>
+              <option value="180">180 DPI</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
+    </section>
+
+    <!-- 100% 本地零算力百寶箱面板（動態延遲載入 static/toolbox.js） -->
+    <section id="toolbox-panel" class="panel hidden" aria-label="本地零算力百寶箱">
+      <div id="toolbox-root" class="empty-state">正在載入本地百寶箱…</div>
     </section>
 
     <!-- 待處理設定匣（有選取檔案才顯示） -->
@@ -422,7 +525,7 @@
         </div>
       </div>
       <div id="jobs-empty" class="empty-state">
-        尚未有處理任務。拖曳任何支援的文件、照片或語音檔到上方即可開始。
+        尚未有處理任務。拖曳任何支援的文件、照片、語音或影片檔到上方即可開始。
       </div>
       <div id="jobs-list" class="jobs-list"></div>
     </section>
@@ -430,6 +533,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/app.js?v=9"></script>
 </body>
 </html>
