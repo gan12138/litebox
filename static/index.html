@@ -274,8 +274,11 @@
           </div>
         </div>
         <span id="ttl-chip" class="ttl-chip mono" title="未下載檔案的自動清除時限">TTL 20m</span>
-        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="切換淺色／深色／跟隨系統外觀">
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="切換淺色／深色／跟隨系統外觀（快捷鍵 D）">
           外觀：自動
+        </button>
+        <button type="button" id="kbd-help-btn" class="btn btn-ghost btn-sm" title="檢視鍵盤快捷鍵（按 ? 開啟）" aria-label="鍵盤快捷鍵說明">
+          快捷鍵
         </button>
         <button type="button" id="purge-btn" class="btn btn-ghost btn-sm" title="清除非執行中的暫存檔">
           清空暫存
@@ -588,8 +591,30 @@
     </section>
   </main>
 
+  <!-- 鍵盤快捷鍵一覽彈窗 -->
+  <div id="kbd-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="kbd-title">
+    <div class="auth-card">
+      <div class="llm-head">
+        <div>
+          <h2 id="kbd-title">鍵盤快捷鍵</h2>
+          <p class="auth-sub">不佔伺服器資源，讓日常批次轉檔與離線工具操作更流暢</p>
+        </div>
+        <button type="button" id="kbd-close-btn" class="btn btn-ghost btn-icon" title="關閉">✕</button>
+      </div>
+      <div class="file-list" style="font-size:13px;">
+        <div class="tb-mini-row"><span>切換 7 個工作台分頁</span><span class="mono badge badge-server" style="margin-left:auto;">1 – 7</span></div>
+        <div class="tb-mini-row"><span>立即開啟檔案選取視窗</span><span class="mono badge badge-server" style="margin-left:auto;">O</span></div>
+        <div class="tb-mini-row"><span>從剪貼簿直接貼上截圖轉檔</span><span class="mono badge badge-server" style="margin-left:auto;">Ctrl / ⌘ + V</span></div>
+        <div class="tb-mini-row"><span>送出全部待處理檔案開始轉換</span><span class="mono badge badge-server" style="margin-left:auto;">Ctrl / ⌘ + Enter</span></div>
+        <div class="tb-mini-row"><span>循環切換外觀（自動／深色／淺色）</span><span class="mono badge badge-server" style="margin-left:auto;">D</span></div>
+        <div class="tb-mini-row"><span>開啟或關閉此快捷鍵清單</span><span class="mono badge badge-server" style="margin-left:auto;">?</span></div>
+        <div class="tb-mini-row"><span>關閉目前開啟的彈窗</span><span class="mono badge badge-server" style="margin-left:auto;">Esc</span></div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=23"></script>
+  <script type="module" src="/static/app.js?v=24"></script>
 </body>
 </html>

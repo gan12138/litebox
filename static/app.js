@@ -1826,6 +1826,7 @@ $("#start-btn").addEventListener("click", async () => {
         error: null,
         xhr: null,
         cancelled: false,
+        origItem: item,
         created_at: nowSec + idx * 0.001,
       };
       state.uploadingJobs.unshift(upJob);
@@ -1864,6 +1865,7 @@ $("#start-btn").addEventListener("click", async () => {
         error: null,
         xhr: null,
         cancelled: false,
+        origItem: item,
         created_at: Date.now() / 1000,
       };
       state.uploadingJobs.unshift(upJob);
@@ -2209,9 +2211,15 @@ function renderJobCard(job) {
     actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
   } else if (job.status === "error") {
     bodyHtml = `<div class="job-error-box">${escapeHtml(job.error || "處理失敗")}</div>`;
-    actionsHtml = job.isUploading
-      ? `<button type="button" class="btn btn-ghost btn-icon" data-del-upload="${job.id}" title="移除紀錄">✕</button>`
-      : `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
+    const copyErrBtn = `<button type="button" class="btn btn-ghost btn-sm" data-copy-err="${escapeHtml(job.error || "處理失敗")}" title="複製錯誤訊息">複製錯誤</button>`;
+    if (job.isUploading) {
+      const retryBtn = job.origItem
+        ? `<button type="button" class="btn btn-subtle btn-sm" data-retry-upload="${job.id}" title="放回待處理佇列重試">重試</button>`
+        : "";
+      actionsHtml = `${retryBtn}${copyErrBtn}<button type="button" class="btn btn-ghost btn-icon" data-del-upload="${job.id}" title="移除紀錄">✕</button>`;
+    } else {
+      actionsHtml = `${copyErrBtn}<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
+    }
   } else if (job.status === "expired") {
     bodyHtml = `<div class="job-foot"><span>此檔案已超過保存時限，已由背景排程自動從 VPS 刪除。</span></div>`;
     actionsHtml = `<button type="button" class="btn btn-ghost btn-icon" data-del-job="${job.id}" title="移除紀錄">✕</button>`;
@@ -2270,6 +2278,31 @@ $("#jobs-list").addEventListener("click", async (e) => {
       state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== id);
       renderJobs();
       showToast("已取消檔案上傳");
+    }
+    return;
+  }
+
+  const retryUp = e.target.closest("[data-retry-upload]");
+  if (retryUp) {
+    const id = retryUp.dataset.retryUpload;
+    const failed = state.uploadingJobs.find((u) => u.id === id);
+    if (failed && failed.origItem) {
+      state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== id);
+      state.staged.push({ ...failed.origItem, uid: `st_${Date.now()}_${Math.random().toString(16).slice(2, 8)}` });
+      renderStaging();
+      renderJobs();
+      showToast(`已將「${failed.origItem.name}」放回待處理區，可立即重試`);
+    }
+    return;
+  }
+
+  const copyErr = e.target.closest("[data-copy-err]");
+  if (copyErr) {
+    try {
+      await navigator.clipboard.writeText(copyErr.dataset.copyErr || "");
+      showToast("已複製錯誤訊息");
+    } catch {
+      showToast("瀏覽器未允許存取剪貼簿", true);
     }
     return;
   }
@@ -2700,6 +2733,71 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   }
 });
 
+// === 全域鍵盤快捷鍵與 PWA ?tab= 深度連結 ===
+function toggleKbdModal(open) {
+  const ov = $("#kbd-overlay");
+  if (!ov) return;
+  const shouldOpen = open === undefined ? ov.classList.contains("hidden") : Boolean(open);
+  ov.classList.toggle("hidden", !shouldOpen);
+}
+$("#kbd-help-btn")?.addEventListener("click", () => toggleKbdModal(true));
+$("#kbd-close-btn")?.addEventListener("click", () => toggleKbdModal(false));
+$("#kbd-overlay")?.addEventListener("click", (e) => {
+  if (e.target === $("#kbd-overlay")) toggleKbdModal(false);
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeAuthModal();
+    closeAccountModal();
+    closeLLMModal();
+    toggleKbdModal(false);
+    $("#engine-popover")?.classList.add("hidden");
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (state.staged.length > 0 && !state.isSubmitting) {
+      e.preventDefault();
+      $("#start-btn")?.click();
+    }
+    return;
+  }
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || e.metaKey || e.ctrlKey || e.altKey) return;
+
+  if (e.key === "?") {
+    e.preventDefault();
+    toggleKbdModal();
+    return;
+  }
+  if (e.key === "d" || e.key === "D") {
+    window.LiteBoxTheme?.cycle();
+    return;
+  }
+  if (e.key === "o" || e.key === "O") {
+    e.preventDefault();
+    if (state.mode === "pdf-tools") $("#pt-file-input")?.click();
+    else if (state.mode !== "toolbox") $("#file-input")?.click();
+    return;
+  }
+  if (/^[1-7]$/.test(e.key)) {
+    const tabs = Array.from(document.querySelectorAll(".mode-tab"));
+    const targetBtn = tabs[Number(e.key) - 1];
+    if (targetBtn) targetBtn.click();
+  }
+});
+
+function applyInitialTabFromUrl() {
+  try {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (!tab) return;
+    const btn = document.querySelector(`.mode-tab[data-mode="${tab}"]`);
+    if (btn) btn.click();
+  } catch {
+    // ignore malformed URL
+  }
+}
+
 // 註冊 PWA Service Worker
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -2715,4 +2813,4 @@ restoreUserPrefs();
 updateLocalSavingsBadge();
 syncPdfToolUi();
 updateAcceptAttr();
-bootWorkbench();
+bootWorkbench().then(applyInitialTabFromUrl);

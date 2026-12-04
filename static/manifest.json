@@ -1,7 +1,7 @@
 {
-  "name": "輕匣 LiteBox — 個人文件・照片・語音轉檔壓縮",
+  "name": "輕匣 LiteBox — 文件・照片・語音・影片與本地零算力工具箱",
   "short_name": "輕匣 LiteBox",
-  "description": "極致輕量、低開銷、自動清空暫存的個人檔案互轉與壓縮工具箱",
+  "description": "專為 1C1G 低階 VPS 打造的極致輕量全能檔案轉換、壓縮、PDF 瑞士刀與 18 項瀏覽器本地零算力百寶箱",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#EEF2F6",
@@ -12,6 +12,32 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "PDF 瑞士刀工具箱",
+      "short_name": "PDF 工具",
+      "description": "合併書籤、拆分、加頁碼、講義縮印、比對與加密",
+      "url": "/?tab=pdf-tools"
+    },
+    {
+      "name": "18 項本地零算力百寶箱",
+      "short_name": "本地百寶箱",
+      "description": "證件照排版、馬賽克、GIF、ZIP、QR 等 100% 離線工具",
+      "url": "/?tab=toolbox"
+    },
+    {
+      "name": "影片轉換與壓縮",
+      "short_name": "影片處理",
+      "description": "無損換殼、目標大小壓縮、抽音軌與動圖",
+      "url": "/?tab=video"
+    },
+    {
+      "name": "照片轉檔與瘦身",
+      "short_name": "照片處理",
+      "description": "HEIC/AVIF/WebP/PNG8/SVG 本地零上傳轉換",
+      "url": "/?tab=image"
     }
   ]
 }
