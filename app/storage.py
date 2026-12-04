@@ -25,41 +25,58 @@ class FileTooLargeError(ValueError):
     """單一檔案超出允許大小上限。"""
 
 
-_EXEC_OR_HTML_PREFIXES = (
+_EXEC_BIN_PREFIXES = (
     b"MZ",
     b"\x7fELF",
     b"#!",
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+
+_HTML_OR_SCRIPT_PREFIXES = (
     b"<!doctype html",
     b"<html",
     b"<script",
     b"<?php",
 )
 
+_WIN_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
 
 def validate_file_magic(path: Path, normalized_ext: str) -> None:
-    """輕量級檔案標頭檢驗（僅讀前 1 KB），攔截明顯偽造副檔名的可執行檔／腳本／損毀檔。"""
+    """輕量級檔案標頭檢驗（僅讀前 4 KB），攔截偽造副檔名的可執行檔／腳本／損毀檔。"""
     try:
         with path.open("rb") as fp:
-            head = fp.read(1024)
+            head = fp.read(4096)
     except OSError:
         raise ValueError("無法讀取上傳的檔案內容。")
     if not head:
         raise ValueError("上傳的檔案內容為空。")
 
     ext = normalized_ext.lower().lstrip(".")
-    stripped_low = head.lstrip().lower()
-    for bad in _EXEC_OR_HTML_PREFIXES:
-        if bad in (b"MZ", b"\x7fELF", b"#!"):
-            if head.startswith(bad):
-                raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{ext.upper()} 格式處理。")
-        elif stripped_low.startswith(bad):
+    for bad in _EXEC_BIN_PREFIXES:
+        if head.startswith(bad):
+            raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{ext.upper()} 格式處理。")
+
+    # 先剝除 UTF-8 BOM 再比對腳本／網頁標頭，阻斷以 BOM 前綴繞過 <?php / <script 偵測
+    bom_stripped = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    stripped_low = bom_stripped.lstrip().lower()
+    for bad in _HTML_OR_SCRIPT_PREFIXES:
+        if stripped_low.startswith(bad):
             # 合法 .html/.htm 允許 <!doctype html / <html，但仍攔截 PHP 與非 HTML 檔偽裝
             if ext in ("html", "htm") and bad in (b"<!doctype html", b"<html"):
                 continue
             raise ValueError(f"檔案內容為網頁／腳本而非有效的 .{ext.upper()} 檔案，已攔截。")
 
     if ext == "pdf":
-        if b"%PDF-" not in head:
+        if b"%PDF-" not in head[:1024]:
             raise ValueError("此檔案缺少有效的 PDF 檔頭（%PDF-），可能已損毀或副檔名不符。")
     elif ext in ("docx", "pptx"):
         if not head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
@@ -67,7 +84,7 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
     elif ext == "png":
         if not head.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("此檔案不是有效的 PNG 影像檔頭。")
-    elif ext == "jpg":
+    elif ext in ("jpg", "jpeg"):
         if not head.startswith(b"\xff\xd8\xff"):
             raise ValueError("此檔案不是有效的 JPEG 影像檔頭。")
     elif ext == "gif":
@@ -79,25 +96,37 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
     elif ext == "bmp":
         if not head.startswith(b"BM"):
             raise ValueError("此檔案不是有效的 BMP 影像檔頭。")
+    elif ext in ("tiff", "tif"):
+        if not head.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")):
+            raise ValueError("此檔案不是有效的 TIFF 影像檔頭。")
+    elif ext == "ico":
+        if not head.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")):
+            raise ValueError("此檔案不是有效的 ICO 圖示檔頭。")
+    elif ext == "svg":
+        if b"<svg" not in stripped_low:
+            raise ValueError("此檔案缺少有效的 SVG 標籤（<svg），可能不是有效的向量圖檔。")
     elif ext == "wav":
         if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE"):
             raise ValueError("此檔案不是有效的 WAV 音訊檔頭。")
+    elif ext == "avi":
+        if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"AVI "):
+            raise ValueError("此檔案不是有效的 AVI 影片檔頭。")
     elif ext == "flac":
         if not head.startswith(b"fLaC"):
             raise ValueError("此檔案不是有效的 FLAC 音訊檔頭。")
-    elif ext == "ogg":
+    elif ext in ("ogg", "opus"):
         if not head.startswith(b"OggS"):
-            raise ValueError("此檔案不是有效的 OGG 音訊檔頭。")
+            raise ValueError(f"此檔案不是有效的 .{ext.upper()}（Ogg）音訊檔頭。")
     elif ext in ("webm", "mkv"):
         if not head.startswith(b"\x1a\x45\xdf\xa3"):
             raise ValueError(f"此檔案不是有效的 .{ext.upper()}（EBML／Matroska）封裝檔頭。")
-    elif ext in ("mp4", "m4a", "mov", "heic", "avif"):
+    elif ext in ("mp4", "m4a", "m4v", "mov", "3gp", "heic", "heif", "avif"):
         if len(head) < 12 or head[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
             raise ValueError(f"此檔案不是有效的 .{ext.upper()}（ISO BMFF）封裝檔頭。")
 
 
 def sanitize_filename(filename: str, fallback: str = "file") -> str:
-    """保留 Unicode（含繁體中文）檔名，徹底清除 Windows/POSIX 路徑穿越、Null Byte 與超長位元組。"""
+    """保留 Unicode（含繁體中文）檔名，徹底清除路徑穿越、Null Byte、Windows 保留名稱與超長位元組。"""
     raw = str(filename or fallback).replace("\x00", "").replace("\\", "/")
     base = raw.rsplit("/", 1)[-1]
     cleaned = _UNSAFE_CHARS_RE.sub("_", base).strip(" .")
@@ -107,6 +136,8 @@ def sanitize_filename(filename: str, fallback: str = "file") -> str:
         cleaned = fallback
     stem = Path(cleaned).stem.strip(" .") or fallback
     suffix = Path(cleaned).suffix[:16].lower()
+    if stem.upper() in _WIN_RESERVED_STEMS:
+        stem = f"_{stem}"
     # 嚴格依 UTF-8 位元組長度截斷（≤ 150 bytes），防止大量 4-byte Emoji 觸發 Linux ext4 ENAMETOOLONG
     encoded = stem.encode("utf-8")
     if len(encoded) > 150:

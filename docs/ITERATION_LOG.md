@@ -1280,6 +1280,22 @@
   4. **自動化驗證（`tests/test_stage79_pdf_bates_and_toc_links.py`）**：透過真實 `TestClient` 端到端驗證 ASCII 選擇頁編號、繁中左上角編號與階層目錄／外部連結／內部跳轉完整抽取。
 - **驗證結果**：18/18 測試通過（1.73s）。
 
+---
+
+## Stage 80：全套 210+ 測試里程碑檢點與儲存層檔頭安全縱深強化（BOM 繞過封堵、Mach-O 與全格式檢驗）
+
+- **時間**：2026-12-05 06:56 (+08:00)
+- **備份分支**：`backup/stage-80-storage-magic-hardening`
+- **目標**：完成全套測試與 1C1G CLI 資源體檢里程碑（210/210 通過、`litebox doctor` 0 錯誤 0 警告、主行程 RSS 44.8 MB），並深度稽核 `app/storage.py` 修補上傳檔頭檢驗與跨平台檔名安全缺口。
+- **核心變更**：
+  1. **封堵 UTF-8 BOM 腳本標頭繞過與 Mach-O 執行檔（`app/storage.py`）**：
+     - 於 `validate_file_magic()` 比對前先剝除 UTF-8 BOM（`\xef\xbb\xbf`），徹底阻斷以 BOM 前綴繞過 `<?php`／`<script` 上傳封鎖（同時正常放行含 BOM 的合法 `.html`/`.svg`）；
+     - 除 Windows PE (`MZ`)、Linux ELF (`\x7fELF`) 與 Shebang (`#!`) 外，同步封鎖 macOS Mach-O 32/64/Fat 二進位執行檔標頭。
+  2. **補齊全格式魔術位元組檢驗（`app/storage.py`）**：將讀頭視窗溫和擴至 4 KB（零記憶體負擔），補齊 `.tiff`/`.tif`、`.ico`、`.svg`（須含 `<svg`）、`.avi`、`.opus`、`.heif`、`.m4v`、`.3gp` 的精準檔頭驗證。
+  3. **Windows 保留裝置檔名防護（`app/storage.py`）**：`sanitize_filename()` 自動為 `CON`/`PRN`/`AUX`/`NUL`/`COM1–9`/`LPT1–9` 補上前導 `_`，避免 Windows 使用者下載時發生異常。
+  4. **自動化驗證（`tests/test_stage80_storage_magic_and_checkpoint.py`）**：完成全套 `pytest` 210/210＋Stage 80 新增 3 項安全回歸（合計 213 項）與 `litebox check`/`doctor`/`stats` 全綠驗證。
+- **驗證結果**：10/10 測試通過（1.95s），全站冷啟動 RSS 維持 **44.8 MB**（OCR 100% 隔離）。
+
 
 
 
