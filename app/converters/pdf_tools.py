@@ -51,6 +51,7 @@ VALID_PDF_TOOLS = (
     "extract_images",
     "extract_office_media",
     "strip_meta",
+    "edit_meta",
     "images_to_pdf",
 )
 
@@ -1011,6 +1012,38 @@ def _tool_redact_text(
         doc.close()
 
 
+def _tool_edit_meta(
+    src_path: Path,
+    output_path: Path,
+    meta_fields: dict[str, str],
+    password: str,
+) -> tuple[str, str]:
+    """無損更新 PDF 書目中繼資料（標題／作者／主題／關鍵字），不重編碼頁面內容。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        current = dict(doc.metadata or {})
+        updated_keys: list[str] = []
+        label_map = {
+            "title": "標題",
+            "author": "作者",
+            "subject": "主題",
+            "keywords": "關鍵字",
+        }
+        for key, zh in label_map.items():
+            if key in meta_fields:
+                val = str(meta_fields[key] or "").strip()[:200]
+                if val:
+                    current[key] = val
+                    updated_keys.append(zh)
+        if not updated_keys:
+            raise ValueError("請至少填寫一項要更新的 PDF 書目欄位（標題、作者、主題或關鍵字）。")
+        doc.set_metadata(current)
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 書目資訊編輯引擎", f"已無損更新：{'、'.join(updated_keys)}"
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1343,6 +1376,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "extract_images": "_images",
         "extract_office_media": "_media",
         "strip_meta": "_clean",
+        "edit_meta": "_meta",
         "images_to_pdf": "_bundle",
     }
 
@@ -1455,6 +1489,18 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         )
     elif tool == "strip_meta":
         eng, note = _tool_strip_meta(job.input_path, output_path, password)
+    elif tool == "edit_meta":
+        eng, note = _tool_edit_meta(
+            job.input_path,
+            output_path,
+            {
+                "title": str(opts.get("meta_title") or ""),
+                "author": str(opts.get("meta_author") or ""),
+                "subject": str(opts.get("meta_subject") or ""),
+                "keywords": str(opts.get("meta_keywords") or ""),
+            },
+            password,
+        )
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,

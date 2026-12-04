@@ -429,7 +429,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (22)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (23)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security">安全與隱私</button>
@@ -459,6 +459,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_images" data-pdf-cat="export"><strong>提取 PDF 原圖</strong><span>無損抽離內嵌照片</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_office_media" data-pdf-cat="export"><strong>Word/PPT 抽圖</strong><span>零耗能提取內嵌原圖</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="strip_meta" data-pdf-cat="security"><strong>清除中繼資料</strong><span>抹除作者與軟體紀錄</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="edit_meta" data-pdf-cat="security"><strong>編輯書目資訊</strong><span>修改標題作者與關鍵字</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="images_to_pdf" data-pdf-cat="pages"><strong>多圖合併 PDF</strong><span>支援 JPG/PNG/HEIC</span></button>
       </div>
 
@@ -580,6 +581,15 @@
             <span>同時自動偵測並永久抹除「臺灣手機號碼、Email、臺灣身分證字號」</span>
           </label>
         </div>
+        <div id="pt-opt-edit-meta" class="form-field hidden" style="grid-column: 1 / -1;">
+          <label class="field-label">更新 PDF 書目中繼資料（留空欄位保持原狀）</label>
+          <div class="form-grid">
+            <input id="pt-meta-title" type="text" class="text-input" maxlength="200" placeholder="文件標題（顯示於瀏覽器分頁）" />
+            <input id="pt-meta-author" type="text" class="text-input" maxlength="200" placeholder="作者名稱" />
+            <input id="pt-meta-subject" type="text" class="text-input" maxlength="200" placeholder="文件主題／摘要" />
+            <input id="pt-meta-keywords" type="text" class="text-input" maxlength="200" placeholder="關鍵字（逗號分隔）" />
+          </div>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -668,6 +678,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=33"></script>
+  <script type="module" src="/static/app.js?v=34"></script>
 </body>
 </html>

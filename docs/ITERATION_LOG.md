@@ -636,6 +636,23 @@
   4. **自動化驗證（`tests/test_stage40_linux_1c1g_memory.py`）**：模擬 cgroup v2/v1 數據驗證 Working-Set 與真假高壓判斷，並驗證 Docker 1C1G 參數完整保留。
 - **驗證結果**：全套 89/89 測試通過（31.91s）。
 
+---
+
+## Stage 41：PDF 書目中繼資料編輯器（第 23 項）＋百寶箱 28 項（Base64 Data-URI 互轉＋PDF 斷行智慧修復／去重排序）
+
+- **時間**：2026-12-05 04:50 (+08:00)
+- **備份分支**：`backup/stage-41-pdf-meta-text-clean`
+- **目標**：解決送審／履歷 PDF 殘留異常標題作者的痛點，並於本地零算力百寶箱補齊「PDF 複製斷行修復」與「圖片／檔案 Base64 Data-URI 互轉」兩大高頻實用工具。
+- **核心變更**：
+  1. **PDF 瑞士刀第 23 項「編輯書目資訊（`edit_meta`）」（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：無損寫入繁中／多語系標題、作者、主題與關鍵字，不重編碼頁面內容，毫秒級完成。
+  2. **本地百寶箱第 27、28 項（`static/text-tools.js`, `static/toolbox.js`, `static/manifest.json`）**：
+     - **#27 圖片／檔案 Base64 Data-URI 雙向互轉**：≤ 5 MB 檔案秒轉 `data:<mime>;base64,...` 供 CSS/HTML 內嵌，並支援貼上 Data-URI 即時預覽與還原下載；
+     - **#28 PDF 斷行智慧修復・全半形・行去重排序**：中文字無縫接合、英文跨行連字號癒合、自動保留段落與清單，搭配全半形互轉與行去重／升降冪排序（0% VPS CPU）。
+  3. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v36`（`app.js?v=34`, `toolbox.js?v=17`, `text-tools.js?v=6`）。
+  4. **自動化驗證（`tests/test_stage41_pdf_meta_and_text_clean.py`）**：實測繁中 PDF 書目無損寫入，並於 JSC 驗證斷行修復、全半形、去重排序與 Data-URI 位元組估算。
+- **驗證結果**：13/13 測試通過（1.47s）。
+
+
 
 
 

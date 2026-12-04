@@ -31,7 +31,9 @@ import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
   buildStandaloneMarkdownHtml,
+  cleanAndSortLines,
   computeTextStats,
+  convertFullHalfWidth,
   csvToJson,
   decodeJwtLocal,
   diffLinesLcs,
@@ -40,13 +42,15 @@ import {
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
+  parseDataUriMeta,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
   renderMarkdownSafeHtml,
   safeTestRegex,
   shiftSubtitles,
-} from "./text-tools.js?v=5";
+  smartJoinPdfLineBreaks,
+} from "./text-tools.js?v=6";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -161,15 +165,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 26 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 28 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 26 項工具（例：個資脫敏、GIF、音訊合併、馬賽克、Favicon、JWT）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 28 項工具（例：斷行修復、Data-URI、個資脫敏、GIF、音訊合併、JWT）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (26)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (28)</button>
         <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
@@ -199,6 +203,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="zip-lab" data-tb-cat="doc" data-tb-kw="zip 壓縮 解壓 檢視 打包">ZIP 檢視與打包</button>
       <button type="button" class="tb-tab" data-tb="csv-diff" data-tb-cat="doc" data-tb-kw="csv json 文字 比對 diff 字數 統計">CSV / 文字比對</button>
       <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
+      <button type="button" class="tb-tab" data-tb="text-clean" data-tb-cat="doc" data-tb-kw="pdf 斷行 修復 合併 全形 半形 去重 排序 文字 整理">斷行修復・去重排序</button>
+      <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
       <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
@@ -1016,6 +1022,38 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <textarea id="tb-pii-out" rows="8" class="text-input mono" style="width:100%; resize:vertical;" readonly placeholder="脫敏後的安全文字將顯示於此…"></textarea>
       </div>
       <div id="tb-pii-status" class="tb-hint" style="margin-top:6px;">貼上後點擊「一鍵本地脫敏」，適合在丟給 AI 或提交錯誤回報前快速遮蔽個資與金鑰（0% VPS）。</div>
+    </div>
+
+    <!-- 27. 圖片／檔案 Base64 Data-URI 雙向互轉（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="data-uri">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 檔案轉 Data-URI（圖片 / SVG / 字型，≤ 5 MB）
+          <input type="file" id="tb-du-file" hidden />
+        </label>
+        <button type="button" id="tb-du-copy" class="btn btn-primary btn-sm">複製 Data-URI</button>
+        <button type="button" id="tb-du-decode" class="btn btn-subtle btn-sm">Data-URI 還原下載</button>
+        <span id="tb-du-meta" class="mono" style="font-size:12px; color:var(--ink-muted);">0% VPS · 適合 CSS / HTML 內嵌小圖示</span>
+      </div>
+      <textarea id="tb-du-text" rows="6" class="text-input mono" style="width:100%; margin-top:8px; resize:vertical;" placeholder="選檔自動產出 data:image/png;base64,... ，或貼上 Data-URI 點擊「還原下載」"></textarea>
+      <div id="tb-du-img-wrap" class="hidden" style="margin-top:8px; text-align:center;">
+        <img id="tb-du-img" alt="Data-URI 預覽" style="max-width:100%; max-height:220px; border-radius:6px; border:1px solid var(--border);" />
+      </div>
+    </div>
+
+    <!-- 28. PDF 斷行智慧修復・全半形轉換・行去重排序（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="text-clean">
+      <div class="tb-controls-row">
+        <button type="button" id="tb-tc-join" class="btn btn-primary btn-sm">智慧修復 PDF 斷行</button>
+        <button type="button" id="tb-tc-half" class="btn btn-subtle btn-sm">全形英數 → 半形</button>
+        <button type="button" id="tb-tc-full" class="btn btn-subtle btn-sm">半形英數 → 全形</button>
+        <button type="button" id="tb-tc-dedupe" class="btn btn-subtle btn-sm">去除重複行</button>
+        <button type="button" id="tb-tc-sort-asc" class="btn btn-ghost btn-sm">排序 A→Z</button>
+        <button type="button" id="tb-tc-sort-desc" class="btn btn-ghost btn-sm">排序 Z→A</button>
+        <button type="button" id="tb-tc-copy" class="btn btn-ghost btn-sm">複製結果</button>
+      </div>
+      <textarea id="tb-tc-text" rows="10" class="text-input" style="width:100%; margin-top:8px; resize:vertical;" placeholder="貼上從 PDF 複製而出現多餘換行的文字，或要進行行去重／全半形整理的名單…"></textarea>
+      <div id="tb-tc-status" class="tb-hint" style="margin-top:6px;">支援中文無縫接合、英文跨行連字號癒合與保留空行段落（0% VPS）。</div>
     </div>
   `;
 
@@ -3481,4 +3519,102 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     }
   });
   runPiiMask();
+
+  // === 工具 27：圖片／檔案 Base64 Data-URI 雙向互轉（0% VPS CPU） ===
+  const duFile = container.querySelector("#tb-du-file");
+  const duText = container.querySelector("#tb-du-text");
+  const duMeta = container.querySelector("#tb-du-meta");
+  const duImgWrap = container.querySelector("#tb-du-img-wrap");
+  const duImg = container.querySelector("#tb-du-img");
+
+  duFile.addEventListener("change", () => {
+    const f = duFile.files?.[0];
+    duFile.value = "";
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) {
+      showToast("Data-URI 建議僅用於 5 MB 以下檔案，避免瀏覽器文字框卡頓。", true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const uri = String(reader.result || "");
+      duText.value = uri;
+      duMeta.textContent = `${f.name} · 原始 ${fmtBytes(f.size)} → Base64 字串 ${uri.length.toLocaleString()} 字元`;
+      if (f.type.startsWith("image/")) {
+        duImg.src = uri;
+        duImgWrap.classList.remove("hidden");
+      } else {
+        duImgWrap.classList.add("hidden");
+      }
+      recordLocalSavings(f.size);
+      onSavingsUpdate?.();
+    };
+    reader.readAsDataURL(f);
+  });
+
+  container.querySelector("#tb-du-copy").addEventListener("click", async () => {
+    if (!duText.value.trim()) return;
+    try {
+      await navigator.clipboard.writeText(duText.value.trim());
+      showToast("已複製 Data-URI 字串");
+    } catch {
+      showToast("無法寫入剪貼簿，請手動全選複製。", true);
+    }
+  });
+
+  container.querySelector("#tb-du-decode").addEventListener("click", async () => {
+    try {
+      const info = parseDataUriMeta(duText.value);
+      const res = await fetch(duText.value.trim());
+      const blob = await res.blob();
+      if (info.mime.startsWith("image/")) {
+        duImg.src = duText.value.trim();
+        duImgWrap.classList.remove("hidden");
+      }
+      duMeta.textContent = `解析成功：${info.mime}（約 ${fmtBytes(blob.size)}）`;
+      downloadBlob(blob, `LiteBox_decoded.${info.ext}`);
+      showToast(`已於本地還原下載 .${info.ext.toUpperCase()}（${fmtBytes(blob.size)}）`);
+    } catch (err) {
+      showToast(err.message || "Data-URI 解析失敗", true);
+    }
+  });
+
+  // === 工具 28：PDF 斷行修復・全半形・行去重排序（0% VPS CPU） ===
+  const tcText = container.querySelector("#tb-tc-text");
+  const tcStatus = container.querySelector("#tb-tc-status");
+  container.querySelector("#tb-tc-join").addEventListener("click", () => {
+    tcText.value = smartJoinPdfLineBreaks(tcText.value);
+    tcStatus.textContent = "已智慧合併 PDF 異常硬斷行並保留段落結構。";
+  });
+  container.querySelector("#tb-tc-half").addEventListener("click", () => {
+    tcText.value = convertFullHalfWidth(tcText.value, "toHalf");
+    tcStatus.textContent = "已將全形英數與全形空白轉為半形。";
+  });
+  container.querySelector("#tb-tc-full").addEventListener("click", () => {
+    tcText.value = convertFullHalfWidth(tcText.value, "toFull");
+    tcStatus.textContent = "已將半形英數轉為全形。";
+  });
+  container.querySelector("#tb-tc-dedupe").addEventListener("click", () => {
+    const r = cleanAndSortLines(tcText.value, { dedupe: true });
+    tcText.value = r.output;
+    tcStatus.textContent = `去重完成：原 ${r.beforeCount} 行 → 保留 ${r.afterCount} 行（移除 ${r.removedCount} 行重複）。`;
+  });
+  container.querySelector("#tb-tc-sort-asc").addEventListener("click", () => {
+    const r = cleanAndSortLines(tcText.value, { sort: "asc" });
+    tcText.value = r.output;
+    tcStatus.textContent = `已依 A→Z 升冪排序（共 ${r.afterCount} 行）。`;
+  });
+  container.querySelector("#tb-tc-sort-desc").addEventListener("click", () => {
+    const r = cleanAndSortLines(tcText.value, { sort: "desc" });
+    tcText.value = r.output;
+    tcStatus.textContent = `已依 Z→A 降冪排序（共 ${r.afterCount} 行）。`;
+  });
+  container.querySelector("#tb-tc-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(tcText.value);
+      showToast("已複製整理後文字");
+    } catch {
+      showToast("無法寫入剪貼簿", true);
+    }
+  });
 }

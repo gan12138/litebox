@@ -988,3 +988,117 @@ export function redactSensitiveText(rawText, opts = {}) {
   const totalRedacted = Object.values(counts).reduce((a, b) => a + b, 0);
   return { output: out, totalRedacted, counts };
 }
+
+// === 純 JS PDF 複製斷行修復、全半形轉換、行去重排序與 Data-URI 解析（0% VPS CPU） ===
+
+const _CJK_CHAR_RE = /[\u3000-\u303F\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+/** 智慧合併從 PDF 複製出來的異常硬斷行：保留空行段落與清單開頭，中文字間無縫接合、英文字間自動補空白並癒合連字號。 */
+export function smartJoinPdfLineBreaks(rawText) {
+  const clean = String(rawText ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const lines = clean.split("\n");
+  const outParas = [];
+  let buf = "";
+
+  const flush = () => {
+    if (buf) {
+      outParas.push(buf.trim());
+      buf = "";
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    // 清單項目或標題編號（1. / (a) / • / - ）另起新行不與上段合併
+    if (/^(?:[•·▪▸\-*+]|\(?\d+[.)]|\([a-zA-Z]\)|第[一二三四五六七八九十\d]+[章節條項])\s*/.test(line) && buf) {
+      flush();
+    }
+    if (!buf) {
+      buf = line;
+    } else if (/[a-zA-Z]-$/.test(buf) && /^[a-zA-Z]/.test(line)) {
+      // 英文跨行連字號（e.g. "coun-" + "terexample" → "counterexample"）
+      buf = buf.slice(0, -1) + line;
+    } else {
+      const prevChar = buf[buf.length - 1];
+      const nextChar = line[0];
+      if (_CJK_CHAR_RE.test(prevChar) && _CJK_CHAR_RE.test(nextChar)) {
+        buf += line;
+      } else {
+        buf += " " + line;
+      }
+    }
+  }
+  flush();
+  return outParas.join("\n\n");
+}
+
+/** 英數全形 ↔ 半形轉換（toHalf：全形英數與全形空白轉半形；toFull：半形英數轉全形）。 */
+export function convertFullHalfWidth(text, mode = "toHalf") {
+  const s = String(text ?? "");
+  if (mode === "toFull") {
+    return s.replace(/[!-~]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0));
+  }
+  return s
+    .replace(/\u3000/g, " ")
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+/** 逐行去除前後空白、去除空行、去重複行與排序。 */
+export function cleanAndSortLines(text, opts = {}) {
+  let lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (opts.trim !== false) lines = lines.map((l) => l.trim());
+  if (opts.dropEmpty !== false) lines = lines.filter((l) => l.length > 0);
+  const beforeCount = lines.length;
+  if (opts.dedupe) {
+    const seen = new Set();
+    lines = lines.filter((l) => {
+      const k = opts.caseInsensitive ? l.toLowerCase() : l;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+  if (opts.sort === "asc") lines = [...lines].sort((a, b) => a.localeCompare(b, "zh-Hant"));
+  else if (opts.sort === "desc") lines = [...lines].sort((a, b) => b.localeCompare(a, "zh-Hant"));
+  else if (opts.sort === "reverse") lines = [...lines].reverse();
+
+  return {
+    output: lines.join("\n"),
+    beforeCount,
+    afterCount: lines.length,
+    removedCount: Math.max(0, beforeCount - lines.length),
+  };
+}
+
+const _MIME_TO_EXT = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/svg+xml": "svg",
+  "image/x-icon": "ico",
+  "image/bmp": "bmp",
+  "application/pdf": "pdf",
+  "audio/wav": "wav",
+  "audio/mpeg": "mp3",
+  "text/plain": "txt",
+  "application/json": "json",
+};
+
+/** 解析 data:<mime>;base64,<payload> 字串並回傳型別、建議副檔名與精確位元組長度估算。 */
+export function parseDataUriMeta(rawUri) {
+  const s = String(rawUri || "").trim();
+  const m = s.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?(;base64)?,([\s\S]*)$/i);
+  if (!m) throw new Error("不是有效的 Data-URI 格式（應以 data:<mime>;base64,... 開頭）。");
+  const mime = (m[1] || "application/octet-stream").toLowerCase().trim();
+  const isBase64 = Boolean(m[2]);
+  const payload = m[3].replace(/\s+/g, "");
+  const pad = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+  const byteEstimate = isBase64 ? Math.max(0, Math.floor((payload.length * 3) / 4) - pad) : payload.length;
+  const ext = _MIME_TO_EXT[mime] || "bin";
+  return { mime, isBase64, payload, byteEstimate, ext };
+}

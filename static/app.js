@@ -1092,7 +1092,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=16");
+        const mod = await import("./toolbox.js?v=17");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2580,6 +2580,7 @@ function syncPdfToolUi() {
   $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
   $("#pt-opt-stamp")?.classList.toggle("hidden", tool !== "sign_stamp");
   $("#pt-opt-redact")?.classList.toggle("hidden", tool !== "redact_text");
+  $("#pt-opt-edit-meta")?.classList.toggle("hidden", tool !== "edit_meta");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -2802,6 +2803,12 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   if (tool === "redact_text") {
     fd.append("redact_terms", $("#pt-redact-terms")?.value.trim() || "");
     fd.append("redact_auto_pii", $("#pt-redact-pii")?.checked ? "true" : "false");
+  }
+  if (tool === "edit_meta") {
+    fd.append("meta_title", $("#pt-meta-title")?.value.trim() || "");
+    fd.append("meta_author", $("#pt-meta-author")?.value.trim() || "");
+    fd.append("meta_subject", $("#pt-meta-subject")?.value.trim() || "");
+    fd.append("meta_keywords", $("#pt-meta-keywords")?.value.trim() || "");
   }
 
   try {
