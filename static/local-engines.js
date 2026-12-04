@@ -1132,12 +1132,28 @@ export async function processAudioToWavLocally(file, options = {}) {
   };
 }
 
-/** 主工作台語音轉 WAV 本地分流（零 VPS 負擔）。 */
+export function parseTimecodeToSeconds(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return null;
+  const parts = txt.split(":").map((s) => Number(s));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+/** 主工作台語音轉 WAV 本地分流（零 VPS 負擔，支援剪輯與響度峰值正規化）。 */
 export async function processAudioJobLocally(item) {
   const preset = AUDIO_PRESET_LOCAL[item.preset] || AUDIO_PRESET_LOCAL.balanced;
+  const trimStart = parseTimecodeToSeconds(item.trimStart);
+  const trimEnd = parseTimecodeToSeconds(item.trimEnd);
   const res = await processAudioToWavLocally(item.file, {
     sampleRate: preset.sampleRate,
     mono: preset.mono,
+    trimStart: trimStart ?? 0,
+    trimEnd: trimEnd ?? "",
+    normalize: Boolean(item.audioNormalize),
   });
 
   const stem = item.name.replace(/\.[^.]+$/, "");
@@ -1147,6 +1163,11 @@ export async function processAudioJobLocally(item) {
   const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
 
   recordLocalSavings(item.file.size);
+
+  const noteParts = [preset.label, `片長 ${res.duration.toFixed(1)}s`];
+  if (trimStart != null || trimEnd != null) noteParts.push("已剪輯");
+  if (item.audioNormalize) noteParts.push("已正規化音量");
+  noteParts.push("零上傳不扣額度");
 
   return {
     id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
@@ -1162,7 +1183,7 @@ export async function processAudioJobLocally(item) {
     output_size: res.blob.size,
     delta_pct: deltaPct,
     engine_used: "瀏覽器 Web Audio（本地零上傳）",
-    note: `${preset.label} · 片長 ${res.duration.toFixed(1)}s · 零上傳不扣額度`,
+    note: noteParts.join(" · "),
     created_at: Date.now() / 1000,
     blobUrl,
     blob: res.blob,

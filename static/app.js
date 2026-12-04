@@ -9,7 +9,7 @@ import {
   processAudioJobLocally,
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
-} from "./local-engines.js?v=2";
+} from "./local-engines.js?v=3";
 
 const FORMAT_CATALOG = {
   document: {
@@ -37,6 +37,7 @@ const FORMAT_CATALOG = {
     inputs: ["m4a", "caf", "aac", "mp3", "wav", "ogg", "opus", "flac", "aiff", "aif", "amr", "wma"],
     outputs: ["mp3", "m4a", "opus", "ogg", "wav", "aac", "flac", "caf", "aiff"],
     presets: [
+      { value: "copy", label: "無損剪輯／不重編碼（近零 CPU）" },
       { value: "high", label: "高音質 192k" },
       { value: "balanced", label: "均衡 128k" },
       { value: "voice", label: "語音壓縮 64k 單聲道" },
@@ -46,7 +47,7 @@ const FORMAT_CATALOG = {
   video: {
     label: "影片",
     inputs: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "wmv", "ts", "mpeg", "mpg", "3gp"],
-    outputs: ["mp4", "webm", "mov", "mkv", "gif", "webp", "mp3", "m4a", "opus", "wav"],
+    outputs: ["mp4", "webm", "mov", "mkv", "gif", "webp", "jpg", "mp3", "m4a", "opus", "wav"],
     presets: [
       { value: "remux", label: "極速無損換殼（近零 CPU）" },
       { value: "high", label: "高畫質 1080p" },
@@ -272,6 +273,7 @@ function canRunInBrowser(item) {
   if (item.category === "audio") {
     if (!state.clientCaps.webAudio) return false;
     if (!BROWSER_DEC_AUD_EXTS.has(item.ext)) return false;
+    if (Number(item.audioSpeed || 1) !== 1 || item.preset === "copy") return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
     return tgt === "wav";
   }
@@ -280,6 +282,9 @@ function canRunInBrowser(item) {
     if (!item.localVideoWebm) return false;
     if (!state.clientCaps.videoRecorderMime) return false;
     if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
+    if (Number(item.videoRotate || 0) !== 0 || Number(item.videoSpeed || 1) !== 1 || Number(item.targetSizeMb || 0) > 0) {
+      return false;
+    }
     const tgt = item.action === "compress" ? item.normExt : item.target;
     return tgt === "webm";
   }
@@ -1191,6 +1196,11 @@ function addFilesToStaging(files) {
       trimStart: "",
       trimEnd: "",
       muteVideo: false,
+      videoRotate: 0,
+      videoSpeed: 1,
+      targetSizeMb: 0,
+      audioNormalize: false,
+      audioSpeed: 1,
       localVideoWebm: false,
       mediaMeta: null,
     };
@@ -1269,6 +1279,8 @@ function renderStaging() {
             suffix = `（OCR / AI 轉 Word${!pol.allow_ocr && !isLLMReady() ? "・需登入" : ""}）`;
           } else if (item.category === "video" && ["mp3", "m4a", "opus", "wav"].includes(o)) {
             suffix = "（提取音軌・近零 CPU）";
+          } else if (item.category === "video" && o === "jpg") {
+            suffix = "（3×3 分鏡縮圖海報）";
           } else if (item.category === "video" && (o === "gif" || o === "webp")) {
             suffix = "（動態圖片）";
           }
@@ -1335,8 +1347,33 @@ function renderStaging() {
           `
           : "";
 
+      const audioExtras =
+        item.category === "audio"
+          ? `
+            <span class="trim-group">
+              <span>剪輯</span>
+              <input type="text" class="text-input mono trim-input" data-uid="${item.uid}" data-field="trimStart" value="${escapeHtml(item.trimStart)}" placeholder="00:00" title="開始時間（秒或 MM:SS）" />
+              <span>–</span>
+              <input type="text" class="text-input mono trim-input" data-uid="${item.uid}" data-field="trimEnd" value="${escapeHtml(item.trimEnd)}" placeholder="結束" title="結束時間（秒或 MM:SS）" />
+            </span>
+            <select class="select-input select-sm" data-uid="${item.uid}" data-field="audioSpeed" aria-label="語音倍速">
+              <option value="1" ${Number(item.audioSpeed || 1) === 1 ? "selected" : ""}>原速 1x</option>
+              <option value="0.75" ${Number(item.audioSpeed) === 0.75 ? "selected" : ""}>慢速 0.75x</option>
+              <option value="1.25" ${Number(item.audioSpeed) === 1.25 ? "selected" : ""}>加速 1.25x</option>
+              <option value="1.5" ${Number(item.audioSpeed) === 1.5 ? "selected" : ""}>加速 1.5x</option>
+              <option value="2" ${Number(item.audioSpeed) === 2 ? "selected" : ""}>加速 2.0x</option>
+            </select>
+            <label class="inline-check" title="自動均衡過小聲的語音錄音與 Podcast 音量">
+              <input type="checkbox" data-uid="${item.uid}" data-field="audioNormalize" ${item.audioNormalize ? "checked" : ""} />
+              <span>音量均衡</span>
+            </label>
+          `
+          : "";
+
       const effVidTarget = item.action === "compress" ? item.normExt : item.target;
       const isVidAudioOnly = item.category === "video" && ["mp3", "m4a", "opus", "wav"].includes(effVidTarget);
+      const isVidPoster = item.category === "video" && effVidTarget === "jpg";
+      const isVidContainer = item.category === "video" && ["mp4", "webm", "mov", "mkv"].includes(effVidTarget);
       const canOfferLocalWebm =
         item.category === "video" &&
         effVidTarget === "webm" &&
@@ -1348,13 +1385,44 @@ function renderStaging() {
         item.category === "video"
           ? `
             ${
-              !isVidAudioOnly
+              !isVidAudioOnly && !isVidPoster
                 ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="maxHeight" aria-label="影片解析度上限">
                     <option value="0" ${item.maxHeight === 0 ? "selected" : ""}>跟隨等級解析度</option>
                     <option value="1080" ${item.maxHeight === 1080 ? "selected" : ""}>≤ 1080p</option>
                     <option value="720" ${item.maxHeight === 720 ? "selected" : ""}>≤ 720p</option>
                     <option value="480" ${item.maxHeight === 480 ? "selected" : ""}>≤ 480p</option>
                     <option value="360" ${item.maxHeight === 360 ? "selected" : ""}>≤ 360p</option>
+                  </select>`
+                : ""
+            }
+            ${
+              isVidContainer
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="targetSizeMb" aria-label="目標檔案大小">
+                    <option value="0" ${Number(item.targetSizeMb || 0) === 0 ? "selected" : ""}>不限大小</option>
+                    <option value="8" ${Number(item.targetSizeMb) === 8 ? "selected" : ""}>壓至 ≤ 8 MB（Discord）</option>
+                    <option value="15" ${Number(item.targetSizeMb) === 15 ? "selected" : ""}>壓至 ≤ 15 MB</option>
+                    <option value="25" ${Number(item.targetSizeMb) === 25 ? "selected" : ""}>壓至 ≤ 25 MB（Email）</option>
+                    <option value="50" ${Number(item.targetSizeMb) === 50 ? "selected" : ""}>壓至 ≤ 50 MB</option>
+                  </select>`
+                : ""
+            }
+            ${
+              !isVidAudioOnly
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="videoRotate" aria-label="影片旋轉">
+                    <option value="0" ${Number(item.videoRotate || 0) === 0 ? "selected" : ""}>不旋轉</option>
+                    <option value="90" ${Number(item.videoRotate) === 90 ? "selected" : ""}>旋轉 90°</option>
+                    <option value="180" ${Number(item.videoRotate) === 180 ? "selected" : ""}>旋轉 180°</option>
+                    <option value="270" ${Number(item.videoRotate) === 270 ? "selected" : ""}>逆時針 90°</option>
+                  </select>`
+                : ""
+            }
+            ${
+              !isVidPoster
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="videoSpeed" aria-label="影片倍速">
+                    <option value="1" ${Number(item.videoSpeed || 1) === 1 ? "selected" : ""}>原速 1x</option>
+                    <option value="0.5" ${Number(item.videoSpeed) === 0.5 ? "selected" : ""}>慢動作 0.5x</option>
+                    <option value="1.5" ${Number(item.videoSpeed) === 1.5 ? "selected" : ""}>快轉 1.5x</option>
+                    <option value="2" ${Number(item.videoSpeed) === 2 ? "selected" : ""}>縮時 2.0x</option>
                   </select>`
                 : ""
             }
@@ -1365,7 +1433,7 @@ function renderStaging() {
               <input type="text" class="text-input mono trim-input" data-uid="${item.uid}" data-field="trimEnd" value="${escapeHtml(item.trimEnd)}" placeholder="結束" title="結束時間（秒或 MM:SS）" />
             </span>
             ${
-              !isVidAudioOnly && effVidTarget !== "gif" && effVidTarget !== "webp"
+              isVidContainer
                 ? `<label class="inline-check">
                     <input type="checkbox" data-uid="${item.uid}" data-field="muteVideo" ${item.muteVideo ? "checked" : ""} />
                     <span>靜音</span>
@@ -1422,6 +1490,7 @@ function renderStaging() {
             }
             ${docPdfWordExtras}
             ${imageExtras}
+            ${audioExtras}
             ${videoExtras}
           </div>
         </div>
@@ -1447,10 +1516,14 @@ $("#staging-list").addEventListener("change", (e) => {
     item.docEnhance = el.checked;
   } else if (field === "muteVideo") {
     item.muteVideo = el.checked;
+  } else if (field === "audioNormalize") {
+    item.audioNormalize = el.checked;
   } else if (field === "localVideoWebm") {
     item.localVideoWebm = el.checked;
-  } else if (field === "maxDim" || field === "rotateDeg" || field === "maxHeight") {
+  } else if (field === "maxDim" || field === "rotateDeg" || field === "maxHeight" || field === "videoRotate") {
     item[field] = Number(el.value) || 0;
+  } else if (field === "audioSpeed" || field === "videoSpeed" || field === "targetSizeMb") {
+    item[field] = Number(el.value) || (field === "targetSizeMb" ? 0 : 1);
   } else if (field === "trimStart" || field === "trimEnd") {
     item[field] = el.value.trim();
     return;
@@ -1734,11 +1807,20 @@ $("#start-btn").addEventListener("click", async () => {
     formData.append("doc_enhance", item.docEnhance ? "true" : "false");
     formData.append("strip_exif", item.stripExif ? "true" : "false");
     formData.append("pdf_mode", item.pdfMode || "auto");
+    if (item.category === "audio") {
+      formData.append("trim_start", item.trimStart || "");
+      formData.append("trim_end", item.trimEnd || "");
+      formData.append("audio_normalize", item.audioNormalize ? "true" : "false");
+      formData.append("audio_speed", String(item.audioSpeed || 1));
+    }
     if (item.category === "video") {
       formData.append("max_height", String(item.maxHeight || 0));
       formData.append("trim_start", item.trimStart || "");
       formData.append("trim_end", item.trimEnd || "");
       formData.append("mute_video", item.muteVideo ? "true" : "false");
+      formData.append("video_rotate", String(item.videoRotate || 0));
+      formData.append("video_speed", String(item.videoSpeed || 1));
+      formData.append("target_size_mb", String(item.targetSizeMb || 0));
     }
     // 僅在使用者有填寫個人 BYOK 金鑰且身分允許時傳送；留空則由後端決定是否套用伺服器預設大模型
     if (item.pdfMode === "llm" && hasByokLLM()) {

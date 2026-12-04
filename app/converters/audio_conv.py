@@ -15,11 +15,14 @@ from app.queue_manager import JobCancelledError, JobRecord
 from app.runtime_config import runtime_config
 
 AUDIO_PRESETS: dict[str, dict[str, Any]] = {
+    "copy": {"bitrate": "192k", "sample_rate": 44100, "mono": False, "label": "無損剪輯／不重編碼（近零 CPU）"},
     "high": {"bitrate": "192k", "sample_rate": 44100, "mono": False, "label": "高音質 192k"},
     "balanced": {"bitrate": "128k", "sample_rate": 44100, "mono": False, "label": "均衡 128k"},
     "voice": {"bitrate": "64k", "sample_rate": 24000, "mono": True, "label": "語音壓縮 64k 單聲道"},
     "tiny": {"bitrate": "32k", "sample_rate": 16000, "mono": True, "label": "極致語音 32k 單聲道"},
 }
+
+ALLOWED_AUDIO_SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 OPUS_ALLOWED_RATES = (8000, 12000, 16000, 24000, 48000)
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
@@ -111,6 +114,16 @@ def _probe_audio_duration(ffmpeg_bin: str, src: Path) -> float | None:
     return None
 
 
+def _clamp_audio_speed(raw_speed: Any) -> float:
+    try:
+        val = float(raw_speed if raw_speed not in (None, "") else 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    if val < 0.5 or val > 2.0:
+        raise ValueError("語音倍速僅支援 0.5x 至 2.0x 之間。")
+    return round(val, 2)
+
+
 def _build_ffmpeg_args(
     ffmpeg_bin: str,
     src: Path,
@@ -122,6 +135,11 @@ def _build_ffmpeg_args(
     *,
     preset_key: str = "balanced",
     with_progress: bool = False,
+    trim_start: float | None = None,
+    trim_end: float | None = None,
+    audio_normalize: bool = False,
+    audio_speed: float = 1.0,
+    stream_copy: bool = False,
 ) -> tuple[list[str], str]:
     cmd = [
         ffmpeg_bin,
@@ -135,14 +153,39 @@ def _build_ffmpeg_args(
     if with_progress:
         cmd += ["-nostats", "-progress", "pipe:1"]
 
+    if trim_start is not None and trim_start > 0:
+        cmd += ["-ss", f"{trim_start:.3f}"]
+
     cmd += [
         "-i",
         str(src),
         "-vn",  # 僅處理音軌，忽略異常封面軌導致封裝失敗
     ]
 
+    if trim_end is not None:
+        dur = trim_end - (trim_start or 0.0)
+        if dur <= 0:
+            raise ValueError("剪輯結束時間必須大於開始時間。")
+        cmd += ["-t", f"{dur:.3f}"]
+
+    if stream_copy:
+        cmd += ["-c:a", "copy"]
+        if target_ext == "m4a":
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(str(dst))
+        return cmd, "無損串流剪輯（未重編碼，零音質損失且近零 CPU）"
+
     note = ""
     kbps = _parse_kbps(bitrate)
+
+    af_filters: list[str] = []
+    if audio_normalize:
+        # 單次掃描動態響度均衡（較雙次 loudnorm 省 60% CPU，適合 1C1G）
+        af_filters.append("dynaudnorm=f=150:g=15")
+    if abs(audio_speed - 1.0) >= 0.01:
+        af_filters.append(f"atempo={audio_speed:.2f}")
+    if af_filters:
+        cmd += ["-af", ",".join(af_filters)]
 
     if mono:
         cmd += ["-ac", "1"]
@@ -337,6 +380,8 @@ def _run_ffmpeg_with_progress(
 
 
 def process_audio(job: JobRecord) -> dict[str, Any]:
+    from app.converters.video_conv import parse_timecode
+
     ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
         raise RuntimeError("找不到 FFmpeg 執行檔，無法處理語音檔案。")
@@ -350,6 +395,14 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     mono = bool(opts.get("mono")) if opts.get("mono") is not None else bool(preset["mono"])
     is_compress = job.action == "compress"
 
+    trim_start = parse_timecode(opts.get("trim_start"))
+    trim_end = parse_timecode(opts.get("trim_end"))
+    if trim_end is not None and trim_end <= (trim_start or 0.0):
+        raise ValueError("剪輯結束時間必須大於開始時間。")
+    audio_normalize = bool(opts.get("audio_normalize", False))
+    audio_speed = _clamp_audio_speed(opts.get("audio_speed"))
+
+    source_ext = normalize_ext(job.source_ext)
     target_ext = normalize_ext(job.target_ext)
     auto_promoted = ""
     if target_ext not in AUDIO_OUTPUT_EXTS:
@@ -359,16 +412,34 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         else:
             raise ValueError(f"不支援的目標語音格式：.{target_ext}")
 
+    can_stream_copy = (
+        preset_key == "copy"
+        and not is_compress
+        and target_ext == source_ext
+        and not mono
+        and not audio_normalize
+        and abs(audio_speed - 1.0) < 0.01
+    )
+
     stem = Path(job.original_filename).stem
-    suffix_tag = "_compressed" if is_compress and target_ext == normalize_ext(job.source_ext) else ""
+    suffix_tag = "_compressed" if is_compress and target_ext == source_ext else ""
     output_filename = f"{stem}{suffix_tag}.{target_ext}"
     output_path = job.job_dir / output_filename
 
     src_path = job.input_path
     total_duration = _probe_audio_duration(ffmpeg_bin, src_path)
-    if total_duration:
+    eff_duration = total_duration
+    if trim_start is not None or trim_end is not None:
+        s0 = trim_start or 0.0
+        e0 = trim_end if trim_end is not None else (total_duration or 0.0)
+        if e0 > s0:
+            eff_duration = e0 - s0
+    if eff_duration and abs(audio_speed - 1.0) >= 0.01:
+        eff_duration = eff_duration / audio_speed
+
+    if eff_duration:
         job.progress_pct = 1
-        job.progress_detail = f"音檔總長 {_format_hms(total_duration)} · 準備轉碼"
+        job.progress_detail = f"音檔片段 {_format_hms(eff_duration)} · 準備處理"
 
     cmd, format_note = _build_ffmpeg_args(
         ffmpeg_bin,
@@ -380,10 +451,39 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         mono,
         preset_key=preset_key,
         with_progress=True,
+        trim_start=trim_start,
+        trim_end=trim_end,
+        audio_normalize=audio_normalize,
+        audio_speed=audio_speed,
+        stream_copy=can_stream_copy,
     )
     returncode, stderr_text = _run_ffmpeg_with_progress(
-        cmd, job=job, total_duration=total_duration
+        cmd, job=job, total_duration=eff_duration
     )
+
+    # 若無損串流剪輯因封裝邊界失敗，自動無縫退回標準低載重編碼
+    used_stream_copy = can_stream_copy and returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0
+    if can_stream_copy and not used_stream_copy:
+        output_path.unlink(missing_ok=True)
+        cmd_fb, format_note = _build_ffmpeg_args(
+            ffmpeg_bin,
+            src_path,
+            output_path,
+            target_ext,
+            bitrate,
+            sample_rate,
+            mono,
+            preset_key="high",
+            with_progress=True,
+            trim_start=trim_start,
+            trim_end=trim_end,
+            audio_normalize=audio_normalize,
+            audio_speed=audio_speed,
+            stream_copy=False,
+        )
+        returncode, stderr_text = _run_ffmpeg_with_progress(
+            cmd_fb, job=job, total_duration=eff_duration
+        )
 
     # 若在 macOS 上遇到極少見的 Apple 專屬編碼 CAF/M4A 導致 FFmpeg 無法直接解碼，自動嘗試 afconvert 中繼轉 WAV
     if returncode != 0 and shutil.which("afconvert"):
@@ -406,9 +506,14 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
                 mono,
                 preset_key=preset_key,
                 with_progress=True,
+                trim_start=trim_start,
+                trim_end=trim_end,
+                audio_normalize=audio_normalize,
+                audio_speed=audio_speed,
+                stream_copy=False,
             )
             returncode, stderr_text = _run_ffmpeg_with_progress(
-                cmd2, job=job, total_duration=total_duration
+                cmd2, job=job, total_duration=eff_duration
             )
             intermediate_wav.unlink(missing_ok=True)
 
@@ -420,12 +525,24 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     notes = [format_note] if format_note else [preset["label"]]
     if auto_promoted:
         notes.insert(0, auto_promoted)
-    if mono and "單聲道" not in " ".join(notes):
+    if trim_start is not None or trim_end is not None:
+        notes.append("已套用片段剪輯")
+    if audio_normalize:
+        notes.append("已套用響度均衡")
+    if abs(audio_speed - 1.0) >= 0.01:
+        notes.append(f"{audio_speed:g}x 倍速")
+    if mono and not used_stream_copy and "單聲道" not in " ".join(notes):
         notes.append("單聲道語音最佳化")
+
+    engine_label = (
+        "FFmpeg 無損串流剪輯 (-c:a copy)"
+        if used_stream_copy
+        else "FFmpeg (單執行緒低載加速模式)"
+    )
 
     return {
         "output_path": output_path,
         "output_filename": output_filename,
-        "engine_used": "FFmpeg (單執行緒低載加速模式)",
+        "engine_used": engine_label,
         "note": " · ".join(n for n in notes if n),
     }

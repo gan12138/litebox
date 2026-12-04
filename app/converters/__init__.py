@@ -54,7 +54,7 @@ VIDEO_INPUT_EXTS = (
     "mpg",
     "3gp",
 )
-VIDEO_OUTPUT_EXTS = ("mp4", "webm", "mov", "mkv", "gif", "webp", "mp3", "m4a", "opus", "wav")
+VIDEO_OUTPUT_EXTS = ("mp4", "webm", "mov", "mkv", "gif", "webp", "jpg", "mp3", "m4a", "opus", "wav")
 
 DOC_INPUT_EXTS = ("pdf", "doc", "docx", "ppt", "pptx", "txt", "csv", "html", "htm")
 DOC_OUTPUT_EXTS = ("pdf", "docx", "doc", "pptx", "ppt", "txt")

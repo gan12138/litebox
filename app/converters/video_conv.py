@@ -27,6 +27,7 @@ from app.runtime_config import runtime_config
 
 VIDEO_AUDIO_EXTRACT_EXTS = ("mp3", "m4a", "opus", "wav")
 VIDEO_ANIM_EXTS = ("gif", "webp")
+VIDEO_POSTER_EXTS = ("jpg",)
 VIDEO_CONTAINER_EXTS = ("mp4", "webm", "mov", "mkv")
 
 VIDEO_PRESETS: dict[str, dict[str, Any]] = {
@@ -223,11 +224,16 @@ def can_fast_remux(
     preset_key: str,
     max_height: int,
     video_fps: int,
+    video_rotate: int = 0,
+    video_speed: float = 1.0,
+    target_size_mb: float = 0.0,
 ) -> bool:
     """判斷是否可直接走無損串流拷貝（`-c copy`），在 1C1G VPS 上節省 98% 以上 CPU。"""
     if target_ext not in VIDEO_CONTAINER_EXTS:
         return False
     if is_compress or max_height > 0 or video_fps > 0:
+        return False
+    if video_rotate != 0 or abs(video_speed - 1.0) >= 0.01 or target_size_mb > 0:
         return False
     if preset_key != "remux":
         return False
@@ -238,6 +244,62 @@ def can_fast_remux(
     if probe.has_audio and probe.audio_codec and probe.audio_codec not in _REMUX_COMPAT_AUDIO.get(target_ext, set()):
         return False
     return True
+
+
+def _clamp_video_rotate(raw: Any) -> int:
+    deg = int(raw or 0) % 360
+    if deg not in (0, 90, 180, 270):
+        raise ValueError("影片旋轉角度僅支援 0°、90°、180° 或 270°。")
+    return deg
+
+
+def _clamp_video_speed(raw: Any) -> float:
+    try:
+        val = float(raw if raw not in (None, "") else 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    if val < 0.5 or val > 2.0:
+        raise ValueError("影片倍速僅支援 0.5x 至 2.0x 之間。")
+    return round(val, 2)
+
+
+def _clamp_target_size_mb(raw: Any) -> float:
+    try:
+        val = float(raw if raw not in (None, "") else 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if val <= 0:
+        return 0.0
+    if val < 0.5 or val > 500.0:
+        raise ValueError("目標檔案大小僅支援 0.5 MB 至 500 MB。")
+    return round(val, 2)
+
+
+def _compute_target_bitrate_kbps(
+    target_size_mb: float,
+    eff_duration: float,
+    *,
+    mute_video: bool,
+    default_audio_kbps: int,
+) -> tuple[int, int, bool]:
+    """依目標 MB 與有效片長計算單通 VBV 視訊與音訊碼率，回傳 (video_kbps, audio_kbps, force_mono)。"""
+    safe_dur = max(1.0, float(eff_duration))
+    # 預留 7% 給封裝表頭與 VBV 波動，確保最終檔案幾乎不超過目標大小
+    total_kbps = int((target_size_mb * 1024 * 1024 * 8 * 0.93) / (safe_dur * 1000))
+    if mute_video:
+        audio_kbps = 0
+        force_mono = False
+    elif total_kbps < 260:
+        audio_kbps = 32
+        force_mono = True
+    elif total_kbps < 650:
+        audio_kbps = 64
+        force_mono = True
+    else:
+        audio_kbps = min(default_audio_kbps, 128)
+        force_mono = False
+    video_kbps = max(80, min(6000, total_kbps - audio_kbps))
+    return video_kbps, audio_kbps, force_mono
 
 
 def _run_ffmpeg_video(
@@ -383,6 +445,11 @@ def build_video_ffmpeg_cmd(
     trim_start: float | None = None,
     trim_end: float | None = None,
     remux: bool = False,
+    video_rotate: int = 0,
+    video_speed: float = 1.0,
+    target_size_mb: float = 0.0,
+    eff_duration: float | None = None,
+    has_audio: bool = True,
 ) -> tuple[list[str], str, str]:
     """建構 1C1G 低載最佳化 FFmpeg 命令列，回傳 `(cmd, engine_label, note)`。"""
     preset = VIDEO_PRESETS.get(preset_key, VIDEO_PRESETS["balanced"])
@@ -402,9 +469,19 @@ def build_video_ffmpeg_cmd(
     ]
     cmd += pre_trim + ["-i", str(src)] + post_trim
 
+    rot_filter = ""
+    if video_rotate == 90:
+        rot_filter = "transpose=1"
+    elif video_rotate == 180:
+        rot_filter = "hflip,vflip"
+    elif video_rotate == 270:
+        rot_filter = "transpose=2"
+
     # 1. 影片抽音軌（極低耗能）
     if target_ext in VIDEO_AUDIO_EXTRACT_EXTS:
         cmd += ["-vn"]
+        if abs(video_speed - 1.0) >= 0.01:
+            cmd += ["-af", f"atempo={video_speed:.2f}"]
         if preset["mono"]:
             cmd += ["-ac", "1"]
         if target_ext == "mp3":
@@ -416,7 +493,29 @@ def build_video_ffmpeg_cmd(
         elif target_ext == "wav":
             cmd += ["-c:a", "pcm_s16le"]
         cmd.append(str(dst))
-        return cmd, "FFmpeg 音軌極速提取（近零 CPU）", f"已自影片提取 .{target_ext.upper()} 音訊"
+        note = f"已自影片提取 .{target_ext.upper()} 音訊"
+        if abs(video_speed - 1.0) >= 0.01:
+            note += f" · {video_speed:g}x 倍速"
+        return cmd, "FFmpeg 音軌極速提取（近零 CPU）", note
+
+    # 1.5 影片分鏡九宮格縮圖海報（.JPG，單次掃描極省 CPU）
+    if target_ext in VIDEO_POSTER_EXTS:
+        dur = eff_duration if (eff_duration and eff_duration > 0) else 9.0
+        vf_chain: list[str] = []
+        if rot_filter:
+            vf_chain.append(rot_filter)
+        if dur >= 1.8:
+            # 均勻抽取約 9 張畫面並拼成 3x3 分鏡海報（每格寬 400px，總寬 1200px）
+            sample_fps = max(0.02, min(5.0, 9.0 / dur))
+            vf_chain.append(f"fps={sample_fps:.4f}")
+            vf_chain.append("scale=400:-2:flags=lanczos")
+            vf_chain.append("tile=3x3:padding=6:margin=8:color=0x111827")
+            poster_note = "3×3 影片分鏡縮圖海報（1200px 寬）"
+        else:
+            vf_chain.append("scale='min(1280,iw)':-2:flags=lanczos")
+            poster_note = "影片高清封面截圖（片長過短自動取首幀）"
+        cmd += ["-an", "-vf", ",".join(vf_chain), "-frames:v", "1", "-q:v", "3", str(dst)]
+        return cmd, "FFmpeg 影片分鏡縮圖引擎（低載）", poster_note
 
     # 2. 無損極速換殼（Stream Copy）
     if remux and target_ext in VIDEO_CONTAINER_EXTS:
@@ -437,19 +536,36 @@ def build_video_ffmpeg_cmd(
     if target_ext == "gif":
         fps = max(5, min(20, video_fps if video_fps > 0 else int(preset["gif_fps"])))
         width = max(160, min(800, max_height if max_height > 0 else int(preset["gif_width"])))
+        pre_vf: list[str] = []
+        if abs(video_speed - 1.0) >= 0.01:
+            pre_vf.append(f"setpts=PTS/{video_speed:.3f}")
+        if rot_filter:
+            pre_vf.append(rot_filter)
+        pre_vf.append(f"fps={fps}")
+        pre_vf.append(f"scale='min({width},iw)':-1:flags=lanczos")
         vf = (
-            f"fps={fps},scale='min({width},iw)':-1:flags=lanczos,"
-            "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];"
+            ",".join(pre_vf)
+            + ",split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];"
             "[s1][p]paletteuse=dither=bayer:bayer_scale=3"
         )
         cmd += ["-an", "-vf", vf, "-loop", "0", str(dst)]
-        return cmd, "FFmpeg 智慧調色盤 GIF 引擎", f"動態 GIF（{fps} fps · 寬度 ≤ {width}px）"
+        note = f"動態 GIF（{fps} fps · 寬度 ≤ {width}px）"
+        if abs(video_speed - 1.0) >= 0.01:
+            note += f" · {video_speed:g}x 倍速"
+        return cmd, "FFmpeg 智慧調色盤 GIF 引擎", note
 
     # 4. 動態 WebP（體積通常較 GIF 減少 60–80%）
     if target_ext == "webp":
         fps = max(5, min(24, video_fps if video_fps > 0 else int(preset["gif_fps"])))
         width = max(160, min(960, max_height if max_height > 0 else int(preset["gif_width"])))
-        vf = f"fps={fps},scale='min({width},iw)':-2:flags=lanczos"
+        pre_vf = []
+        if abs(video_speed - 1.0) >= 0.01:
+            pre_vf.append(f"setpts=PTS/{video_speed:.3f}")
+        if rot_filter:
+            pre_vf.append(rot_filter)
+        pre_vf.append(f"fps={fps}")
+        pre_vf.append(f"scale='min({width},iw)':-2:flags=lanczos")
+        vf = ",".join(pre_vf)
         cmd += [
             "-an",
             "-vf",
@@ -464,11 +580,35 @@ def build_video_ffmpeg_cmd(
             str(preset["webp_q"]),
             str(dst),
         ]
-        return cmd, "FFmpeg 動態 WebP 引擎", f"動態 WebP（{fps} fps · 寬度 ≤ {width}px）"
+        note = f"動態 WebP（{fps} fps · 寬度 ≤ {width}px）"
+        if abs(video_speed - 1.0) >= 0.01:
+            note += f" · {video_speed:g}x 倍速"
+        return cmd, "FFmpeg 動態 WebP 引擎", note
 
     # 5. 標準影片轉碼／壓縮（MP4 / MOV / MKV / WebM）
     eff_max_h = max_height if max_height > 0 else int(preset["max_height"])
+    target_v_kbps = 0
+    default_aud_kbps = int(str(preset["audio_bitrate"]).rstrip("k") or 96)
+    eff_aud_kbps = default_aud_kbps
+    eff_mono = bool(preset["mono"])
+    eff_mute = mute_video or (not has_audio)
+    if target_size_mb > 0 and eff_duration and eff_duration > 0:
+        target_v_kbps, eff_aud_kbps, force_mono = _compute_target_bitrate_kbps(
+            target_size_mb, eff_duration, mute_video=eff_mute, default_audio_kbps=default_aud_kbps
+        )
+        eff_mono = eff_mono or force_mono
+        # 碼率很低時自動適配解析度以維持清晰不馬賽克
+        if max_height == 0:
+            if target_v_kbps < 260:
+                eff_max_h = min(eff_max_h or 360, 360)
+            elif target_v_kbps < 520:
+                eff_max_h = min(eff_max_h or 480, 480)
+
     vf_parts: list[str] = []
+    if abs(video_speed - 1.0) >= 0.01:
+        vf_parts.append(f"setpts=PTS/{video_speed:.3f}")
+    if rot_filter:
+        vf_parts.append(rot_filter)
     if eff_max_h > 0:
         # 等比例縮放至目標高度以內且長寬均為 2 的倍數（libx264 硬性要求）
         vf_parts.append(f"scale=-2:'min({eff_max_h},ih)'")
@@ -482,36 +622,46 @@ def build_video_ffmpeg_cmd(
 
     cmd += ["-vf", ",".join(vf_parts), "-max_muxing_queue_size", "512"]
 
-    note_parts: list[str] = [preset["label"]]
+    if not eff_mute and abs(video_speed - 1.0) >= 0.01:
+        cmd += ["-af", f"atempo={video_speed:.2f}"]
+
+    note_parts: list[str] = [f"目標 ≤ {target_size_mb:g} MB（VBV {target_v_kbps}k）" if target_v_kbps > 0 else preset["label"]]
     if target_ext in ("mp4", "mov", "mkv"):
         cmd += [
             "-c:v",
             "libx264",
             "-preset",
             preset["x264_preset"],
-            "-crf",
-            str(preset["crf"]),
-            "-pix_fmt",
-            "yuv420p",
         ]
+        if target_v_kbps > 0:
+            cmd += [
+                "-b:v",
+                f"{target_v_kbps}k",
+                "-maxrate",
+                f"{int(target_v_kbps * 1.25)}k",
+                "-bufsize",
+                f"{int(target_v_kbps * 2)}k",
+            ]
+        else:
+            cmd += ["-crf", str(preset["crf"])]
+        cmd += ["-pix_fmt", "yuv420p"]
         if mute_video:
             cmd += ["-an"]
             note_parts.append("已靜音")
         else:
-            cmd += ["-c:a", "aac", "-b:a", preset["audio_bitrate"]]
-            if preset["mono"]:
+            cmd += ["-c:a", "aac", "-b:a", f"{eff_aud_kbps}k"]
+            if eff_mono:
                 cmd += ["-ac", "1"]
         if target_ext in ("mp4", "mov"):
             cmd += ["-movflags", "+faststart"]
     elif target_ext == "webm":
         # 1C1G 採用 VP8 realtime 模式（比 VP9 快近 10 倍，不拖垮單核 CPU）
+        vp8_br = f"{target_v_kbps}k" if target_v_kbps > 0 else preset["vp8_bitrate"]
         cmd += [
             "-c:v",
             "libvpx",
             "-b:v",
-            preset["vp8_bitrate"],
-            "-crf",
-            str(preset["crf"]),
+            vp8_br,
             "-deadline",
             "realtime",
             "-cpu-used",
@@ -519,18 +669,26 @@ def build_video_ffmpeg_cmd(
             "-pix_fmt",
             "yuv420p",
         ]
+        if target_v_kbps > 0:
+            cmd += ["-maxrate", f"{int(target_v_kbps * 1.25)}k", "-bufsize", f"{int(target_v_kbps * 2)}k"]
+        else:
+            cmd += ["-crf", str(preset["crf"])]
         if mute_video:
             cmd += ["-an"]
             note_parts.append("已靜音")
         else:
-            cmd += ["-ar", "48000", "-c:a", "libopus", "-b:a", preset["audio_bitrate"], "-compression_level", "5"]
-            if preset["mono"]:
+            cmd += ["-ar", "48000", "-c:a", "libopus", "-b:a", f"{eff_aud_kbps}k", "-compression_level", "5"]
+            if eff_mono:
                 cmd += ["-ac", "1"]
     else:
         raise ValueError(f"不支援的目標影片格式：.{target_ext}")
 
     if eff_max_h > 0:
         note_parts.append(f"高度 ≤ {eff_max_h}p")
+    if video_rotate != 0:
+        note_parts.append(f"順時針旋轉 {video_rotate}°")
+    if abs(video_speed - 1.0) >= 0.01:
+        note_parts.append(f"{video_speed:g}x 倍速")
     if trim_start is not None or trim_end is not None:
         note_parts.append("已套用片段剪輯")
 
@@ -548,6 +706,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     if preset_key not in VIDEO_PRESETS:
         preset_key = "balanced"
 
+    is_compress = job.action == "compress"
     target_ext = normalize_ext(job.target_ext)
     auto_promoted_note = ""
     if target_ext not in VIDEO_OUTPUT_EXTS:
@@ -557,20 +716,22 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         else:
             raise ValueError(f"不支援的目標影片格式：.{target_ext}")
 
-    is_compress = job.action == "compress"
     if is_compress and preset_key == "remux":
         preset_key = "balanced"
 
     max_height = max(0, min(2160, int(opts.get("max_height") or 0)))
     video_fps = max(0, min(60, int(opts.get("video_fps") or 0)))
     mute_video = bool(opts.get("mute_video", False))
+    video_rotate = _clamp_video_rotate(opts.get("video_rotate"))
+    video_speed = _clamp_video_speed(opts.get("video_speed"))
+    target_size_mb = _clamp_target_size_mb(opts.get("target_size_mb"))
     trim_start = parse_timecode(opts.get("trim_start"))
     trim_end = parse_timecode(opts.get("trim_end"))
 
     src_path = job.input_path
     probe = probe_video_info(ffmpeg_bin, src_path)
 
-    # 計算實際輸出片段預估時長，作為 1C1G 保護與進度條依據
+    # 計算實際輸出片段預估時長，作為 1C1G 保護、目標碼率與進度條依據
     eff_duration = probe.duration
     if trim_start is not None or trim_end is not None:
         start_s = trim_start or 0.0
@@ -579,6 +740,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
             raise ValueError("剪輯結束時間必須大於開始時間。")
         if end_s > start_s:
             eff_duration = end_s - start_s
+    out_duration = (eff_duration / video_speed) if (eff_duration and abs(video_speed - 1.0) >= 0.01) else eff_duration
 
     # 若來源本身是純音訊容器（如瀏覽器錄製的純音訊 .webm），僅允許音訊輸出
     if not probe.has_video and target_ext not in VIDEO_AUDIO_EXTRACT_EXTS:
@@ -588,7 +750,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     if target_ext in VIDEO_AUDIO_EXTRACT_EXTS and probe.has_video and not probe.has_audio:
         raise ValueError("此影片不含音軌（無聲影片），無法提取音訊檔案。")
 
-    # 1C1G 時長安全守衛：重轉碼限制於 video_max_duration_seconds（無損換殼與抽音軌放寬至 3600 秒）
+    # 1C1G 時長安全守衛：重轉碼限制於 video_max_duration_seconds（無損換殼、抽音軌與分鏡縮圖放寬至 3600 秒）
     rt = runtime_config.get()
     max_transcode_dur = int(getattr(rt, "video_max_duration_seconds", 600) or 600)
     use_remux = can_fast_remux(
@@ -598,8 +760,11 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         preset_key=preset_key,
         max_height=max_height,
         video_fps=video_fps,
+        video_rotate=video_rotate,
+        video_speed=video_speed,
+        target_size_mb=target_size_mb,
     )
-    is_light_op = use_remux or (target_ext in VIDEO_AUDIO_EXTRACT_EXTS)
+    is_light_op = use_remux or (target_ext in VIDEO_AUDIO_EXTRACT_EXTS) or (target_ext in VIDEO_POSTER_EXTS)
 
     if eff_duration is not None:
         if target_ext in VIDEO_ANIM_EXTS and eff_duration > MAX_GIF_DURATION_SECONDS:
@@ -614,10 +779,14 @@ def process_video(job: JobRecord) -> dict[str, Any]:
                 f"（目前片段約 {int(eff_duration)} 秒）；可使用「剪輯片段」、改選「極速無損換殼」或請管理員調整上限。"
             )
         job.progress_pct = 1
-        job.progress_detail = f"影片片長 {_format_hms(eff_duration)} · 準備處理"
+        job.progress_detail = f"影片片長 {_format_hms(out_duration or eff_duration)} · 準備處理"
 
     stem = Path(job.original_filename).stem
-    suffix_tag = "_compressed" if is_compress and target_ext == normalize_ext(job.source_ext) else ""
+    suffix_tag = (
+        "_storyboard"
+        if target_ext in VIDEO_POSTER_EXTS
+        else ("_compressed" if is_compress and target_ext == normalize_ext(job.source_ext) else "")
+    )
     output_filename = f"{stem}{suffix_tag}.{target_ext}"
     output_path = job.job_dir / output_filename
 
@@ -633,8 +802,13 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         trim_start=trim_start,
         trim_end=trim_end,
         remux=use_remux,
+        video_rotate=video_rotate,
+        video_speed=video_speed,
+        target_size_mb=target_size_mb,
+        eff_duration=out_duration or eff_duration,
+        has_audio=probe.has_audio,
     )
-    returncode, stderr_text = _run_ffmpeg_video(cmd, job=job, expected_duration=eff_duration)
+    returncode, stderr_text = _run_ffmpeg_video(cmd, job=job, expected_duration=out_duration or eff_duration)
 
     # 若快速無損換殼因罕見封裝參數失敗，自動無縫退回 1C1G 低載重新編碼
     if returncode != 0 and use_remux:
@@ -651,17 +825,29 @@ def process_video(job: JobRecord) -> dict[str, Any]:
             trim_start=trim_start,
             trim_end=trim_end,
             remux=False,
+            video_rotate=video_rotate,
+            video_speed=video_speed,
+            target_size_mb=target_size_mb,
+            eff_duration=out_duration or eff_duration,
         )
         note = f"封裝編碼不相容已自動轉碼 · {note}"
-        returncode, stderr_text = _run_ffmpeg_video(cmd2, job=job, expected_duration=eff_duration)
+        returncode, stderr_text = _run_ffmpeg_video(cmd2, job=job, expected_duration=out_duration or eff_duration)
 
     if returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
         err_tail = (stderr_text or "").strip().splitlines()
         reason = err_tail[-1] if err_tail else "FFmpeg 影片處理失敗"
         raise RuntimeError(f"影片處理失敗：{reason}")
 
-    # 若為單純同格式壓縮（未剪輯、未靜音、未改封裝）且壓縮後反大於原檔，自動保留原檔避免越壓越大
-    no_structural_edit = trim_start is None and trim_end is None and not mute_video and max_height == 0 and video_fps == 0
+    # 若為單純同格式壓縮（未剪輯、未靜音、未改解析度／旋轉／倍速）且壓縮後反大於原檔，自動保留原檔避免越壓越大
+    no_structural_edit = (
+        trim_start is None
+        and trim_end is None
+        and not mute_video
+        and max_height == 0
+        and video_fps == 0
+        and video_rotate == 0
+        and abs(video_speed - 1.0) < 0.01
+    )
     if (
         is_compress
         and no_structural_edit

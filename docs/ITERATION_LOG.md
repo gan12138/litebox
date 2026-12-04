@@ -162,6 +162,26 @@
   4. **JavaScriptCore 跨語言自動化測試（`tests/test_client_js_engines.py`）**：無需啟動瀏覽器即可對全部 `static/*.js` 驗證 ES 語法，並以 Python `zipfile`、`Pillow`、`PyMuPDF` 嚴格解碼驗證 JS 產出的二進位 ZIP、24-bit BMP、Median-Cut PNG8（含透明通道）、PDF 1.4 與多版本 QR 矩陣。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **36/36 通過**（22.31s），靜態快取版本號已同步至 `litebox-shell-v13`。
 
+---
+
+## Stage 10：影音專業進階引擎（無損音訊剪輯／響度均衡／倍速、影片目標大小 VBV／旋轉／倍速／分鏡海報＋舊封裝壓縮修補）
+
+- **時間**：2026-12-05 03:33 (+08:00)
+- **備份分支**：`backup/stage-10-media-pro`
+- **目標**：在維持 1C1G 單執行緒低載前提下，補齊音訊與影片日常高頻剪輯／壓縮需求，並修補潛在舊封裝影片壓縮 Bug。
+- **核心變更**：
+  1. **修補舊封裝影片壓縮 Bug（`app/converters/video_conv.py`）**：修正 `.avi`/`.flv`/`.3gp`/`.wmv`/`.ts` 選擇「僅壓縮」時 `is_compress` 變數於賦值前存取導致 `UnboundLocalError` 的隱藏缺陷，現已穩定自動升格輸出高相容 `.mp4`。
+  2. **音訊無損剪輯、響度均衡與變速（`app/converters/audio_conv.py`, `static/local-engines.js`）**：
+     - 新增 `copy` 預設（「無損剪輯／不重編碼（近零 CPU）」），同格式剪輯直接 `-c:a copy` 毫秒完成並支援失敗自動退回重編碼。
+     - 新增 `audio_normalize`（單通 `dynaudnorm` 動態響度均衡）與 `audio_speed`（0.5x–2.0x `atempo` 原音高變速）。
+     - 同步升級瀏覽器本地 `processAudioJobLocally`，轉 `.wav` 並啟用剪輯／音量均衡時一樣 100% 本地完成、不扣 VPS 額度。
+  3. **影片目標大小 VBV、旋轉、倍速與 3×3 分鏡縮圖海報（`app/converters/video_conv.py`, `app/converters/__init__.py`）**：
+     - 新增 `target_size_mb`（如 ≤ 8 MB Discord / ≤ 25 MB Email），採單通 VBV 碼率預算＋低碼率自適應縮放，免耗時雙通即可精準控檔。
+     - 新增 `video_rotate`（90°/180°/270° 修正直拍倒置）、`video_speed`（0.5x–2.0x 慢動作／縮時，內建無聲影片防護避免 `-af` 報錯）。
+     - 新增影片轉 `.jpg` 產出 3×3 分鏡九宮格縮圖海報（1200px 寬，單次掃描低耗能）。
+  4. **前後端與測試串接（`app/main.py`, `static/app.js`, `tests/test_stage10_media_pro.py`）**：工作台補齊精簡控制項並同步快取版本至 `litebox-shell-v14`。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **38/38 通過**（23.72s）。
+
 
 
 
