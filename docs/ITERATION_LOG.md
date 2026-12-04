@@ -1642,6 +1642,26 @@
   4. **自動化驗證（`tests/test_stage99_client_video_spatial_offload.py`）**：於 JSC 實測 90° 旋轉＋9:16、1:1、長直片 240×2000 雙向限縮（並於測試當場攔截並修正 `computeAspectCropRect()` `{x,y,w,h}` 鍵名映射 bug），同步通過 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：17/17 測試通過（0.70s）。
 
+---
+
+## Stage 100：百階里程碑 — Linux 雙棧 IPv4-mapped IPv6 反代修復、動態 `Retry-After` 與 `litebox purge` CLI
+
+- **時間**：2026-12-05 07:49 (+08:00)
+- **備份分支**：`backup/stage-100-dualstack-auth-and-cli-purge`
+- **目標**：修復 Linux 雙棧監聽下本機反代呈現 `::ffff:127.0.0.1` 導致 `TRUST_PROXY_HEADERS=auto` 失效的隱蔽生產漏洞，並補齊免啟服暫存清理 CLI `litebox purge` 與 URI 安全還原。
+- **核心變更**：
+  1. **雙棧 Linux IPv4-mapped IPv6 反代信任與 IP 歸一化（`app/auth.py`）**：
+     - `_is_trusted_proxy_peer()` 展開 `IPv6Address.ipv4_mapped`，正確識別雙棧容器／本機反代（`::ffff:127.0.0.1`、`::ffff:172.18.0.1`），同時拒絕公網映射位址（`::ffff:8.8.8.8`）；
+     - `_parse_valid_ip()` 將 `::ffff:x.x.x.x` 統一歸一化為標準 IPv4 並剝除 IPv6 `%zone` 後綴，杜絕交替表記繞過訪客限額與限流桶；
+     - `check_login_rate_limit()` 改依視窗內最舊失敗紀錄計算精準動態 `Retry-After` 秒數。
+  2. **新增 `litebox purge [--json]` 與 1C1G Uvicorn／URI 還原加固（`app/cli.py`）**：
+     - 新增 `litebox purge`（支援 `--json`），免啟動 Web 伺服器即可清理全部閒置暫存並修剪 30 日前舊用量紀錄，方便 cron 或 SSH 維運；
+     - `_cmd_db_restore()` 以 `urllib.parse.quote()` 編碼 SQLite 唯讀 URI，支援含 `#` / `%` / `?` 字元的備份檔路徑；
+     - `litebox serve` 補上與 `Dockerfile` 一致的 `timeout_keep_alive=5` 與 `timeout_graceful_shutdown=10`。
+  3. **自動化驗證（`tests/test_stage100_dualstack_auth_and_cli_purge.py`）**：實測雙棧反代解析真實客戶端 IP 與 HTTPS 判定、動態 `Retry-After`、`litebox purge --json` 釋放暫存空間，以及 `snap#1%test.db` 特殊字元路徑完整備份還原。
+- **驗證結果**：13/13 測試通過（1.54s）。
+
+
 
 
 

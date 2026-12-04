@@ -9,6 +9,7 @@ import stat
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -223,7 +224,8 @@ def _cmd_db_restore(*, src_path: str | None, as_json: bool = False) -> int:
     # 1. 驗證備份檔完整性與核心資料表存在
     required_tables = {"users", "system_settings", "daily_usage", "audit_logs"}
     try:
-        conn = sqlite3.connect(f"file:{backup_file}?mode=ro", uri=True, timeout=5.0)
+        uri_path = urllib.parse.quote(str(backup_file), safe="/:")
+        conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=5.0)
         try:
             qc = conn.execute("PRAGMA quick_check;").fetchone()
             if not qc or str(qc[0]).lower() != "ok":
@@ -497,6 +499,35 @@ def _cmd_stats(*, days: int = 7, as_json: bool = False) -> int:
     return 0
 
 
+def _cmd_purge(*, as_json: bool = False) -> int:
+    """離線／排程維運指令：清除全部閒置暫存檔並修剪超過 30 日之舊每日用量紀錄（零啟動 Web 伺服器）。"""
+    from app.runtime_config import db
+    from app.storage import storage_manager
+
+    before_bytes = storage_manager.get_temp_usage_bytes()
+    purged_entries = storage_manager.purge_all()
+    after_bytes = storage_manager.get_temp_usage_bytes()
+    pruned_usage = db.prune_old_usage(keep_days=30)
+    reclaimed_bytes = max(0, before_bytes - after_bytes)
+
+    payload = {
+        "ok": True,
+        "purged_entries": purged_entries,
+        "reclaimed_bytes": reclaimed_bytes,
+        "remaining_temp_bytes": after_bytes,
+        "pruned_usage_rows": pruned_usage,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(
+        f"[OK] 已清理 {purged_entries} 筆暫存目錄／檔案（釋放 {round(reclaimed_bytes / 1024, 1)} KB），"
+        f"並修剪 {pruned_usage} 筆 30 日前過期用量紀錄。"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="litebox",
@@ -507,8 +538,8 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="serve",
-        choices=["serve", "check", "doctor", "stats", "db-backup", "db-restore", "db-optimize"],
-        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；stats：近 N 日用量與安全摘要；db-backup：熱備份資料庫；db-restore：安全驗證並還原備份；db-optimize：資料庫壓實與 WAL 截斷",
+        choices=["serve", "check", "doctor", "stats", "purge", "db-backup", "db-restore", "db-optimize"],
+        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；stats：近 N 日用量與安全摘要；purge：清理閒置暫存與過期紀錄；db-backup：熱備份資料庫；db-restore：安全驗證並還原備份；db-optimize：資料庫壓實與 WAL 截斷",
     )
     parser.add_argument("--host", default=None, help="監聽位址（預設 127.0.0.1，部署 VPS 可設 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None, help="監聽埠號（預設讀 .env PORT 或 8000）")
@@ -530,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_doctor(as_json=args.as_json)
     if args.command == "stats":
         return _cmd_stats(days=args.days, as_json=args.as_json)
+    if args.command == "purge":
+        return _cmd_purge(as_json=args.as_json)
     if args.command == "db-backup":
         return _cmd_db_backup(out_path=args.out, keep=args.keep, as_json=args.as_json)
     if args.command == "db-restore":
@@ -559,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
         port=port,
         workers=1,
         limit_concurrency=20,
+        timeout_keep_alive=5,
+        timeout_graceful_shutdown=10,
         reload=args.reload,
     )
     return 0

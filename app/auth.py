@@ -191,7 +191,7 @@ class AuthManager:
     # ------------------------------------------------------------------
     @staticmethod
     def _is_trusted_proxy_peer(peer_host: str) -> bool:
-        """auto 模式下僅信任來自本機、私網（Docker / 本機反向代理）或測試客戶端的轉發標頭。"""
+        """auto 模式下僅信任來自本機、私網（Docker / 本機反向代理，含雙棧 IPv4-mapped IPv6）或測試客戶端的轉發標頭。"""
         host = (peer_host or "").strip()
         if not host:
             return False
@@ -199,6 +199,8 @@ class AuthManager:
             return True
         try:
             addr = ipaddress.ip_address(host)
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+                addr = addr.ipv4_mapped
             return any(addr in net for net in _TRUSTED_PROXY_NETS)
         except ValueError:
             return False
@@ -209,6 +211,9 @@ class AuthManager:
         # 去除 IPv4:port 後綴（不破壞 IPv6）
         if val.count(":") == 1 and "." in val:
             val = val.split(":", 1)[0]
+        # 去除 IPv6 介面區段後綴（如 fe80::1%eth0）
+        if "%" in val:
+            val = val.split("%", 1)[0]
         return val[:64]
 
     @staticmethod
@@ -217,7 +222,11 @@ class AuthManager:
         if not cleaned:
             return None
         try:
-            return str(ipaddress.ip_address(cleaned))
+            addr = ipaddress.ip_address(cleaned)
+            # 歸一化 IPv4-mapped IPv6（::ffff:1.2.3.4 → 1.2.3.4），杜絕雙表記法繞過訪客限額與限流桶
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+                addr = addr.ipv4_mapped
+            return str(addr)
         except ValueError:
             return None
 
@@ -242,7 +251,7 @@ class AuthManager:
             real_ip = self._parse_valid_ip(request.headers.get("x-real-ip", ""))
             if real_ip:
                 return real_ip
-        return self._clean_ip_str(peer) or "unknown"
+        return self._parse_valid_ip(peer) or self._clean_ip_str(peer) or "unknown"
 
     def _guest_quota_key(self, ip: str) -> str:
         digest = hashlib.sha256(f"{self.cfg.app_secret_key}:{ip}".encode("utf-8")).hexdigest()[:16]
@@ -273,20 +282,26 @@ class AuthManager:
         now = time.time()
         self._prune_window(self._failures, ip, now, RATE_LIMIT_WINDOW_SECONDS)
         if len(self._failures.get(ip, [])) >= RATE_LIMIT_MAX_FAILURES:
+            oldest = self._failures[ip][0]
+            retry_after = max(1, min(RATE_LIMIT_WINDOW_SECONDS, int(oldest + RATE_LIMIT_WINDOW_SECONDS - now) + 1))
             raise HTTPException(
                 status_code=429,
-                detail="登入失敗次數過多，請 5 分鐘後再試。",
-                headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
+                detail="登入失敗次數過多，請稍候數分鐘後再試。",
+                headers={"Retry-After": str(retry_after)},
             )
         acct = (username or "").strip().lower()
         if acct:
             acct_key = f"acct:{acct[:64]}"
             self._prune_window(self._failures, acct_key, now, RATE_LIMIT_WINDOW_SECONDS)
             if len(self._failures.get(acct_key, [])) >= RATE_LIMIT_MAX_ACCOUNT_FAILURES:
+                oldest_a = self._failures[acct_key][0]
+                retry_after_a = max(
+                    1, min(RATE_LIMIT_WINDOW_SECONDS, int(oldest_a + RATE_LIMIT_WINDOW_SECONDS - now) + 1)
+                )
                 raise HTTPException(
                     status_code=429,
-                    detail="此帳號短時間內登入失敗過多，已暫時鎖定保護，請 5 分鐘後再試。",
-                    headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
+                    detail="此帳號短時間內登入失敗過多，已暫時鎖定保護，請稍候數分鐘後再試。",
+                    headers={"Retry-After": str(retry_after_a)},
                 )
         return ip
 
