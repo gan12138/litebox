@@ -20,7 +20,7 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=8";
+} from "./local-engines.js?v=9";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
@@ -510,6 +510,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
             <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
               <label class="toggle-item"><input type="checkbox" id="tb-aud-mono" checked /><span>單聲道</span></label>
               <label class="toggle-item"><input type="checkbox" id="tb-aud-norm" /><span>音量正規化</span></label>
+              <label class="toggle-item" title="自動切除開頭與結尾低於 -38dB 的靜音空白"><input type="checkbox" id="tb-aud-trim-sil" /><span>去前後靜音</span></label>
               <button type="button" id="tb-aud-export" class="btn btn-primary btn-sm">剪輯並下載 .WAV</button>
             </div>
           </div>
@@ -1045,6 +1046,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         sampleRate: Number(container.querySelector("#tb-aud-rate").value) || 24000,
         mono: container.querySelector("#tb-aud-mono").checked,
         normalize: container.querySelector("#tb-aud-norm").checked,
+        trimSilence: container.querySelector("#tb-aud-trim-sil").checked,
       });
       const stem = audFile.name.replace(/\.[^.]+$/, "");
       downloadBlob(res.blob, `${stem}_clip.wav`);

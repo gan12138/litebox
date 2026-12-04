@@ -1120,9 +1120,26 @@ export async function processAudioToWavLocally(file, options = {}) {
   }
 
   const totalDur = decoded.duration;
-  const startSec = Math.max(0, Math.min(totalDur, Number(options.trimStart) || 0));
+  let startSec = Math.max(0, Math.min(totalDur, Number(options.trimStart) || 0));
   const rawEnd = options.trimEnd != null && options.trimEnd !== "" ? Number(options.trimEnd) : totalDur;
-  const endSec = Math.max(startSec + 0.05, Math.min(totalDur, Number.isFinite(rawEnd) ? rawEnd : totalDur));
+  let endSec = Math.max(startSec + 0.05, Math.min(totalDur, Number.isFinite(rawEnd) ? rawEnd : totalDur));
+
+  if (options.trimSilence) {
+    const chArrays = [];
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) chArrays.push(decoded.getChannelData(ch));
+    const sIdx = Math.floor(startSec * decoded.sampleRate);
+    const eIdx = Math.min(decoded.length, Math.ceil(endSec * decoded.sampleRate));
+    const trimmed = findNonSilentRange(chArrays, decoded.sampleRate, {
+      startFrame: sIdx,
+      endFrame: eIdx,
+      thresholdDb: options.silenceThresholdDb ?? -38,
+      padSec: 0.06,
+    });
+    if (trimmed.endFrame > trimmed.startFrame) {
+      startSec = trimmed.startFrame / decoded.sampleRate;
+      endSec = Math.max(startSec + 0.05, trimmed.endFrame / decoded.sampleRate);
+    }
+  }
   const clipDur = Math.max(0.05, endSec - startSec);
 
   const targetRate = Math.max(8000, Math.min(48000, Number(options.sampleRate) || decoded.sampleRate));
@@ -1757,5 +1774,60 @@ export function computeCollageLayout(layoutKey = "2x2", opts = {}) {
     outerPad,
     radius,
     cells,
+  };
+}
+
+// === 純 JS 音訊自動去前後靜音範圍偵測（0% VPS CPU，零 DOM，可測試） ===
+export function findNonSilentRange(channelArrays, sampleRate, opts = {}) {
+  const channels = Array.isArray(channelArrays) && channelArrays.length ? channelArrays : [];
+  if (!channels.length || !channels[0]?.length) {
+    return { startFrame: 0, endFrame: 0, trimmedLeadSec: 0, trimmedTailSec: 0 };
+  }
+  const sr = Math.max(1000, Number(sampleRate) || 44100);
+  const totalLen = channels[0].length;
+  const startBound = Math.max(0, Math.min(totalLen, Math.floor(opts.startFrame ?? 0)));
+  const endBound = Math.max(startBound, Math.min(totalLen, Math.ceil(opts.endFrame ?? totalLen)));
+  const thresholdDb = Number(opts.thresholdDb ?? -38);
+  const threshold = Math.pow(10, thresholdDb / 20);
+  const padFrames = Math.max(0, Math.round((Number(opts.padSec ?? 0.06)) * sr));
+
+  let first = -1;
+  for (let i = startBound; i < endBound; i++) {
+    for (let ch = 0; ch < channels.length; ch++) {
+      if (Math.abs(channels[ch][i]) >= threshold) {
+        first = i;
+        break;
+      }
+    }
+    if (first >= 0) break;
+  }
+
+  if (first < 0) {
+    // 全段皆低於門檻時保留原始範圍避免切空
+    return { startFrame: startBound, endFrame: endBound, trimmedLeadSec: 0, trimmedTailSec: 0 };
+  }
+
+  let last = first;
+  for (let i = endBound - 1; i >= first; i--) {
+    let hit = false;
+    for (let ch = 0; ch < channels.length; ch++) {
+      if (Math.abs(channels[ch][i]) >= threshold) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) {
+      last = i + 1;
+      break;
+    }
+  }
+
+  const outStart = Math.max(startBound, first - padFrames);
+  const outEnd = Math.min(endBound, last + padFrames);
+  return {
+    startFrame: outStart,
+    endFrame: Math.max(outStart + 1, outEnd),
+    trimmedLeadSec: Number(((outStart - startBound) / sr).toFixed(3)),
+    trimmedTailSec: Number(((endBound - outEnd) / sr).toFixed(3)),
   };
 }

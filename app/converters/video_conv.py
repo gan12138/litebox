@@ -227,13 +227,14 @@ def can_fast_remux(
     video_rotate: int = 0,
     video_speed: float = 1.0,
     target_size_mb: float = 0.0,
+    video_aspect: str = "",
 ) -> bool:
     """判斷是否可直接走無損串流拷貝（`-c copy`），在 1C1G VPS 上節省 98% 以上 CPU。"""
     if target_ext not in VIDEO_CONTAINER_EXTS:
         return False
     if is_compress or max_height > 0 or video_fps > 0:
         return False
-    if video_rotate != 0 or abs(video_speed - 1.0) >= 0.01 or target_size_mb > 0:
+    if video_rotate != 0 or abs(video_speed - 1.0) >= 0.01 or target_size_mb > 0 or bool(video_aspect):
         return False
     if preset_key != "remux":
         return False
@@ -244,6 +245,30 @@ def can_fast_remux(
     if probe.has_audio and probe.audio_codec and probe.audio_codec not in _REMUX_COMPAT_AUDIO.get(target_ext, set()):
         return False
     return True
+
+
+VIDEO_ASPECT_RATIOS: dict[str, tuple[int, int]] = {
+    "9:16": (9, 16),
+    "1:1": (1, 1),
+    "16:9": (16, 9),
+    "4:3": (4, 3),
+}
+
+
+def _clamp_video_aspect(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if val not in VIDEO_ASPECT_RATIOS:
+        raise ValueError("影片畫面比例裁切僅支援 9:16、1:1、16:9 或 4:3。")
+    return val
+
+
+def _aspect_crop_filter(video_aspect: str) -> str:
+    if not video_aspect or video_aspect not in VIDEO_ASPECT_RATIOS:
+        return ""
+    aw, ah = VIDEO_ASPECT_RATIOS[video_aspect]
+    return f"crop='trunc(min(iw,ih*{aw}/{ah})/2)*2':'trunc(min(ih,iw*{ah}/{aw})/2)*2'"
 
 
 def _clamp_video_rotate(raw: Any) -> int:
@@ -450,6 +475,7 @@ def build_video_ffmpeg_cmd(
     target_size_mb: float = 0.0,
     eff_duration: float | None = None,
     has_audio: bool = True,
+    video_aspect: str = "",
 ) -> tuple[list[str], str, str]:
     """建構 1C1G 低載最佳化 FFmpeg 命令列，回傳 `(cmd, engine_label, note)`。"""
     preset = VIDEO_PRESETS.get(preset_key, VIDEO_PRESETS["balanced"])
@@ -476,6 +502,7 @@ def build_video_ffmpeg_cmd(
         rot_filter = "hflip,vflip"
     elif video_rotate == 270:
         rot_filter = "transpose=2"
+    crop_filter = _aspect_crop_filter(video_aspect)
 
     # 1. 影片抽音軌（極低耗能）
     if target_ext in VIDEO_AUDIO_EXTRACT_EXTS:
@@ -541,6 +568,8 @@ def build_video_ffmpeg_cmd(
             pre_vf.append(f"setpts=PTS/{video_speed:.3f}")
         if rot_filter:
             pre_vf.append(rot_filter)
+        if crop_filter:
+            pre_vf.append(crop_filter)
         pre_vf.append(f"fps={fps}")
         pre_vf.append(f"scale='min({width},iw)':-1:flags=lanczos")
         vf = (
@@ -563,6 +592,8 @@ def build_video_ffmpeg_cmd(
             pre_vf.append(f"setpts=PTS/{video_speed:.3f}")
         if rot_filter:
             pre_vf.append(rot_filter)
+        if crop_filter:
+            pre_vf.append(crop_filter)
         pre_vf.append(f"fps={fps}")
         pre_vf.append(f"scale='min({width},iw)':-2:flags=lanczos")
         vf = ",".join(pre_vf)
@@ -609,6 +640,8 @@ def build_video_ffmpeg_cmd(
         vf_parts.append(f"setpts=PTS/{video_speed:.3f}")
     if rot_filter:
         vf_parts.append(rot_filter)
+    if crop_filter:
+        vf_parts.append(crop_filter)
     if eff_max_h > 0:
         # 等比例縮放至目標高度以內且長寬均為 2 的倍數（libx264 硬性要求）
         vf_parts.append(f"scale=-2:'min({eff_max_h},ih)'")
@@ -687,6 +720,8 @@ def build_video_ffmpeg_cmd(
         note_parts.append(f"高度 ≤ {eff_max_h}p")
     if video_rotate != 0:
         note_parts.append(f"順時針旋轉 {video_rotate}°")
+    if video_aspect:
+        note_parts.append(f"置中裁切 {video_aspect}")
     if abs(video_speed - 1.0) >= 0.01:
         note_parts.append(f"{video_speed:g}x 倍速")
     if trim_start is not None or trim_end is not None:
@@ -725,6 +760,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     video_rotate = _clamp_video_rotate(opts.get("video_rotate"))
     video_speed = _clamp_video_speed(opts.get("video_speed"))
     target_size_mb = _clamp_target_size_mb(opts.get("target_size_mb"))
+    video_aspect = _clamp_video_aspect(opts.get("video_aspect"))
     trim_start = parse_timecode(opts.get("trim_start"))
     trim_end = parse_timecode(opts.get("trim_end"))
 
@@ -763,6 +799,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         video_rotate=video_rotate,
         video_speed=video_speed,
         target_size_mb=target_size_mb,
+        video_aspect=video_aspect,
     )
     is_light_op = use_remux or (target_ext in VIDEO_AUDIO_EXTRACT_EXTS) or (target_ext in VIDEO_POSTER_EXTS)
 
@@ -807,6 +844,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         target_size_mb=target_size_mb,
         eff_duration=out_duration or eff_duration,
         has_audio=probe.has_audio,
+        video_aspect=video_aspect,
     )
     returncode, stderr_text = _run_ffmpeg_video(cmd, job=job, expected_duration=out_duration or eff_duration)
 
@@ -829,6 +867,8 @@ def process_video(job: JobRecord) -> dict[str, Any]:
             video_speed=video_speed,
             target_size_mb=target_size_mb,
             eff_duration=out_duration or eff_duration,
+            has_audio=probe.has_audio,
+            video_aspect=video_aspect,
         )
         note = f"封裝編碼不相容已自動轉碼 · {note}"
         returncode, stderr_text = _run_ffmpeg_video(cmd2, job=job, expected_duration=out_duration or eff_duration)
@@ -846,6 +886,7 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         and max_height == 0
         and video_fps == 0
         and video_rotate == 0
+        and not video_aspect
         and abs(video_speed - 1.0) < 0.01
     )
     if (

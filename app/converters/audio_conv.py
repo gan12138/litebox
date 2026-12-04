@@ -124,6 +124,26 @@ def _clamp_audio_speed(raw_speed: Any) -> float:
     return round(val, 2)
 
 
+def _clamp_audio_fade(raw_fade: Any) -> float:
+    try:
+        val = float(raw_fade if raw_fade not in (None, "") else 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if val < 0.0 or val > 10.0:
+        raise ValueError("音訊淡入淡出秒數須介於 0 至 10 秒之間。")
+    return round(val, 2)
+
+
+def _clamp_audio_gain_db(raw_gain: Any) -> float:
+    try:
+        val = float(raw_gain if raw_gain not in (None, "") else 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if val < -20.0 or val > 20.0:
+        raise ValueError("音量增益須介於 -20 dB 至 +20 dB 之間。")
+    return round(val, 1)
+
+
 def _build_ffmpeg_args(
     ffmpeg_bin: str,
     src: Path,
@@ -139,6 +159,9 @@ def _build_ffmpeg_args(
     trim_end: float | None = None,
     audio_normalize: bool = False,
     audio_speed: float = 1.0,
+    audio_fade: float = 0.0,
+    audio_gain_db: float = 0.0,
+    eff_duration: float | None = None,
     stream_copy: bool = False,
 ) -> tuple[list[str], str]:
     cmd = [
@@ -182,8 +205,15 @@ def _build_ffmpeg_args(
     if audio_normalize:
         # 單次掃描動態響度均衡（較雙次 loudnorm 省 60% CPU，適合 1C1G）
         af_filters.append("dynaudnorm=f=150:g=15")
+    if abs(audio_gain_db) >= 0.1:
+        af_filters.append(f"volume={audio_gain_db:+.1f}dB")
     if abs(audio_speed - 1.0) >= 0.01:
         af_filters.append(f"atempo={audio_speed:.2f}")
+    if audio_fade >= 0.1:
+        af_filters.append(f"afade=t=in:st=0:d={audio_fade:.2f}")
+        if eff_duration and eff_duration > audio_fade * 2.0 + 0.1:
+            fade_out_st = max(0.0, eff_duration - audio_fade)
+            af_filters.append(f"afade=t=out:st={fade_out_st:.2f}:d={audio_fade:.2f}")
     if af_filters:
         cmd += ["-af", ",".join(af_filters)]
 
@@ -401,6 +431,8 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         raise ValueError("剪輯結束時間必須大於開始時間。")
     audio_normalize = bool(opts.get("audio_normalize", False))
     audio_speed = _clamp_audio_speed(opts.get("audio_speed"))
+    audio_fade = _clamp_audio_fade(opts.get("audio_fade"))
+    audio_gain_db = _clamp_audio_gain_db(opts.get("audio_gain_db"))
 
     source_ext = normalize_ext(job.source_ext)
     target_ext = normalize_ext(job.target_ext)
@@ -419,6 +451,8 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         and not mono
         and not audio_normalize
         and abs(audio_speed - 1.0) < 0.01
+        and audio_fade < 0.1
+        and abs(audio_gain_db) < 0.1
     )
 
     stem = Path(job.original_filename).stem
@@ -455,6 +489,9 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         trim_end=trim_end,
         audio_normalize=audio_normalize,
         audio_speed=audio_speed,
+        audio_fade=audio_fade,
+        audio_gain_db=audio_gain_db,
+        eff_duration=eff_duration,
         stream_copy=can_stream_copy,
     )
     returncode, stderr_text = _run_ffmpeg_with_progress(
@@ -479,6 +516,9 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
             trim_end=trim_end,
             audio_normalize=audio_normalize,
             audio_speed=audio_speed,
+            audio_fade=audio_fade,
+            audio_gain_db=audio_gain_db,
+            eff_duration=eff_duration,
             stream_copy=False,
         )
         returncode, stderr_text = _run_ffmpeg_with_progress(
@@ -510,6 +550,9 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
                 trim_end=trim_end,
                 audio_normalize=audio_normalize,
                 audio_speed=audio_speed,
+                audio_fade=audio_fade,
+                audio_gain_db=audio_gain_db,
+                eff_duration=eff_duration,
                 stream_copy=False,
             )
             returncode, stderr_text = _run_ffmpeg_with_progress(
@@ -529,6 +572,10 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
         notes.append("已套用片段剪輯")
     if audio_normalize:
         notes.append("已套用響度均衡")
+    if abs(audio_gain_db) >= 0.1:
+        notes.append(f"音量調整 {audio_gain_db:+.1f} dB")
+    if audio_fade >= 0.1:
+        notes.append(f"前後 {audio_fade:g} 秒淡入淡出")
     if abs(audio_speed - 1.0) >= 0.01:
         notes.append(f"{audio_speed:g}x 倍速")
     if mono and not used_stream_copy and "單聲道" not in " ".join(notes):

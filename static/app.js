@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=8";
+} from "./local-engines.js?v=9";
 
 const FORMAT_CATALOG = {
   document: {
@@ -305,7 +305,14 @@ function canRunInBrowser(item) {
   if (item.category === "audio") {
     if (!state.clientCaps.webAudio) return false;
     if (!BROWSER_DEC_AUD_EXTS.has(item.ext)) return false;
-    if (Number(item.audioSpeed || 1) !== 1 || item.preset === "copy") return false;
+    if (
+      Number(item.audioSpeed || 1) !== 1 ||
+      Number(item.audioFade || 0) > 0 ||
+      Number(item.audioGainDb || 0) !== 0 ||
+      item.preset === "copy"
+    ) {
+      return false;
+    }
     const tgt = item.action === "compress" ? item.normExt : item.target;
     return tgt === "wav";
   }
@@ -314,7 +321,12 @@ function canRunInBrowser(item) {
     if (!item.localVideoWebm) return false;
     if (!state.clientCaps.videoRecorderMime) return false;
     if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
-    if (Number(item.videoRotate || 0) !== 0 || Number(item.videoSpeed || 1) !== 1 || Number(item.targetSizeMb || 0) > 0) {
+    if (
+      Number(item.videoRotate || 0) !== 0 ||
+      Number(item.videoSpeed || 1) !== 1 ||
+      Number(item.targetSizeMb || 0) > 0 ||
+      Boolean(item.videoAspect)
+    ) {
       return false;
     }
     const tgt = item.action === "compress" ? item.normExt : item.target;
@@ -1084,7 +1096,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=9");
+        const mod = await import("./toolbox.js?v=10");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1277,9 +1289,12 @@ function addFilesToStaging(files) {
       muteVideo: false,
       videoRotate: 0,
       videoSpeed: 1,
+      videoAspect: "",
       targetSizeMb: 0,
       audioNormalize: false,
       audioSpeed: 1,
+      audioFade: 0,
+      audioGainDb: 0,
       localVideoWebm: false,
       mediaMeta: null,
     };
@@ -1454,6 +1469,19 @@ function renderStaging() {
               <option value="1.5" ${Number(item.audioSpeed) === 1.5 ? "selected" : ""}>加速 1.5x</option>
               <option value="2" ${Number(item.audioSpeed) === 2 ? "selected" : ""}>加速 2.0x</option>
             </select>
+            <select class="select-input select-sm" data-uid="${item.uid}" data-field="audioGainDb" aria-label="音量增益">
+              <option value="0" ${Number(item.audioGainDb || 0) === 0 ? "selected" : ""}>原音量</option>
+              <option value="6" ${Number(item.audioGainDb) === 6 ? "selected" : ""}>放大 +6 dB</option>
+              <option value="3" ${Number(item.audioGainDb) === 3 ? "selected" : ""}>放大 +3 dB</option>
+              <option value="-3" ${Number(item.audioGainDb) === -3 ? "selected" : ""}>降低 -3 dB</option>
+              <option value="-6" ${Number(item.audioGainDb) === -6 ? "selected" : ""}>降低 -6 dB</option>
+            </select>
+            <select class="select-input select-sm" data-uid="${item.uid}" data-field="audioFade" aria-label="淡入淡出">
+              <option value="0" ${Number(item.audioFade || 0) === 0 ? "selected" : ""}>無淡入淡出</option>
+              <option value="1" ${Number(item.audioFade) === 1 ? "selected" : ""}>前後淡入淡出 1s</option>
+              <option value="2" ${Number(item.audioFade) === 2 ? "selected" : ""}>前後淡入淡出 2s</option>
+              <option value="3" ${Number(item.audioFade) === 3 ? "selected" : ""}>前後淡入淡出 3s</option>
+            </select>
             <label class="inline-check" title="自動均衡過小聲的語音錄音與 Podcast 音量">
               <input type="checkbox" data-uid="${item.uid}" data-field="audioNormalize" ${item.audioNormalize ? "checked" : ""} />
               <span>音量均衡</span>
@@ -1504,6 +1532,17 @@ function renderStaging() {
                     <option value="90" ${Number(item.videoRotate) === 90 ? "selected" : ""}>旋轉 90°</option>
                     <option value="180" ${Number(item.videoRotate) === 180 ? "selected" : ""}>旋轉 180°</option>
                     <option value="270" ${Number(item.videoRotate) === 270 ? "selected" : ""}>逆時針 90°</option>
+                  </select>`
+                : ""
+            }
+            ${
+              !isVidAudioOnly && !isVidPoster
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="videoAspect" aria-label="社群比例裁切">
+                    <option value="" ${!item.videoAspect ? "selected" : ""}>原比例</option>
+                    <option value="9:16" ${item.videoAspect === "9:16" ? "selected" : ""}>9:16 直式短影音</option>
+                    <option value="1:1" ${item.videoAspect === "1:1" ? "selected" : ""}>1:1 社群正方形</option>
+                    <option value="16:9" ${item.videoAspect === "16:9" ? "selected" : ""}>16:9 寬螢幕</option>
+                    <option value="4:3" ${item.videoAspect === "4:3" ? "selected" : ""}>4:3 傳統比例</option>
                   </select>`
                 : ""
             }
@@ -1613,8 +1652,8 @@ $("#staging-list").addEventListener("change", (e) => {
     item.localVideoWebm = el.checked;
   } else if (field === "maxDim" || field === "targetKb" || field === "rotateDeg" || field === "maxHeight" || field === "videoRotate") {
     item[field] = Number(el.value) || 0;
-  } else if (field === "audioSpeed" || field === "videoSpeed" || field === "targetSizeMb") {
-    item[field] = Number(el.value) || (field === "targetSizeMb" ? 0 : 1);
+  } else if (field === "audioSpeed" || field === "videoSpeed" || field === "targetSizeMb" || field === "audioFade" || field === "audioGainDb") {
+    item[field] = Number(el.value) || (field === "audioSpeed" || field === "videoSpeed" ? 1 : 0);
   } else if (field === "trimStart" || field === "trimEnd") {
     item[field] = el.value.trim();
     return;
@@ -1906,6 +1945,8 @@ $("#start-btn").addEventListener("click", async () => {
       formData.append("trim_end", item.trimEnd || "");
       formData.append("audio_normalize", item.audioNormalize ? "true" : "false");
       formData.append("audio_speed", String(item.audioSpeed || 1));
+      formData.append("audio_fade", String(item.audioFade || 0));
+      formData.append("audio_gain_db", String(item.audioGainDb || 0));
     }
     if (item.category === "video") {
       formData.append("max_height", String(item.maxHeight || 0));
@@ -1914,6 +1955,7 @@ $("#start-btn").addEventListener("click", async () => {
       formData.append("mute_video", item.muteVideo ? "true" : "false");
       formData.append("video_rotate", String(item.videoRotate || 0));
       formData.append("video_speed", String(item.videoSpeed || 1));
+      formData.append("video_aspect", item.videoAspect || "");
       formData.append("target_size_mb", String(item.targetSizeMb || 0));
     }
     // 僅在使用者有填寫個人 BYOK 金鑰且身分允許時傳送；留空則由後端決定是否套用伺服器預設大模型

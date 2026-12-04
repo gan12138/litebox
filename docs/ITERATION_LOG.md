@@ -460,6 +460,22 @@
   4. **自動化驗證（`tests/test_stage28_target_kb_and_visual_tools.py`）**：實測高頻雜訊照片壓縮嚴格達標 `≤ 60 KB` / `≤ 50 KB`，並於 JSC 驗證美化框、5 種拼圖零重疊與本地二分收斂。
 - **驗證結果**：13/13 測試通過（2.33s），快取守衛與全體 JS 語法全數通過。
 
+---
+
+## Stage 29：影音實戰升級（影片社群比例裁切 9:16/1:1、音訊淡入淡出與增益、瀏覽器端自動去前後靜音）
+
+- **時間**：2026-12-05 04:21 (+08:00)
+- **備份分支**：`backup/stage-29-media-aspect-fade-silence`
+- **目標**：以近零額外 CPU 濾鏡強化影音創作實戰力（直式短影音／IG 正方形裁切、Podcast 淡入淡出與音量增益），並將音訊去前後靜音完全下放至用戶端 Web Audio 零算力執行。
+- **核心變更**：
+  1. **影片社群比例自動置中裁切（`app/converters/video_conv.py`, `app/main.py`, `static/app.js`）**：新增 `video_aspect`（`9:16` 直式短影音、`1:1` 社群正方形、`16:9` 寬螢幕、`4:3`），透過 `trunc(.../2)*2` 保證偶數解析度相容 x264，同步支援 MP4/MOV/MKV/WebM/GIF/WebP 輸出並自動停用 `remux` 避免靜默略過。
+  2. **音訊淡入淡出與音量增益（`app/converters/audio_conv.py`, `app/main.py`, `static/app.js`）**：新增 `audio_fade`（`0–10s` 自動偵測片長套用 `afade` 淡入＋淡出）與 `audio_gain_db`（`-20 ~ +20 dB` 增益濾鏡），與現有單核低載管線無縫整合。
+  3. **瀏覽器端純 JS 自動切除前後靜音（`static/local-engines.js`, `static/toolbox.js`）**：新增零 DOM 可測演算法 `findNonSilentRange`（預設 `-38 dB` 門檻＋`60ms` 緩衝、全靜音自動防呆），整合進 `processAudioToWavLocally` 與百寶箱「音訊波形剪輯」勾選項目（0% VPS CPU）。
+  4. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v28`（`app.js?v=26`, `local-engines.js?v=9`, `toolbox.js?v=10`）。
+  5. **自動化驗證（`tests/test_stage29_media_aspect_fade_silence.py`）**：透過真實 FFmpeg 編碼驗證 9:16／1:1 解析度比例、淡入淡出與增益，並於 JSC 驗證去前後靜音演算法。
+- **驗證結果**：17/17 測試通過（3.44s）。
+
+
 
 
 
