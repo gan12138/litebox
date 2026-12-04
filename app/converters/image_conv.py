@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSequence
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSequence, UnidentifiedImageError
 import pillow_heif
 
 from app.converters import IMAGE_OUTPUT_EXTS, normalize_ext
@@ -369,35 +369,48 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
     note_parts: list[str] = []
 
-    with Image.open(job.input_path) as src_img:
-        # 若來源為動態 GIF / 動態 WebP 且目標同樣支援動畫（WebP / GIF），完整保留多幀動畫與延遲！
-        is_animated = bool(getattr(src_img, "is_animated", False) and getattr(src_img, "n_frames", 1) > 1)
-        if is_animated and target_ext in ("webp", "gif") and not auto_trim and not doc_enhance:
-            frame_cnt, (aw, ah) = _save_animated_sequence(
-                src_img,
-                output_path,
-                target_ext,
-                quality=quality,
-                max_dim=max_dim,
-                rotate_deg=rotate_deg,
-            )
-            note_parts.append(f"完整保留 {frame_cnt} 幀動畫（{aw}×{ah}）")
-            if is_compress and target_ext == normalize_ext(job.source_ext) and max_dim == 0 and rotate_deg == 0:
-                if output_path.stat().st_size >= job.input_path.stat().st_size:
-                    import shutil
+    try:
+        src_ctx = Image.open(job.input_path)
+    except (UnidentifiedImageError, OSError):
+        raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
 
-                    shutil.copy2(job.input_path, output_path)
-                    note_parts = ["此動態圖已高度精簡，自動保留最小原始版本"]
-            return {
-                "output_path": output_path,
-                "output_filename": output_filename,
-                "engine_used": "Pillow 動態影格無損保留引擎",
-                "note": " · ".join(note_parts),
-            }
+    try:
+        with src_ctx as src_img:
+            # 強制先觸發解碼以立即捕獲截斷圖檔（避免轉換中途才丟出英文 OSError）
+            src_img.load()
+            # 若來源為動態 GIF / 動態 WebP 且目標同樣支援動畫（WebP / GIF），完整保留多幀動畫與延遲！
+            is_animated = bool(getattr(src_img, "is_animated", False) and getattr(src_img, "n_frames", 1) > 1)
+            if is_animated and target_ext in ("webp", "gif") and not auto_trim and not doc_enhance:
+                frame_cnt, (aw, ah) = _save_animated_sequence(
+                    src_img,
+                    output_path,
+                    target_ext,
+                    quality=quality,
+                    max_dim=max_dim,
+                    rotate_deg=rotate_deg,
+                )
+                note_parts.append(f"完整保留 {frame_cnt} 幀動畫（{aw}×{ah}）")
+                if is_compress and target_ext == normalize_ext(job.source_ext) and max_dim == 0 and rotate_deg == 0:
+                    if output_path.stat().st_size >= job.input_path.stat().st_size:
+                        import shutil
 
-        # 務必先處理 EXIF 旋轉方向（Apple iPhone HEIC/JPG 直拍照片關鍵！）
-        img = ImageOps.exif_transpose(src_img)
-        exif_bytes = None if strip_exif else img.info.get("exif")
+                        shutil.copy2(job.input_path, output_path)
+                        note_parts = ["此動態圖已高度精簡，自動保留最小原始版本"]
+                return {
+                    "output_path": output_path,
+                    "output_filename": output_filename,
+                    "engine_used": "Pillow 動態影格無損保留引擎",
+                    "note": " · ".join(note_parts),
+                }
+
+            # 務必先處理 EXIF 旋轉方向（Apple iPhone HEIC/JPG 直拍照片關鍵！）
+            transposed = ImageOps.exif_transpose(src_img)
+            exif_bytes = None if strip_exif else transposed.info.get("exif")
+            img = transposed.copy()
+    except (UnidentifiedImageError, OSError):
+        raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
+
+    try:
 
         if rotate_deg in (90, 180, 270):
             # Pillow rotate 為逆時針，取負號對應順時針旋轉（與瀏覽器 Canvas 方向一致）
@@ -516,6 +529,8 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             finally:
                 pdf_doc.close()
             note_parts.append(f"已封裝為 PDF（{rgb.width}×{rgb.height}）")
+    finally:
+        img.close()
 
     if strip_exif:
         note_parts.append("已清除 EXIF 隱私資訊")

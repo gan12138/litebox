@@ -1362,6 +1362,12 @@ def process_document(job: JobRecord) -> dict[str, Any]:
         else:
             raise ValueError(f"暫不支援 .{src_ext} 轉換為 .{target_ext}")
 
+    except (zipfile.BadZipFile, fitz.FileDataError):
+        raise ValueError("檔案結構已損毀或格式不完整，無法解析處理。")
+    except Exception as exc:
+        if type(exc).__name__ == "PackageNotFoundError":
+            raise ValueError("Office 檔案（DOCX／PPTX）結構已損毀或格式不完整，無法解析處理。")
+        raise
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

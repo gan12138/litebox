@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import re
 import signal
 import threading
 import time
@@ -615,6 +616,17 @@ class SerialJobQueue:
                     self.storage.delete_job_dir(job.id)
                     self.jobs.pop(job.id, None)
 
+    def _sanitize_job_error(self, raw_msg: str, job: JobRecord) -> str:
+        """縱深防禦：確保任何例外訊息絕不外洩伺服器暫存目錄路徑（/tmp、/var/folders、job_dir）。"""
+        msg = (raw_msg or "").strip()
+        if not msg:
+            return "處理檔案時發生未知錯誤。"
+        for sensitive in (str(job.job_dir), str(self.storage.temp_dir)):
+            if sensitive and sensitive in msg:
+                msg = msg.replace(sensitive, "<temp>")
+        msg = re.sub(r"(?:/(?:tmp|var/folders|private/var/folders)/[^\s'\"`]+)", "<temp>", msg)
+        return msg[:400]
+
     def _pop_next_job_id(self) -> str | None:
         while self._pending_order:
             self._sort_pending()
@@ -698,7 +710,7 @@ class SerialJobQueue:
                     job.progress_detail = None
                 else:
                     job.status = "error"
-                    job.error = str(exc) or "處理檔案時發生未知錯誤。"
+                    job.error = self._sanitize_job_error(str(exc), job)
                 self.storage.delete_job_dir(job_id)
                 if self._on_job_failed:
                     try:

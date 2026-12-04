@@ -80,9 +80,17 @@ def _paper_label(w_pt: float, h_pt: float) -> str:
     return f"{w_mm}×{h_mm} mm（{orient}）"
 
 
+def _safe_open_pdf(path: Path) -> fitz.Document:
+    """安全開啟 PDF，攔截損毀檔案並避免外洩伺服器暫存路徑與英文原生例外。"""
+    try:
+        return fitz.open(str(path))
+    except (fitz.FileDataError, RuntimeError, ValueError, OSError):
+        raise ValueError("無法開啟此 PDF，檔案可能已損毀或格式不完整。")
+
+
 def inspect_pdf_file(path: Path) -> dict[str, Any]:
     """毫秒級、零配額只讀探測 PDF 頁數、紙張尺寸、是否加密、文字層、內嵌原圖數與中繼資料。"""
-    doc = fitz.open(str(path))
+    doc = _safe_open_pdf(path)
     try:
         needs_pass = bool(doc.needs_pass)
         is_encrypted = bool(doc.is_encrypted)
@@ -202,7 +210,7 @@ def _parse_single_range(tok: str, total_pages: int) -> list[int]:
 
 
 def _open_pdf_unlocked(path: Path, password: str = "") -> fitz.Document:
-    doc = fitz.open(str(path))
+    doc = _safe_open_pdf(path)
     if doc.needs_pass:
         if not password or not doc.authenticate(password):
             doc.close()
@@ -216,6 +224,7 @@ def _tool_merge(
     job: JobRecord,
     *,
     input_names: list[str] | None = None,
+    password: str = "",
 ) -> tuple[str, str]:
     if len(input_paths) < 2:
         raise ValueError("合併 PDF 至少需要上傳 2 個 PDF 檔案。")
@@ -226,7 +235,7 @@ def _tool_merge(
         for idx, p in enumerate(input_paths):
             if job.is_cancelled():
                 raise JobCancelledError("任務已手動中止。")
-            src = _open_pdf_unlocked(p)
+            src = _open_pdf_unlocked(p, password)
             try:
                 start_page_1based = total_pages + 1
                 raw_label = input_names[idx] if (input_names and idx < len(input_names)) else p.name
@@ -457,7 +466,7 @@ def _tool_compare_diff(
 
 
 def _tool_decrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
-    doc = fitz.open(str(src_path))
+    doc = _safe_open_pdf(src_path)
     try:
         was_encrypted = doc.needs_pass or doc.is_encrypted
         if doc.needs_pass:
@@ -852,20 +861,26 @@ def _tool_sign_stamp(
     job: JobRecord,
 ) -> tuple[str, str]:
     """純 PyMuPDF 向量 PDF 電子簽名／透明圖章蓋印：自動裁切透明邊、保留 Alpha 透明通道與原 PDF 向量清晰度。"""
-    with Image.open(stamp_path) as raw_im:
-        rgba = ImageOps.exif_transpose(raw_im).convert("RGBA")
-        # 自動裁切簽名／印章四周多餘透明留白，確保定位精準
-        bbox = rgba.getbbox()
-        if bbox:
+    try:
+        with Image.open(stamp_path) as raw_im:
+            rgba = ImageOps.exif_transpose(raw_im).convert("RGBA")
+            # 自動裁切簽名／印章四周多餘透明留白，確保定位精準；若全透明（bbox=None）直接拒絕避免誤蓋空白圖
+            bbox = rgba.getbbox()
+            if not bbox:
+                raise ValueError("簽名或圖章圖片為完全透明的空白畫布，請先書寫簽名或上傳有效圖檔。")
             rgba = rgba.crop(bbox)
-        if max(rgba.size) > 1000:
-            rgba.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
-        sw, sh = rgba.size
-        if sw < 2 or sh < 2:
-            raise ValueError("簽名或圖章圖片為空，請先在簽名板書寫或上傳有效圖檔。")
-        png_buf = io.BytesIO()
-        rgba.save(png_buf, format="PNG", optimize=True)
-        stamp_bytes = png_buf.getvalue()
+            if max(rgba.size) > 1000:
+                rgba.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
+            sw, sh = rgba.size
+            if sw < 2 or sh < 2:
+                raise ValueError("簽名或圖章圖片為空，請先在簽名板書寫或上傳有效圖檔。")
+            png_buf = io.BytesIO()
+            rgba.save(png_buf, format="PNG", optimize=True)
+            stamp_bytes = png_buf.getvalue()
+    except ValueError:
+        raise
+    except OSError:
+        raise ValueError("簽名或圖章圖片已損毀或格式不受支援，請改用 PNG／JPG／WebP 圖檔。")
 
     pos = (stamp_position or "bottom-right").lower().strip()
     if pos not in ("bottom-right", "bottom-left", "bottom-center", "top-right", "top-left", "center"):
@@ -1032,7 +1047,8 @@ def _tool_edit_meta(
         }
         for key, zh in label_map.items():
             if key in meta_fields:
-                val = str(meta_fields[key] or "").strip()[:200]
+                raw_val = re.sub(r"[\x00-\x1f\x7f]+", " ", str(meta_fields[key] or ""))
+                val = raw_val.strip()[:200]
                 if val:
                     current[key] = val
                     updated_keys.append(zh)
@@ -1434,7 +1450,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
     input_names = opts.get("input_names") if isinstance(opts.get("input_names"), list) else None
 
     if tool == "merge":
-        eng, note = _tool_merge(all_inputs, output_path, job, input_names=input_names)
+        eng, note = _tool_merge(all_inputs, output_path, job, input_names=input_names, password=password)
     elif tool == "split":
         eng, note = _tool_split(job.input_path, output_path, page_range, password, job)
     elif tool == "rotate":

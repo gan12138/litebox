@@ -13,7 +13,7 @@ from app.config import Settings, settings as default_settings
 from app.runtime_config import runtime_config
 
 CHUNK_SIZE = 256 * 1024  # 256 KB 串流讀寫，避免低階 VPS 瞬間吃光記憶體
-_UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]+')
 _SAFE_JOB_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
 
 

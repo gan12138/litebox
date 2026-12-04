@@ -721,4 +721,23 @@
   3. **自動化驗證（`tests/test_stage45_cli_ops.py`）**：實測 `check --json`、`doctor`、`db-backup`（含 `0600` 權限、零 `.tmp` 殘留、`PRAGMA quick_check`、`--keep 2` 輪替）與 `db-optimize --json`。
 - **驗證結果**：11/11 測試通過（0.41s），`litebox doctor` 7/7 正常且主行程 RSS 僅 45.6 MB。
 
+---
+
+## Stage 46：深度邊界壓測與異常強化（杜絕伺服器暫存路徑外洩、BiDi/RTL 偽裝檔名清除、空白透明簽名防誤蓋）
+
+- **時間**：2026-12-05 05:11 (+08:00)
+- **備份分支**：`backup/stage-46-deep-edge-cases`
+- **目標**：針對全站文件、PDF、影像、影音與儲存層發動惡意／極端檔案壓測，修補所有原始英文例外、伺服器內部路徑外洩與隱蔽邏輯缺陷。
+- **核心變更**：
+  1. **Unicode BiDi / RTL 偽裝檔名清除（`app/storage.py`）**：強化 `sanitize_filename()` 過濾 `\u202a–\u202e`、`\u2066–\u2069`、`\u200e/\u200f` 與 C1 控制字元（`\x7f–\x9f`），封殺右至左覆寫副檔名偽裝攻擊。
+  2. **PDF 安全開啟與實戰缺陷修補（`app/converters/pdf_tools.py`, `app/main.py`）**：
+     - 新增 `_safe_open_pdf()` 統一攔截 `fitz.FileDataError` 與損毀檔，讓 `inspect_pdf_file`、`_open_pdf_unlocked`、`_tool_decrypt` 與 `POST /api/pdf-tools/inspect` 均回傳乾淨繁中錯誤，絕不外洩 `/tmp` 或 `/var/folders` 路徑；
+     - 修補 `sign_stamp` 在使用者未落筆、送出全透明畫布時因 `rgba.getbbox() is None` 未被攔截而誤蓋透明空白圖的真實 Bug，並攔截損毀印章圖檔；
+     - 讓 `merge` 轉傳選填 `pdf_password` 支援合併自備密碼之加密 PDF；並於 `edit_meta` 清除控制字元。
+  3. **截斷圖檔與損毀 OOXML 翻譯防護（`app/converters/image_conv.py`, `app/converters/doc_conv.py`）**：於解碼階段主動 `load()` 捕獲 `UnidentifiedImageError`／`OSError` 與 `PackageNotFoundError`／`BadZipFile`，統一回報繁中提示並妥善釋放 `Image` 資源。
+  4. **佇列錯誤訊息縱深防禦（`app/queue_manager.py`）**：新增 `_sanitize_job_error()` 自動剝離任何意外出現的 `job_dir`、`temp_dir` 或系統暫存路徑。
+  5. **自動化壓測驗證（`tests/test_stage46_deep_edge_cases.py`）**：涵蓋 RTL 偽裝、損毀 PDF/PNG/DOCX 零路徑外洩、加密 PDF 阻擋與帶密碼合併、全透明空白簽名攔截、極端尺寸／色彩模式（`1×1`、`2000×4`、`P+tRNS`、`CMYK`）與靜音影片變速＋翻轉＋裁切。
+- **驗證結果**：全套 117/117 測試通過（32.92s）。
+
+
 

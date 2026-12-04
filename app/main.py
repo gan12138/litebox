@@ -1153,8 +1153,8 @@ async def inspect_pdf_endpoint(
         raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"PDF 結構解析失敗：{exc}")
+    except Exception:
+        raise HTTPException(status_code=400, detail="PDF 結構解析失敗，檔案可能已損毀或格式不完整。")
     finally:
         storage_manager.delete_job_dir(tmp_id)
 
