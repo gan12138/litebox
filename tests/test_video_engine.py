@@ -208,3 +208,38 @@ def test_video_remux_compress_gif_webp_audio_extract_trim_and_mute(admin_client:
     )
     assert r_guest.status_code == 403
     assert "影片" in r_guest.json()["detail"]
+
+
+def test_image_to_pdf_and_rotation_and_local_engine_static(admin_client: TestClient):
+    import io
+    import pymupdf as fitz
+    from PIL import Image
+
+    # 1. 驗證瀏覽器本地引擎靜態模組可正常讀取
+    r_js = admin_client.get("/static/local-engines.js")
+    assert r_js.status_code == 200
+    assert "buildImagesPdfBlob" in r_js.text and "encodeCanvasToIco" in r_js.text
+
+    # 2. 驗證照片（含旋轉 90°）直接轉為單頁 PDF
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 200), (30, 120, 220)).save(buf, format="HEIF", quality=85)
+    heic_bytes = buf.getvalue()
+
+    j_pdf = _submit_and_wait(
+        admin_client,
+        "photo_card.heic",
+        heic_bytes,
+        {"action": "convert", "target_format": "pdf", "preset": "balanced", "rotate_deg": "90"},
+    )
+    assert j_pdf["status"] == "done", j_pdf
+    pdf_dl = admin_client.get(f"{j_pdf['download_url']}?delete_after=true")
+    assert pdf_dl.status_code == 200
+    assert pdf_dl.content[:5] == b"%PDF-"
+    doc = fitz.open(stream=pdf_dl.content, filetype="pdf")
+    try:
+        assert len(doc) == 1
+        # 原 400x200 順時針轉 90° 後應變直向（高 > 寬）
+        assert doc[0].rect.height > doc[0].rect.width
+    finally:
+        doc.close()
+

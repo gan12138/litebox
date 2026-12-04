@@ -97,6 +97,7 @@ def process_image(job: JobRecord) -> dict[str, Any]:
         quality = QUALITY_PRESETS.get(preset, 75)
 
     max_dim = max(0, int(opts.get("max_dimension") or 0))
+    rotate_deg = int(opts.get("rotate_deg") or 0) % 360
     strip_exif = bool(opts.get("strip_exif", True))
     is_compress = job.action == "compress"
 
@@ -167,6 +168,11 @@ def process_image(job: JobRecord) -> dict[str, Any]:
         img = ImageOps.exif_transpose(src_img)
         exif_bytes = None if strip_exif else img.info.get("exif")
 
+        if rotate_deg in (90, 180, 270):
+            # Pillow rotate 為逆時針，取負號對應順時針旋轉（與瀏覽器 Canvas 方向一致）
+            img = img.rotate(-rotate_deg, expand=True)
+            note_parts.append(f"已旋轉 {rotate_deg}°")
+
         orig_w, orig_h = img.size
         if max_dim > 0 and max(orig_w, orig_h) > max_dim:
             img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
@@ -235,6 +241,23 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
         elif target_ext == "ico":
             _save_ico(img, output_path)
+
+        elif target_ext == "pdf":
+            import pymupdf
+
+            rgb = _flatten_to_rgb(img)
+            jbuf = io.BytesIO()
+            rgb.save(jbuf, format="JPEG", quality=quality, optimize=True)
+            pdf_doc = pymupdf.open()
+            try:
+                page_w = max(72.0, rgb.width * 72.0 / 96.0)
+                page_h = max(72.0, rgb.height * 72.0 / 96.0)
+                page = pdf_doc.new_page(width=page_w, height=page_h)
+                page.insert_image(page.rect, stream=jbuf.getvalue())
+                pdf_doc.save(str(output_path), deflate=True)
+            finally:
+                pdf_doc.close()
+            note_parts.append(f"已封裝為 PDF（{rgb.width}×{rgb.height}）")
 
     if strip_exif:
         note_parts.append("已清除 EXIF 隱私資訊")

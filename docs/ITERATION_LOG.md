@@ -39,3 +39,20 @@
      - 新增 `video` 分類：預設對註冊會員與管理員開放，未登入訪客預設關閉（管理員可熱切換），保護低階 VPS 免遭匿名影片轉碼濫用。
      - 新增管理端動態設定 `video_max_duration_seconds`，並擴充 `/api/jobs` 接收 `max_height`、`trim_start`、`trim_end`、`mute_video`、`video_fps`。
 
+---
+
+## Stage 3：瀏覽器客戶端極限分流引擎（零外部 CDN・零 VPS 算力）
+- **狀態**：已完成（25/25 測試全數通過，並將於 Stage 6 進行真實瀏覽器端對端驗證）
+- **備份分支**：`backup/stage-3-client-side-offload`
+- **目標**：盡可能將日常照片、語音、影片探測與封面截圖移至用戶端瀏覽器原生執行，大幅降低 1C1G VPS 頻寬、CPU 與記憶體負擔。
+- **核心變更**：
+  1. **獨立純原生前端引擎模組 `static/local-engines.js`**：
+     - **動態能力探測**：啟動時一次性偵測瀏覽器原生 `WebP` / `AVIF` 編碼、`Web Audio API`、`MediaRecorder` 與 `Web Crypto API` 支援度。
+     - **大幅擴充本地照片分流**：除原本 JPG/WebP 外，新增純 JS 二進位編碼器支援 **24-bit BMP**、**多尺寸 PNG-in-ICO**、**標準多頁 PDF 1.4（直接嵌入 JPEG `/DCTDecode` 串流）**，並於瀏覽器支援時直接本地編碼 **AVIF**；新增 90°/180°/270° 旋轉、翻轉與平鋪浮水印；新增「不越壓越大」保護與 EXIF 保留時自動轉後端邏輯。
+     - **Web Audio 本地音訊引擎**：支援瀏覽器解碼常見音檔後直接本地重取樣（44.1k/24k/16k）、單聲道混縮、剪輯起迄、音量正規化並輸出標準 PCM16 `.wav`。
+     - **客戶端媒體探測與影片截圖／短片本地壓縮**：上傳前毫秒級探測影片片長與解析度、100% 本地擷取高解析封面圖（JPG/PNG/WebP），並提供選配 Canvas + MediaRecorder 60 秒內短片本地 WebM 壓縮。
+     - **本地省流節算力累計器**：透過 `localStorage` 記錄本地已處理檔案數與免上傳流量，於主工作台呈現節省統計。
+  2. **後端對齊補齊（`app/converters/image_conv.py`, `app/main.py`）**：
+     - 圖片輸出新增 `.pdf` 與 `rotate_deg` 順時針旋轉，確保 Apple HEIC 等需由伺服器解碼的格式亦享有完整一致體驗。
+
+

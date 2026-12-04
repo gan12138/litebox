@@ -22,7 +22,7 @@ IMAGE_INPUT_EXTS = (
     "tif",
     "ico",
 )
-IMAGE_OUTPUT_EXTS = ("jpg", "png", "webp", "avif", "heic", "gif", "bmp", "tiff", "ico", "docx")
+IMAGE_OUTPUT_EXTS = ("jpg", "png", "webp", "avif", "heic", "gif", "bmp", "tiff", "ico", "pdf", "docx")
 
 AUDIO_INPUT_EXTS = (
     "m4a",
