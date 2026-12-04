@@ -2041,6 +2041,36 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   }
 }
 
+.tb-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  max-width: 100%;
+}
+
+.tb-search-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+
+.tb-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.tb-cat-pills .chip-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .progress-indeterminate {
     animation: none;

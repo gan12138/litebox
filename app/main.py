@@ -1406,6 +1406,24 @@ async def download_jobs_batch(
     if not eligible:
         raise HTTPException(status_code=404, detail="找不到可供打包下載的已完成檔案。")
 
+    total_batch_bytes = 0
+    for job in eligible:
+        assert job.output_path is not None
+        try:
+            total_batch_bytes += job.output_path.stat().st_size
+        except OSError:
+            pass
+    if total_batch_bytes > 300 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="單次批次打包總大小上限為 300 MB，請分批選取下載。")
+    try:
+        storage_manager.check_capacity(
+            incoming_bytes=total_batch_bytes,
+            active_job_ids=job_queue.active_job_ids(),
+            on_expired=job_queue.mark_expired,
+        )
+    except StorageFullError as exc:
+        raise HTTPException(status_code=507, detail=str(exc))
+
     storage_manager.ensure_dir()
     fd, tmp_zip_str = tempfile.mkstemp(prefix="_batch_", suffix=".zip", dir=str(storage_manager.temp_dir))
     os.close(fd)

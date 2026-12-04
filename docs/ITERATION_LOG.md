@@ -521,6 +521,23 @@
   4. **自動化驗證（`tests/test_stage32_markdown_and_favicon.py`）**：於 JSC 驗證 XSS 攻擊向量完全中和、括號網址配對與 Favicon manifest 結構，並驗證後端 `/api/jobs` 仍嚴格以 400 拒絕 `.md`/`.zip`。
 - **驗證結果**：13/13 測試通過（1.33s）。
 
+---
+
+## Stage 33：批次打包 1C1G 磁碟保護、跨使用者隱私全端點稽核與 23＋20 項工具即時分類搜尋
+
+- **時間**：2026-12-05 04:31 (+08:00)
+- **備份分支**：`backup/stage-33-privacy-disk-ux-filters`
+- **目標**：修補批次打包下載寫入暫存 ZIP 前缺少磁碟容量檢查的 1C1G 風險，建立永久跨使用者隱私隔離測試，並解決 23 項百寶箱與 20 項 PDF 工具快速檢索體驗。
+- **核心變更**：
+  1. **1C1G 批次打包容量與上限閘道（`app/main.py`）**：`POST /api/jobs/download-batch` 寫入暫存 ZIP 前累計總大小（單次上限 300 MB）並通過 `storage_manager.check_capacity()` 檢查，磁碟緊繃時安全回傳 HTTP `507` 避免寫爆暫存區。
+  2. **零算力即時搜尋與分類篩選列（`static/toolbox.js`, `static/index.html`, `static/app.js`, `static/styles.css`）**：
+     - 23 項本地百寶箱加入關鍵字搜尋框＋ 5 組分類膠囊（全部／圖片創作／影音字幕／檔案文件／開發與隱私）；
+     - 20 項 PDF 瑞士刀加入 5 組分類膠囊（全部／合併與頁序／排版與列印／安全與隱私／轉圖與提取），嚴守手機 `390×844` 零橫向捲軸。
+  3. **快取版本同步（`static/sw.js`, `static/admin.html`）**：更新至 `litebox-shell-v31`（`styles.css?v=12`, `app.js?v=29`, `toolbox.js?v=13`）。
+  4. **自動化驗證（`tests/test_stage33_privacy_and_ux_guards.py`）**：實測會員 A／會員 B／訪客跨端點隔離（含混合夾帶攻擊 `job_ids=[B, A]` 與 `/api/queue/shared` 零洩漏），並驗證磁碟滿載時批次下載正確回傳 `507`。
+- **驗證結果**：13/13 測試通過（1.62s）。
+
+
 
 
 

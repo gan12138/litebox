@@ -1096,7 +1096,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=12");
+        const mod = await import("./toolbox.js?v=13");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2654,6 +2654,16 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
   state.pdfTool = nextTool;
   document.querySelectorAll("[data-pdf-tool]").forEach((b) => b.classList.toggle("active", b === btn));
   syncPdfToolUi();
+});
+
+document.querySelectorAll("[data-pdf-filter]").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    const cat = pill.dataset.pdfFilter || "all";
+    document.querySelectorAll("[data-pdf-filter]").forEach((p) => p.classList.toggle("active", p === pill));
+    document.querySelectorAll("#pdf-tool-grid [data-pdf-tool]").forEach((btn) => {
+      btn.classList.toggle("hidden", cat !== "all" && btn.dataset.pdfCat !== cat);
+    });
+  });
 });
 
 $("#pt-file-input")?.addEventListener("change", (e) => {

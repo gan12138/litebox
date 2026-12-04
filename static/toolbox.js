@@ -159,30 +159,41 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
+    <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 23 項工具（例：GIF、馬賽克、Favicon、JWT、字幕）…" />
+      <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (23)</button>
+        <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
+        <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
+        <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
+        <button type="button" class="chip-btn" data-tb-filter="dev">開發與隱私</button>
+      </div>
+    </div>
+
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
-      <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
-      <button type="button" class="tb-tab" data-tb="batch-zip">批次壓縮／浮水印 ZIP</button>
-      <button type="button" class="tb-tab" data-tb="mockup">截圖美化框</button>
-      <button type="button" class="tb-tab" data-tb="collage">多圖拼圖合成</button>
-      <button type="button" class="tb-tab" data-tb="id-photo">證件照 4×6 排版</button>
-      <button type="button" class="tb-tab" data-tb="gif-maker">動態 GIF 製作</button>
-      <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
-      <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
-      <button type="button" class="tb-tab" data-tb="crop-grid">裁切・九宮格・色卡</button>
-      <button type="button" class="tb-tab" data-tb="svg-lab">SVG 精簡／轉圖</button>
-      <button type="button" class="tb-tab" data-tb="favicon-kit">Favicon 全套圖示包</button>
-      <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
-      <button type="button" class="tb-tab" data-tb="mic-rec">本地語音錄音機</button>
-      <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
-      <button type="button" class="tb-tab" data-tb="video-frame">影片封面截圖</button>
-      <button type="button" class="tb-tab" data-tb="subtitle">字幕轉檔與調軸</button>
-      <button type="button" class="tb-tab" data-tb="zip-lab">ZIP 檢視與打包</button>
-      <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
-      <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
-      <button type="button" class="tb-tab" data-tb="md-viewer">Markdown 預覽匯出</button>
-      <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
-      <button type="button" class="tb-tab" data-tb="dev-kit">JWT・URL・Cron・Regex</button>
-      <button type="button" class="tb-tab" data-tb="qr-dev">QR Code 與編碼</button>
+      <button type="button" class="tb-tab active" data-tb="img-bundle" data-tb-cat="image" data-tb-kw="pdf 長圖 拼接 合併 照片">多圖合 PDF / 長圖</button>
+      <button type="button" class="tb-tab" data-tb="batch-zip" data-tb-cat="image" data-tb-kw="批次 壓縮 浮水印 縮放 zip">批次壓縮／浮水印 ZIP</button>
+      <button type="button" class="tb-tab" data-tb="mockup" data-tb-cat="image" data-tb-kw="截圖 美化 漸層 陰影 macos 框 mockup">截圖美化框</button>
+      <button type="button" class="tb-tab" data-tb="collage" data-tb-cat="image" data-tb-kw="拼圖 四宮格 2x2 並排 合照 collage">多圖拼圖合成</button>
+      <button type="button" class="tb-tab" data-tb="id-photo" data-tb-cat="image" data-tb-kw="證件照 護照 大頭照 4x6 沖印 2吋 1吋">證件照 4×6 排版</button>
+      <button type="button" class="tb-tab" data-tb="gif-maker" data-tb-cat="image" data-tb-kw="gif 動圖 動畫 lzw 影格">動態 GIF 製作</button>
+      <button type="button" class="tb-tab" data-tb="squoosh" data-tb-cat="image" data-tb-kw="畫質 對比 壓縮 squoosh webp jpg">畫質即時對比</button>
+      <button type="button" class="tb-tab" data-tb="mosaic" data-tb-cat="image" data-tb-kw="馬賽克 打碼 遮蔽 隱私 黑條 模糊">隱私馬賽克打碼</button>
+      <button type="button" class="tb-tab" data-tb="crop-grid" data-tb-cat="image" data-tb-kw="裁切 九宮格 ig 色卡 配色 調色盤">裁切・九宮格・色卡</button>
+      <button type="button" class="tb-tab" data-tb="svg-lab" data-tb-cat="image" data-tb-kw="svg 精簡 向量 png 轉圖">SVG 精簡／轉圖</button>
+      <button type="button" class="tb-tab" data-tb="favicon-kit" data-tb-cat="image" data-tb-kw="favicon ico icon 網站 圖示 apple manifest">Favicon 全套圖示包</button>
+      <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
+      <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
+      <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
+      <button type="button" class="tb-tab" data-tb="video-frame" data-tb-cat="media" data-tb-kw="影片 封面 截圖 mp4 探測">影片封面截圖</button>
+      <button type="button" class="tb-tab" data-tb="subtitle" data-tb-cat="media" data-tb-kw="字幕 srt vtt lrc 歌詞 時間軸 調軸">字幕轉檔與調軸</button>
+      <button type="button" class="tb-tab" data-tb="zip-lab" data-tb-cat="doc" data-tb-kw="zip 壓縮 解壓 檢視 打包">ZIP 檢視與打包</button>
+      <button type="button" class="tb-tab" data-tb="csv-diff" data-tb-cat="doc" data-tb-kw="csv json 文字 比對 diff 字數 統計">CSV / 文字比對</button>
+      <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
+      <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
+      <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
+      <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
+      <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
     <!-- 1. 多圖合併轉 PDF / 垂直長圖拼接 -->
@@ -915,11 +926,34 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     </div>
   `;
 
-  // 子分頁切換
-  container.querySelectorAll(".tb-tab").forEach((btn) => {
+  // 子分頁切換＋零耗能即時搜尋與分類篩選
+  let activeTbCat = "all";
+  const tbSearchIn = container.querySelector("#tb-tool-search");
+  const tbTabsAll = [...container.querySelectorAll(".tb-tab")];
+  const tbFilterPills = [...container.querySelectorAll("[data-tb-filter]")];
+
+  const applyTbFilter = () => {
+    const q = (tbSearchIn?.value || "").trim().toLowerCase();
+    tbTabsAll.forEach((btn) => {
+      const catOk = activeTbCat === "all" || btn.dataset.tbCat === activeTbCat;
+      const hay = `${btn.textContent} ${btn.dataset.tbKw || ""}`.toLowerCase();
+      const kwOk = !q || hay.includes(q);
+      btn.classList.toggle("hidden", !(catOk && kwOk));
+    });
+  };
+  tbSearchIn?.addEventListener("input", applyTbFilter);
+  tbFilterPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      activeTbCat = pill.dataset.tbFilter || "all";
+      tbFilterPills.forEach((p) => p.classList.toggle("active", p === pill));
+      applyTbFilter();
+    });
+  });
+
+  tbTabsAll.forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.tb;
-      container.querySelectorAll(".tb-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      tbTabsAll.forEach((b) => b.classList.toggle("active", b === btn));
       container.querySelectorAll(".tb-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.tbPane !== target));
     });
   });
