@@ -35,10 +35,12 @@ VALID_PDF_TOOLS = (
     "watermark",
     "page_numbers",
     "nup",
+    "booklet",
     "remove_blank",
     "crop_margins",
     "grayscale",
     "compare_diff",
+    "flatten_text",
     "encrypt",
     "decrypt",
     "to_image",
@@ -834,6 +836,101 @@ def _tool_nup(
         src.close()
 
 
+def _tool_booklet(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純向量騎馬釘小冊子雙面列印拼版：補齊 4 的倍數頁，依 (M,1)、(2,M-1)… 順序排入橫向 A4，對折即成小冊子。"""
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        indices = parse_page_spec(page_range, len(src))
+        if len(indices) > 200:
+            raise ValueError("騎馬釘小冊子拼版單次上限 200 頁，請用頁碼範圍分冊處理。")
+
+        padded: list[int | None] = list(indices)
+        while len(padded) % 4 != 0:
+            padded.append(None)
+
+        m = len(padded)
+        sheet_w, sheet_h = 841.89, 595.28  # A4 橫向
+        margin = 16.0
+        half_w = sheet_w / 2.0
+        left_rect = fitz.Rect(margin, margin, half_w - margin / 2.0, sheet_h - margin)
+        right_rect = fitz.Rect(half_w + margin / 2.0, margin, sheet_w - margin, sheet_h - margin)
+
+        # 依騎馬釘正反頁序配對：第 k 張正面 = (M-2k, 2k+1)，背面 = (2k+2, M-2k-1)
+        pairs: list[tuple[int | None, int | None]] = []
+        for k in range(m // 4):
+            pairs.append((padded[m - 1 - 2 * k], padded[2 * k]))
+            pairs.append((padded[2 * k + 1], padded[m - 2 - 2 * k]))
+
+        total_sides = len(pairs)
+        for idx, (l_pno, r_pno) in enumerate(pairs):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            sheet = out.new_page(width=sheet_w, height=sheet_h)
+            if l_pno is not None:
+                sheet.show_pdf_page(left_rect, src, l_pno, keep_proportion=True)
+            if r_pno is not None:
+                sheet.show_pdf_page(right_rect, src, r_pno, keep_proportion=True)
+            # 中央極細摺線輔助
+            sheet.draw_line(
+                fitz.Point(half_w, margin),
+                fitz.Point(half_w, sheet_h - margin),
+                color=(0.82, 0.85, 0.90),
+                width=0.5,
+                dashes="[3 3] 0",
+            )
+            job.progress_pct = min(95, max(5, int(((idx + 1) / max(1, total_sides)) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        pad_note = f"（自動補白 {m - len(indices)} 頁至 {m} 頁）" if m > len(indices) else ""
+        return (
+            "PyMuPDF 向量騎馬釘拼版引擎",
+            f"已將 {len(indices)} 頁排成 {total_sides} 面（{total_sides // 2} 張雙面短邊翻轉列印 A4）{pad_note}",
+        )
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_flatten_text(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """超低耗能逐頁提取 PDF 純文字為乾淨 UTF-8 .TXT（適合貼給 AI 摘要、翻譯或全文檢索）。"""
+    src = _open_pdf_unlocked(src_path, password)
+    try:
+        indices = parse_page_spec(page_range, len(src))
+        chunks: list[str] = []
+        non_empty = 0
+        total_chars = 0
+        for pos, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            txt = (src[pno].get_text("text") or "").strip()
+            if txt:
+                non_empty += 1
+                total_chars += len(txt)
+            chunks.append(f"=== 第 {pno + 1} 頁 ===\n{txt if txt else '（此頁無內嵌文字層，若為掃描檔請改用 PDF 轉 Word OCR）'}")
+            job.progress_pct = min(95, max(5, int(((pos + 1) / max(1, len(indices))) * 95)))
+
+        output_path.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+        return (
+            "PyMuPDF 純文字極速提取引擎",
+            f"已自 {len(indices)} 頁提取純文字（含字頁數 {non_empty} 頁 · 共 {total_chars:,} 字元）",
+        )
+    finally:
+        src.close()
+
+
 def _tool_remove_blank(
     src_path: Path,
     output_path: Path,
@@ -1056,10 +1153,12 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "watermark": "_watermarked",
         "page_numbers": "_numbered",
         "nup": "_nup",
+        "booklet": "_booklet",
         "remove_blank": "_noblank",
         "crop_margins": "_cropped",
         "grayscale": "_gray",
         "compare_diff": "_diff_report",
+        "flatten_text": "_text",
         "encrypt": "_protected",
         "decrypt": "_unlocked",
         "to_image": "_pages",
@@ -1077,7 +1176,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         out_ext = img_fmt
     elif tool in ("to_images_zip", "extract_images", "extract_office_media"):
         out_ext = "zip"
-    elif tool == "compare_diff":
+    elif tool in ("compare_diff", "flatten_text"):
         out_ext = "txt"
     else:
         out_ext = "pdf"
@@ -1125,6 +1224,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             job,
         )
+    elif tool == "booklet":
+        eng, note = _tool_booklet(job.input_path, output_path, page_range, password, job)
     elif tool == "remove_blank":
         eng, note = _tool_remove_blank(job.input_path, output_path, password, job)
     elif tool == "crop_margins":
@@ -1140,6 +1241,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         )
     elif tool == "compare_diff":
         eng, note = _tool_compare_diff(all_inputs, output_path, job, input_names=input_names)
+    elif tool == "flatten_text":
+        eng, note = _tool_flatten_text(job.input_path, output_path, page_range, password, job)
     elif tool == "encrypt":
         eng, note = _tool_encrypt(
             job.input_path,

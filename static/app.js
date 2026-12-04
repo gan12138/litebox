@@ -1096,7 +1096,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=10");
+        const mod = await import("./toolbox.js?v=11");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2563,8 +2563,10 @@ function syncPdfToolUi() {
       "watermark",
       "page_numbers",
       "nup",
+      "booklet",
       "crop_margins",
       "grayscale",
+      "flatten_text",
       "to_image",
       "to_images_zip",
       "extract_images",

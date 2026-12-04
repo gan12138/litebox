@@ -475,6 +475,24 @@
   5. **自動化驗證（`tests/test_stage29_media_aspect_fade_silence.py`）**：透過真實 FFmpeg 編碼驗證 9:16／1:1 解析度比例、淡入淡出與增益，並於 JSC 驗證去前後靜音演算法。
 - **驗證結果**：17/17 測試通過（3.44s）。
 
+---
+
+## Stage 30：PDF 瑞士刀 20 項（騎馬釘小冊子、純文字提取）＋零算力百寶箱 21 項（JWT / URL / Cron / Regex）
+
+- **時間**：2026-12-05 04:24 (+08:00)
+- **備份分支**：`backup/stage-30-pdf-booklet-devkit`
+- **目標**：補齊辦公室雙面印刷與 AI 前處理高頻需求（騎馬釘小冊子拼版、PDF 純文字提取），並在瀏覽器端零耗能百寶箱新增常用開發與營運工具。
+- **核心變更**：
+  1. **PDF 瑞士刀擴充至 20 項（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - **#19 `booklet`（騎馬釘小冊子拼版）**：自動補齊 4 的倍數頁，依 `(M,1) / (2,M-1)…` 雙面短邊翻轉順序排入橫向 A4 並繪製中央摺線，100% 純向量零光柵化；
+     - **#20 `flatten_text`（純文字全文提取 `.txt`）**：逐頁匯出乾淨 UTF-8 文字稿（支援頁碼篩選），便於 AI 摘要或翻譯。
+  2. **本地零算力百寶箱擴充至 21 項（`static/text-tools.js`, `static/toolbox.js`, `static/manifest.json`）**：
+     - 新增純 JS 無 DOM 離線引擎 `decodeJwtLocal`（含繁中 UTF-8 Base64URL 解碼與過期判定）、`parseUrlQuery`（RFC 3986＋UTF-8 參數解析）、`explainCronZh`（標準 5 欄 Cron 繁中語意解釋）、`safeTestRegex`（附 50K 字元與零寬防無窮迴圈保護），整合至第 21 項「JWT・URL・Cron・Regex」分頁（0% VPS CPU）。
+  3. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v29`（`app.js?v=27`, `toolbox.js?v=11`, `text-tools.js?v=3`）。
+  4. **自動化驗證（`tests/test_stage30_pdf_booklet_and_devkit.py`）**：實測 5 頁 PDF 騎馬釘精準補白為 4 面並驗證每面頁序、頁碼篩選純文字提取，以及 JSC 驗證 4 項開發者引擎。
+- **驗證結果**：15/15 測試通過（2.04s）。
+
+
 
 
 

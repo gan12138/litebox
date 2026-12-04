@@ -438,3 +438,264 @@ export function formatSubtitles(cues, targetFormat = "srt") {
       .join("\n\n") + "\n"
   );
 }
+
+// === 純 JS 離線開發者瑞士刀（JWT 解碼／URL 解析／Cron 繁中解釋／Regex 安全測試） ===
+
+const _B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function _decodeBase64UrlToUtf8(b64url) {
+  const clean = String(b64url || "")
+    .trim()
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) {
+    throw new Error("Base64URL 字串格式無效");
+  }
+  const padded = clean + "=".repeat((4 - (clean.length % 4)) % 4);
+  const bytes = [];
+  for (let i = 0; i < padded.length; i += 4) {
+    const a = _B64_CHARS.indexOf(padded[i]);
+    const b = _B64_CHARS.indexOf(padded[i + 1]);
+    const c = padded[i + 2] === "=" ? -1 : _B64_CHARS.indexOf(padded[i + 2]);
+    const d = padded[i + 3] === "=" ? -1 : _B64_CHARS.indexOf(padded[i + 3]);
+    if (a < 0 || b < 0) throw new Error("Base64URL 解碼失敗");
+    bytes.push((a << 2) | (b >> 4));
+    if (c >= 0) bytes.push(((b & 15) << 4) | (c >> 2));
+    if (d >= 0) bytes.push(((c & 3) << 6) | d);
+  }
+  // 純 JS UTF-8 解碼（支援繁體中文與 Emoji）
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b0 = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+      const b1 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      const b3 = bytes[i++];
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      out += String.fromCodePoint(cp);
+    } else {
+      out += "\uFFFD";
+    }
+  }
+  return out;
+}
+
+/** 100% 本地解碼 JWT（僅檢視 Header / Payload 與過期狀態，絕不上傳、不驗簽）。 */
+export function decodeJwtLocal(token, nowMs = Date.now()) {
+  const raw = String(token || "").trim().replace(/^Bearer\s+/i, "");
+  const parts = raw.split(".");
+  if (parts.length !== 3) {
+    throw new Error("JWT 必須由三段「Header.Payload.Signature」以句點分隔組成。");
+  }
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(_decodeBase64UrlToUtf8(parts[0]));
+  } catch {
+    throw new Error("無法解析 JWT Header（非有效 Base64URL JSON）。");
+  }
+  try {
+    payload = JSON.parse(_decodeBase64UrlToUtf8(parts[1]));
+  } catch {
+    throw new Error("無法解析 JWT Payload（非有效 Base64URL JSON）。");
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const claims = {};
+  for (const key of ["iat", "nbf", "exp"]) {
+    if (typeof payload?.[key] === "number" && Number.isFinite(payload[key])) {
+      claims[key] = new Date(payload[key] * 1000).toISOString();
+    }
+  }
+  const hasExp = typeof payload?.exp === "number" && Number.isFinite(payload.exp);
+  const expired = hasExp ? payload.exp < nowSec : null;
+  const remainingSec = hasExp ? payload.exp - nowSec : null;
+
+  return {
+    header,
+    payload,
+    signatureLength: parts[2].length,
+    claims,
+    expired,
+    remainingSec,
+  };
+}
+
+/** 純 JS URL 與查詢參數解析器（免依賴 DOM 與瀏覽器 URL 物件）。 */
+export function parseUrlQuery(rawInput) {
+  const raw = String(rawInput || "").trim();
+  if (!raw) throw new Error("請輸入網址或查詢字串（例如 https://example.com/api?a=1&b=中文）。");
+
+  const decodePart = (s) => {
+    const plusFixed = String(s).replace(/\+/g, " ");
+    try {
+      return decodeURIComponent(plusFixed);
+    } catch {
+      return plusFixed;
+    }
+  };
+
+  let protocol = "";
+  let host = "";
+  let pathname = "";
+  let queryStr = "";
+  let hash = "";
+
+  let work = raw;
+  const hashIdx = work.indexOf("#");
+  if (hashIdx >= 0) {
+    hash = work.slice(hashIdx);
+    work = work.slice(0, hashIdx);
+  }
+  const qIdx = work.indexOf("?");
+  if (qIdx >= 0) {
+    queryStr = work.slice(qIdx + 1);
+    work = work.slice(0, qIdx);
+  }
+
+  if (!raw.startsWith("?")) {
+    const schemeMatch = work.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/]+)(\/.*)?$/);
+    if (schemeMatch) {
+      protocol = schemeMatch[1].toLowerCase();
+      host = schemeMatch[2];
+      pathname = schemeMatch[3] || "/";
+    } else if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?(\/.*)?$/.test(work)) {
+      protocol = "https:";
+      const slashIdx = work.indexOf("/");
+      host = slashIdx >= 0 ? work.slice(0, slashIdx) : work;
+      pathname = slashIdx >= 0 ? work.slice(slashIdx) : "/";
+    } else if (work.includes("=") && !work.includes("/")) {
+      queryStr = work;
+    } else {
+      throw new Error("網址格式無法解析，請確認是否包含合法主機名稱或查詢字串。");
+    }
+  }
+
+  const params = [];
+  if (queryStr) {
+    for (const pair of queryStr.split("&")) {
+      if (!pair) continue;
+      const eq = pair.indexOf("=");
+      if (eq < 0) {
+        params.push({ key: decodePart(pair), value: "" });
+      } else {
+        params.push({ key: decodePart(pair.slice(0, eq)), value: decodePart(pair.slice(eq + 1)) });
+      }
+    }
+  }
+  return { protocol, host, pathname, hash, params };
+}
+
+const _CRON_DOW_NAMES = ["週日", "週一", "週二", "週三", "週四", "週五", "週六", "週日"];
+
+function _describeCronField(field, unit, minVal, maxVal, names = null) {
+  const f = field.trim();
+  if (f === "*") return `每${unit}`;
+  const stepMatch = f.match(/^\*\/(\d+)$/);
+  if (stepMatch) {
+    const step = Number(stepMatch[1]);
+    if (step < 1 || step > maxVal) throw new Error(`無效的步進值：${f}`);
+    return `每隔 ${step} ${unit}`;
+  }
+  const rangeMatch = f.match(/^(\d+)-(\d+)(?:\/(\d+))?$/);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    if (a < minVal || b > maxVal || a > b) throw new Error(`範圍超出上限：${f}`);
+    const aTxt = names ? names[a] ?? a : `${a}`;
+    const bTxt = names ? names[b] ?? b : `${b}`;
+    const stepTxt = rangeMatch[3] ? `（每隔 ${rangeMatch[3]} ${unit}）` : "";
+    return `${aTxt} 至 ${bTxt}${names ? "" : unit}${stepTxt}`;
+  }
+  if (/^\d+(,\d+)*$/.test(f)) {
+    const nums = f.split(",").map(Number);
+    for (const n of nums) {
+      if (n < minVal || n > maxVal) throw new Error(`數值 ${n} 超出合理範圍 [${minVal}..${maxVal}]`);
+    }
+    const labels = nums.map((n) => (names ? names[n] ?? n : `${n}`));
+    return names ? labels.join("、") : `第 ${labels.join("、")} ${unit}`;
+  }
+  throw new Error(`無法辨識 Cron 欄位「${f}」`);
+}
+
+/** 繁體中文解釋標準 5 欄 Cron 排程表達式（分 時 日 月 週）。 */
+export function explainCronZh(expr) {
+  const parts = String(expr || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length !== 5) {
+    throw new Error("請輸入標準 5 欄 Cron 表達式（分 時 日 月 週），例如：*/5 * * * * 或 0 9 * * 1-5。");
+  }
+  const [minF, hourF, domF, monF, dowF] = parts;
+  const minTxt = _describeCronField(minF, "分", 0, 59);
+  const hourTxt = _describeCronField(hourF, "點", 0, 23);
+  const domTxt = _describeCronField(domF, "日", 1, 31);
+  const monTxt = _describeCronField(monF, "月", 1, 12);
+  const dowTxt = _describeCronField(dowF, "天", 0, 7, _CRON_DOW_NAMES);
+
+  // 針對最常見寫法產出自然語句摘要
+  let summary = "";
+  if (minF === "*" && hourF === "*" && domF === "*" && monF === "*" && dowF === "*") {
+    summary = "每分鐘執行一次";
+  } else if (/^\*\/\d+$/.test(minF) && hourF === "*" && domF === "*" && monF === "*" && dowF === "*") {
+    summary = `${minTxt}鐘執行一次`;
+  } else if (/^\d+$/.test(minF) && /^\d+$/.test(hourF)) {
+    const hh = hourF.padStart(2, "0");
+    const mm = minF.padStart(2, "0");
+    const dateScope =
+      dowF !== "*"
+        ? `每週 ${dowTxt}`
+        : domF !== "*" && monF !== "*"
+        ? `每年 ${monTxt} ${domTxt}`
+        : domF !== "*"
+        ? `每月 ${domTxt}`
+        : "每日";
+    summary = `${dateScope} ${hh}:${mm} 執行`;
+  } else {
+    summary = `於 ${monTxt}・${domTxt}（${dowTxt}）的 ${hourTxt} ${minTxt} 執行`;
+  }
+
+  return {
+    summary,
+    fields: { minute: minTxt, hour: hourTxt, dayOfMonth: domTxt, month: monTxt, dayOfWeek: dowTxt },
+  };
+}
+
+/** 純本地正規表達式安全測試器（附長度與命中上限防呆）。 */
+export function safeTestRegex(pattern, flags, text, maxMatches = 200) {
+  const pat = String(pattern ?? "");
+  if (!pat) throw new Error("請輸入正規表達式（Pattern）。");
+  const cleanFlags = String(flags || "g").replace(/[^gimsuy]/g, "");
+  const effFlags = cleanFlags.includes("g") ? cleanFlags : `${cleanFlags}g`;
+  const src = String(text ?? "");
+  if (src.length > 50000) {
+    throw new Error("測試文字長度超過 50,000 字元上限，請縮減內容。");
+  }
+  let re;
+  try {
+    re = new RegExp(pat, effFlags);
+  } catch (err) {
+    throw new Error(`正規表達式語法錯誤：${err.message}`);
+  }
+
+  const matches = [];
+  let m;
+  let guard = 0;
+  while ((m = re.exec(src)) !== null) {
+    matches.push({
+      match: m[0],
+      index: m.index,
+      groups: m.slice(1),
+    });
+    if (m[0].length === 0) re.lastIndex++;
+    if (++guard >= maxMatches) break;
+  }
+  return { count: matches.length, truncated: guard >= maxMatches, matches };
+}

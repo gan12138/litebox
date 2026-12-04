@@ -25,14 +25,18 @@ import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
   csvToJson,
+  decodeJwtLocal,
   diffLinesLcs,
+  explainCronZh,
   formatSubtitles,
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
   parseSubtitles,
+  parseUrlQuery,
+  safeTestRegex,
   shiftSubtitles,
-} from "./text-tools.js?v=2";
+} from "./text-tools.js?v=3";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -147,7 +151,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 20 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 21 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
@@ -172,6 +176,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
       <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
+      <button type="button" class="tb-tab" data-tb="dev-kit">JWT・URL・Cron・Regex</button>
       <button type="button" class="tb-tab" data-tb="qr-dev">QR Code 與編碼</button>
     </div>
 
@@ -798,6 +803,54 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <div id="tb-collage-status" class="tb-hint">請選取 2–4 張照片，自動置中裁切無變形合成，全程不離開瀏覽器。</div>
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
         <canvas id="tb-collage-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border);"></canvas>
+      </div>
+    </div>
+
+    <!-- 21. 離線開發者瑞士刀：JWT 解碼 / URL 參數解析 / Cron 繁中解釋 / Regex 測試（0% VPS） -->
+    <div class="tb-pane hidden" data-tb-pane="dev-kit">
+      <div class="admin-grid-2">
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">離線 JWT Token 解碼檢視（絕不上傳）</strong>
+          <textarea id="tb-jwt-in" rows="3" class="text-input mono" style="width:100%; margin-top:8px;" placeholder="貼上 eyJhbGci...（僅本地解碼 Header / Payload 與過期時間，不驗簽）"></textarea>
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <button type="button" id="tb-jwt-run" class="btn btn-primary btn-sm">解碼檢視</button>
+            <button type="button" id="tb-jwt-sample" class="btn btn-ghost btn-sm">載入範例</button>
+          </div>
+          <pre id="tb-jwt-out" class="mono" style="margin-top:8px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--text-muted);"></pre>
+        </div>
+
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">Cron 排程繁中解釋器（標準 5 欄）</strong>
+          <div style="display:flex; gap:6px; margin-top:8px;">
+            <input id="tb-cron-in" type="text" class="text-input mono" value="0 9 * * 1-5" placeholder="例如 */5 * * * * 或 30 2 1 * *" />
+            <button type="button" id="tb-cron-run" class="btn btn-primary btn-sm">解釋</button>
+          </div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;">
+            <button type="button" class="chip-btn tb-cron-preset" data-cron="*/5 * * * *">每 5 分</button>
+            <button type="button" class="chip-btn tb-cron-preset" data-cron="0 9 * * 1-5">平日 09:00</button>
+            <button type="button" class="chip-btn tb-cron-preset" data-cron="30 2 1 * *">每月 1 號 02:30</button>
+          </div>
+          <div id="tb-cron-out" class="tb-hint" style="margin-top:8px;"></div>
+
+          <hr style="border:none; border-top:1px solid var(--border); margin:12px 0;" />
+          <strong style="font-size:13px;">URL 查詢參數解析</strong>
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <input id="tb-url-in" type="text" class="text-input mono" placeholder="https://example.com/search?q=輕匣&page=2" />
+            <button type="button" id="tb-url-run" class="btn btn-subtle btn-sm">解析</button>
+          </div>
+          <pre id="tb-url-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; word-break:break-all; color:var(--text-muted);"></pre>
+        </div>
+      </div>
+
+      <div class="sub-panel" style="margin-top:10px; margin-bottom:0;">
+        <strong style="font-size:13px;">Regex 正規表達式即時測試</strong>
+        <div class="tb-controls-row" style="margin-top:8px;">
+          <input id="tb-re-pat" type="text" class="text-input mono" style="flex:2; min-width:180px;" value="\\b\\d{4}-\\d{2}-\\d{2}\\b" placeholder="正規表達式（Pattern）" />
+          <input id="tb-re-flags" type="text" class="text-input mono" style="width:72px;" value="g" placeholder="gi" aria-label="旗標" />
+          <button type="button" id="tb-re-run" class="btn btn-primary btn-sm">比對測試</button>
+        </div>
+        <textarea id="tb-re-text" rows="3" class="text-input mono" style="width:100%; margin-top:6px;" placeholder="輸入要測試的文字內容">發佈日期 2026-12-05，下次維護 2027-01-15。</textarea>
+        <pre id="tb-re-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; color:var(--text-muted);"></pre>
       </div>
     </div>
   `;
@@ -2698,4 +2751,89 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   };
   collageDlJpgBtn.addEventListener("click", () => exportCollage("jpg"));
   collageDlPngBtn.addEventListener("click", () => exportCollage("png"));
+
+  // === 工具 21：離線開發者瑞士刀（JWT / Cron / URL / Regex，0% VPS CPU） ===
+  const jwtIn = container.querySelector("#tb-jwt-in");
+  const jwtOut = container.querySelector("#tb-jwt-out");
+  const runJwt = () => {
+    try {
+      const res = decodeJwtLocal(jwtIn.value);
+      const status =
+        res.expired === null
+          ? "無設定 exp 過期欄位"
+          : res.expired
+          ? `⚠ 已過期（${Math.abs(res.remainingSec)} 秒前）`
+          : `✓ 有效期內（剩餘 ${res.remainingSec} 秒）`;
+      jwtOut.textContent =
+        `[狀態] ${status}（簽章長度 ${res.signatureLength} 字元 · 僅本地檢視未驗簽）\n` +
+        `[Header]\n${JSON.stringify(res.header, null, 2)}\n` +
+        `[Payload]\n${JSON.stringify(res.payload, null, 2)}` +
+        (Object.keys(res.claims).length ? `\n[時間欄位 UTC]\n${JSON.stringify(res.claims, null, 2)}` : "");
+    } catch (err) {
+      jwtOut.textContent = `錯誤：${err.message}`;
+    }
+  };
+  container.querySelector("#tb-jwt-run").addEventListener("click", runJwt);
+  container.querySelector("#tb-jwt-sample").addEventListener("click", () => {
+    jwtIn.value =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJsaXRlYm94X3VzZXIiLCJyb2xlIjoibWVtYmVyIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjIwMDAwMDAwMDB9.demo_signature_only";
+    runJwt();
+  });
+
+  const cronIn = container.querySelector("#tb-cron-in");
+  const cronOut = container.querySelector("#tb-cron-out");
+  const runCron = () => {
+    try {
+      const r = explainCronZh(cronIn.value);
+      cronOut.textContent = `排程意義：${r.summary}（分：${r.fields.minute}｜時：${r.fields.hour}｜日：${r.fields.dayOfMonth}｜月：${r.fields.month}｜週：${r.fields.dayOfWeek}）`;
+    } catch (err) {
+      cronOut.textContent = `格式錯誤：${err.message}`;
+    }
+  };
+  container.querySelector("#tb-cron-run").addEventListener("click", runCron);
+  container.querySelectorAll(".tb-cron-preset").forEach((b) => {
+    b.addEventListener("click", () => {
+      cronIn.value = b.dataset.cron;
+      runCron();
+    });
+  });
+  runCron();
+
+  const urlIn = container.querySelector("#tb-url-in");
+  const urlOut = container.querySelector("#tb-url-out");
+  container.querySelector("#tb-url-run").addEventListener("click", () => {
+    try {
+      const r = parseUrlQuery(urlIn.value);
+      const lines = [];
+      if (r.host) lines.push(`Host: ${r.protocol}//${r.host}${r.pathname}${r.hash}`);
+      lines.push(`參數共 ${r.params.length} 項：`);
+      r.params.forEach((p, idx) => lines.push(`  ${idx + 1}. ${p.key} = ${p.value}`));
+      urlOut.textContent = lines.join("\n");
+    } catch (err) {
+      urlOut.textContent = `錯誤：${err.message}`;
+    }
+  });
+
+  const rePat = container.querySelector("#tb-re-pat");
+  const reFlags = container.querySelector("#tb-re-flags");
+  const reText = container.querySelector("#tb-re-text");
+  const reOut = container.querySelector("#tb-re-out");
+  const runRe = () => {
+    try {
+      const r = safeTestRegex(rePat.value, reFlags.value, reText.value);
+      if (r.count === 0) {
+        reOut.textContent = "無符合項目（0 matches）。";
+      } else {
+        const preview = r.matches
+          .slice(0, 25)
+          .map((m, i) => `#${i + 1} @${m.index}: "${m.match}"${m.groups.length ? ` 群組=${JSON.stringify(m.groups)}` : ""}`)
+          .join("\n");
+        reOut.textContent = `共命中 ${r.count} 筆${r.truncated ? "（已達顯示上限）" : ""}：\n${preview}`;
+      }
+    } catch (err) {
+      reOut.textContent = `錯誤：${err.message}`;
+    }
+  };
+  container.querySelector("#tb-re-run").addEventListener("click", runRe);
+  runRe();
 }

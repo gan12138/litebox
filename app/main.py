@@ -1277,7 +1277,7 @@ async def create_pdf_tool_job(
             out_ext = clean_img_fmt
         elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media"):
             out_ext = "zip"
-        elif clean_tool == "compare_diff":
+        elif clean_tool in ("compare_diff", "flatten_text"):
             out_ext = "txt"
         else:
             out_ext = "pdf"
