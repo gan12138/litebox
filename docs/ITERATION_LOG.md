@@ -1175,6 +1175,24 @@
   4. **自動化驗證（`tests/test_stage73_admin_audit_and_cli_stats.py`）**：實測 7 類帳號／邀請碼異動全數留痕、前導空白公式注入攔截與 `litebox stats --days 7 --json` 正常輸出。
 - **驗證結果**：13/13 測試通過（1.48s）。
 
+---
+
+## Stage 74：PDF 瑞士刀擴充至 32 項（#31 掃描跨頁對半拆單頁＋#32 裝訂／康乃爾筆記擴邊留白）
+
+- **時間**：2026-12-05 06:39 (+08:00)
+- **備份分支**：`backup/stage-74-pdf-spread-and-margins`
+- **目標**：補齊學生／研究者／列印族最常遇到的兩大 PDF 痛點——把掃描書橫向雙欄跨頁無損拆成單頁，以及幫講義／論文加上裝訂打孔留白或右側筆記欄（純 PyMuPDF 向量無損、毫秒級執行）。
+- **核心變更**：
+  1. **#31 跨頁對半拆單頁（`split_spread`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 以 `show_pdf_page(..., clip=...)` 無損向量將橫向雙頁跨頁（如 A3 掃描書頁）對半拆成 2 頁單頁，同時自動原樣保留直向封面／版權頁；
+     - 完整支援「左→右（橫排書／論文）」與「右→左（臺灣直排書／漫畫）」閱讀順序，並內建 600 頁上限防護。
+  2. **#32 裝訂／筆記擴邊留白（`add_margins`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 提供 4 種常用版型：左側裝訂打孔邊（`+22mm`）、右側康乃爾筆記留白欄（`+68mm` 附淡灰虛分隔線）、四邊防列印切邊（`+15mm` / `+25mm`），100% 向量無損保留可選文字且支援頁碼範圍套用。
+  3. **快取與 PWA 資訊同步（`static/sw.js`, `static/index.html`, `static/manifest.json`）**：升級至 `litebox-shell-v55`（`app.js?v=52`），同步為「32 項 PDF 瑞士刀＋40 項瀏覽器本地零算力百寶箱」（合計 **72 項專精工具**）。
+  4. **自動化驗證（`tests/test_stage74_pdf_spread_and_margins.py`）**：實測直向封面保留＋橫向跨頁左→右／右→左拆分精準分離文字與頁寬，以及右側筆記欄擴邊後可選文字完好且非範圍頁不受影響。
+- **驗證結果**：19/19 測試通過（2.37s）。
+
+
 
 
 

@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (30)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (32)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -455,6 +455,8 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="booklet" data-pdf-cat="print"><strong>騎馬釘小冊子</strong><span>雙面列印對折自動拼版</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="remove_blank" data-pdf-cat="pages"><strong>移除空白頁</strong><span>自動清除掃描全白頁</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="crop_margins" data-pdf-cat="print"><strong>自動裁切白邊</strong><span>無損放大閱讀區域</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="add_margins" data-pdf-cat="print"><strong>裝訂／筆記擴邊</strong><span>左側裝訂邊或右側筆記欄</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="split_spread" data-pdf-cat="pages"><strong>跨頁對半拆單頁</strong><span>掃描書雙頁拆單頁（左右向）</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="normalize_a4" data-pdf-cat="print"><strong>統一標準 A4</strong><span>多尺寸無損對齊列印</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="grayscale" data-pdf-cat="print"><strong>灰階省墨列印</strong><span>彩色 PDF 轉黑白省墨</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="compare_diff" data-pdf-cat="export"><strong>雙檔文字比對</strong><span>逐頁找出新版增刪差異</span></button>
@@ -634,6 +636,22 @@
             <option value="after_selected">僅在上方指定頁碼後方插入（留空則加於檔尾）</option>
           </select>
         </div>
+        <div id="pt-opt-spread" class="form-field hidden">
+          <label class="field-label" for="pt-spread-dir">掃描跨頁閱讀方向（直向封面自動原樣保留）</label>
+          <select id="pt-spread-dir" class="select-input">
+            <option value="ltr" selected>左頁 → 右頁（橫排書籍／論文／教材）</option>
+            <option value="rtl">右頁 → 左頁（臺灣繁中直排書／漫畫）</option>
+          </select>
+        </div>
+        <div id="pt-opt-margin" class="form-field hidden">
+          <label class="field-label" for="pt-margin-preset">無損擴邊留白版型</label>
+          <select id="pt-margin-preset" class="select-input">
+            <option value="binding-left" selected>左側裝訂打孔留白（+22 mm）</option>
+            <option value="notes-right">右側康乃爾筆記空白欄（+68 mm 附虛線）</option>
+            <option value="even-15mm">四邊均勻防切邊留白（+15 mm）</option>
+            <option value="even-25mm">四邊寬裕留白（+25 mm）</option>
+          </select>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -746,6 +764,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=51"></script>
+  <script type="module" src="/static/app.js?v=52"></script>
 </body>
 </html>

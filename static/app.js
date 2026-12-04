@@ -2777,6 +2777,8 @@ function syncPdfToolUi() {
       "nup",
       "booklet",
       "crop_margins",
+      "add_margins",
+      "split_spread",
       "normalize_a4",
       "grayscale",
       "flatten_text",
@@ -2803,6 +2805,8 @@ function syncPdfToolUi() {
   $("#pt-opt-chunks")?.classList.toggle("hidden", tool !== "split_chunks");
   $("#pt-opt-hf")?.classList.toggle("hidden", tool !== "header_footer");
   $("#pt-opt-blank")?.classList.toggle("hidden", tool !== "insert_blank");
+  $("#pt-opt-spread")?.classList.toggle("hidden", tool !== "split_spread");
+  $("#pt-opt-margin")?.classList.toggle("hidden", tool !== "add_margins");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -3061,6 +3065,12 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   }
   if (tool === "insert_blank") {
     fd.append("blank_mode", $("#pt-blank-mode")?.value || "after_each");
+  }
+  if (tool === "split_spread") {
+    fd.append("spread_direction", $("#pt-spread-dir")?.value || "ltr");
+  }
+  if (tool === "add_margins") {
+    fd.append("margin_preset", $("#pt-margin-preset")?.value || "binding-left");
   }
 
   try {

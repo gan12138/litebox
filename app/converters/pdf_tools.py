@@ -60,6 +60,8 @@ VALID_PDF_TOOLS = (
     "header_footer",
     "reverse_pages",
     "insert_blank",
+    "split_spread",
+    "add_margins",
     "images_to_pdf",
 )
 
@@ -1411,6 +1413,125 @@ def _tool_insert_blank(
         src.close()
 
 
+def _tool_split_spread(
+    src_path: Path,
+    output_path: Path,
+    spread_direction: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損向量跨頁對半拆單頁：將橫向雙欄掃描（如 A3 跨頁書頁）拆為連續兩頁單頁，支援左→右與臺灣直排書右→左。"""
+    direction = (spread_direction or "ltr").strip().lower()
+    if direction not in ("ltr", "rtl"):
+        direction = "ltr"
+
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供拆分。")
+        indices = parse_page_spec(page_range, total) if page_range.strip() else list(range(total))
+        if len(indices) * 2 > 600:
+            raise ValueError("跨頁拆分後總頁數超過單次上限（600 頁），請縮小頁碼範圍分批處理。")
+
+        split_count = 0
+        kept_count = 0
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = src[pno]
+            rect = page.rect
+            # 僅針對寬度明顯大於高度的橫向跨頁對半拆切（直向封面／版權頁自動原樣保留）
+            if rect.width > rect.height * 1.05:
+                mid_x = rect.x0 + rect.width / 2.0
+                left_clip = fitz.Rect(rect.x0, rect.y0, mid_x, rect.y1)
+                right_clip = fitz.Rect(mid_x, rect.y0, rect.x1, rect.y1)
+                order = (right_clip, left_clip) if direction == "rtl" else (left_clip, right_clip)
+                for clip in order:
+                    dst_page = out.new_page(width=clip.width, height=clip.height)
+                    dst_page.show_pdf_page(dst_page.rect, src, pno, clip=clip)
+                split_count += 1
+            else:
+                out.insert_pdf(src, from_page=pno, to_page=pno)
+                kept_count += 1
+            if seq % 10 == 0 or seq == len(indices) - 1:
+                job.progress_pct = min(95, max(5, int(((seq + 1) / max(1, len(indices))) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        dir_lbl = "右→左（直排書）" if direction == "rtl" else "左→右（橫排書）"
+        extra = f"、原樣保留 {kept_count} 頁直向頁" if kept_count else ""
+        return (
+            "PyMuPDF 向量跨頁對半拆頁引擎",
+            f"已依{dir_lbl}無損拆切 {split_count} 頁跨頁（輸出共 {len(out)} 頁{extra}）",
+        )
+    finally:
+        out.close()
+        src.close()
+
+
+def _tool_add_margins(
+    src_path: Path,
+    output_path: Path,
+    margin_preset: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損向量擴邊留白：左側裝訂打孔邊、右側康乃爾筆記欄或四邊防列印切邊留白。"""
+    preset = (margin_preset or "binding-left").strip().lower()
+    mm = 72.0 / 25.4
+    # (left_pt, top_pt, right_pt, bottom_pt, label)
+    presets = {
+        "binding-left": (22.0 * mm, 0.0, 0.0, 0.0, "左側裝訂留白 +22mm"),
+        "notes-right": (0.0, 0.0, 68.0 * mm, 0.0, "右側筆記留白欄 +68mm"),
+        "even-15mm": (15.0 * mm, 15.0 * mm, 15.0 * mm, 15.0 * mm, "四邊均勻留白 +15mm"),
+        "even-25mm": (25.0 * mm, 25.0 * mm, 25.0 * mm, 25.0 * mm, "四邊寬裕留白 +25mm"),
+    }
+    if preset not in presets:
+        preset = "binding-left"
+    ml, mt, mr, mb, preset_lbl = presets[preset]
+
+    src = _open_pdf_unlocked(src_path, password)
+    out = fitz.open()
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供擴邊。")
+        selected = set(parse_page_spec(page_range, total)) if page_range.strip() else set(range(total))
+        for pno in range(total):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            if pno in selected:
+                r = src[pno].rect
+                new_w = r.width + ml + mr
+                new_h = r.height + mt + mb
+                dst_page = out.new_page(width=new_w, height=new_h)
+                target = fitz.Rect(ml, mt, ml + r.width, mt + r.height)
+                dst_page.show_pdf_page(target, src, pno)
+                # 右側筆記欄自動繪製淡灰分隔線方便書寫
+                if preset == "notes-right":
+                    sep_x = ml + r.width + 6.0
+                    dst_page.draw_line(
+                        fitz.Point(sep_x, 24.0),
+                        fitz.Point(sep_x, new_h - 24.0),
+                        color=(0.82, 0.86, 0.91),
+                        width=0.6,
+                        dashes="[4 4] 0",
+                    )
+            else:
+                out.insert_pdf(src, from_page=pno, to_page=pno)
+            if pno % 10 == 0 or pno == total - 1:
+                job.progress_pct = min(95, max(5, int(((pno + 1) / max(1, total)) * 95)))
+
+        out.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 向量擴邊留白引擎", f"已為 {len(selected)} 頁套用「{preset_lbl}」（無損向量保留可選文字）"
+    finally:
+        out.close()
+        src.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1751,6 +1872,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "header_footer": "_hf",
         "reverse_pages": "_reversed",
         "insert_blank": "_with_blanks",
+        "split_spread": "_single_pages",
+        "add_margins": "_margins",
         "images_to_pdf": "_bundle",
     }
 
@@ -1920,6 +2043,24 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job.input_path,
             output_path,
             str(opts.get("blank_mode") or "after_each"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "split_spread":
+        eng, note = _tool_split_spread(
+            job.input_path,
+            output_path,
+            str(opts.get("spread_direction") or "ltr"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "add_margins":
+        eng, note = _tool_add_margins(
+            job.input_path,
+            output_path,
+            str(opts.get("margin_preset") or "binding-left"),
             page_range,
             password,
             job,
