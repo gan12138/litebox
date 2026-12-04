@@ -2289,31 +2289,75 @@ $("#clear-done-btn").addEventListener("click", async () => {
 });
 
 // === PDF 瑞士刀工具箱面板控制 ===
+async function runPdfQuickInspect(file) {
+  const bar = $("#pt-inspect-bar");
+  if (!bar) return;
+  if (!file || getExt(file.name) !== "pdf") {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.textContent = `正在快速檢視 ${file.name} 結構（零配額）…`;
+  bar.classList.remove("hidden");
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await apiFetch("/api/pdf-tools/inspect", { method: "POST", body: fd });
+    const info = res.inspect || {};
+    if (info.needs_pass) {
+      bar.textContent = `PDF 體檢：${file.name} 已受密碼保護（請選擇「解除密碼」或在對應工具輸入密碼）。`;
+      return;
+    }
+    const parts = [
+      `共 ${info.page_count} 頁`,
+      info.paper_size || "",
+      info.has_text_layer ? "含可選文字層" : "掃描圖片型 PDF",
+      `內嵌 ${info.embedded_images || 0} 張原圖`,
+    ];
+    if (info.metadata?.author) parts.push(`作者：${info.metadata.author}`);
+    if (info.metadata?.creator) parts.push(`軟體：${info.metadata.creator}`);
+    bar.textContent = `PDF 結構體檢（零扣次）：${parts.filter(Boolean).join(" · ")}`;
+  } catch {
+    bar.classList.add("hidden");
+  }
+}
+
 function syncPdfToolUi() {
   const tool = state.pdfTool;
   const isMultiPdf = tool === "merge";
   const isImages = tool === "images_to_pdf";
+  const isOffice = tool === "extract_office_media";
   const input = $("#pt-file-input");
   if (!input) return;
 
   input.multiple = isMultiPdf || isImages;
-  input.accept = isImages ? "image/*,.heic,.heif,.tiff,.tif" : ".pdf,application/pdf";
+  input.accept = isImages
+    ? "image/*,.heic,.heif,.tiff,.tif"
+    : isOffice
+    ? ".docx,.pptx"
+    : ".pdf,application/pdf";
   $("#pt-pick-label").textContent = isImages
     ? "＋ 選擇多張圖片（JPG / PNG / WebP / HEIC）"
+    : isOffice
+    ? "＋ 選擇 1 份 DOCX 或 PPTX 檔案"
     : isMultiPdf
     ? "＋ 選擇 2–20 份 PDF 檔案（可複選）"
     : "＋ 選擇 1 份 PDF 檔案";
 
-  $("#pt-opt-range").classList.toggle("hidden", !["split", "rotate", "watermark", "to_image"].includes(tool));
+  $("#pt-opt-range").classList.toggle(
+    "hidden",
+    !["split", "rotate", "watermark", "page_numbers", "to_image", "to_images_zip", "extract_images"].includes(tool)
+  );
   $("#pt-opt-angle").classList.toggle("hidden", tool !== "rotate");
   $("#pt-opt-wm-text").classList.toggle("hidden", tool !== "watermark");
   $("#pt-opt-wm-op").classList.toggle("hidden", tool !== "watermark");
+  $("#pt-opt-pagenum")?.classList.toggle("hidden", tool !== "page_numbers");
   $("#pt-opt-pass").classList.toggle("hidden", !["encrypt", "decrypt"].includes(tool));
-  $("#pt-opt-img-fmt").classList.toggle("hidden", tool !== "to_image");
+  $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
 
+  if (isImages || isOffice) $("#pt-inspect-bar")?.classList.add("hidden");
   renderPdfToolFiles();
 }
 
@@ -2368,9 +2412,8 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-pdf-tool]");
   if (!btn) return;
   const nextTool = btn.dataset.pdfTool;
-  const wasImages = state.pdfTool === "images_to_pdf";
-  const nowImages = nextTool === "images_to_pdf";
-  if (wasImages !== nowImages) state.pdfFiles = [];
+  const kindOf = (t) => (t === "images_to_pdf" ? "img" : t === "extract_office_media" ? "office" : "pdf");
+  if (kindOf(state.pdfTool) !== kindOf(nextTool)) state.pdfFiles = [];
   if (nextTool !== "merge" && nextTool !== "images_to_pdf" && state.pdfFiles.length > 1) {
     state.pdfFiles = state.pdfFiles.slice(0, 1);
   }
@@ -2389,6 +2432,9 @@ $("#pt-file-input")?.addEventListener("change", (e) => {
     state.pdfFiles = [picked[0]];
   }
   renderPdfToolFiles();
+  if (state.pdfFiles.length === 1 && getExt(state.pdfFiles[0].name) === "pdf") {
+    runPdfQuickInspect(state.pdfFiles[0]);
+  }
 });
 
 $("#pt-file-list")?.addEventListener("click", (e) => {
@@ -2411,6 +2457,7 @@ $("#pt-file-list")?.addEventListener("click", (e) => {
 
 $("#pt-clear-btn")?.addEventListener("click", () => {
   state.pdfFiles = [];
+  $("#pt-inspect-bar")?.classList.add("hidden");
   renderPdfToolFiles();
 });
 
@@ -2475,6 +2522,9 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   fd.append("rotate_angle", $("#pt-rotate-angle")?.value || "90");
   fd.append("watermark_text", $("#pt-watermark-text")?.value.trim() || "");
   fd.append("watermark_opacity", $("#pt-watermark-op")?.value || "0.22");
+  fd.append("page_num_pos", $("#pt-pagenum-pos")?.value || "bottom-center");
+  fd.append("page_num_format", $("#pt-pagenum-fmt")?.value || "slash");
+  fd.append("page_num_start", $("#pt-pagenum-start")?.value || "1");
   fd.append("pdf_password", $("#pt-password")?.value || "");
   fd.append("image_format", $("#pt-img-format")?.value || "jpg");
   fd.append("image_dpi", $("#pt-img-dpi")?.value || "144");

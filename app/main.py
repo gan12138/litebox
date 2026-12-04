@@ -998,6 +998,49 @@ async def create_job(
         raise HTTPException(status_code=500, detail=f"接收檔案失敗：{exc}")
 
 
+@app.post("/api/pdf-tools/inspect")
+async def inspect_pdf_endpoint(
+    request: Request,
+    file: UploadFile = File(...),
+    actor: Actor = Depends(require_portal_access),
+) -> dict[str, Any]:
+    """零配額快速探測 PDF 頁數、紙張大小、是否加密、文字層與內嵌原圖數，結束後立刻清除暫存。"""
+    from app.converters.pdf_tools import inspect_pdf_file
+
+    auth_manager.check_rate_limit(
+        f"pdf_inspect:{auth_manager.client_ip(request)}",
+        limit=30,
+        window_seconds=60,
+    )
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    safe_name = sanitize_filename(file.filename or "inspect.pdf")
+    if Path(safe_name).suffix.lower() != ".pdf":
+        await file.close()
+        raise HTTPException(status_code=400, detail="僅支援探測 .PDF 檔案。")
+
+    tmp_id = job_queue.new_job_id()
+    tmp_dir = storage_manager.create_job_dir(tmp_id)
+    tmp_path = tmp_dir / safe_name
+    try:
+        written = await storage_manager.save_upload_streaming(
+            file, tmp_path, max_bytes=policy["max_file_size_mb"] * 1024 * 1024
+        )
+        validate_file_magic(tmp_path, "pdf")
+        info = inspect_pdf_file(tmp_path)
+        info["filename"] = safe_name
+        info["file_size"] = written
+        return {"ok": True, "inspect": info}
+    except FileTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"PDF 結構解析失敗：{exc}")
+    finally:
+        storage_manager.delete_job_dir(tmp_id)
+
+
 @app.post("/api/pdf-tools", status_code=202)
 async def create_pdf_tool_job(
     response: Response,
@@ -1007,12 +1050,15 @@ async def create_pdf_tool_job(
     rotate_angle: int = Form(90),
     watermark_text: str = Form(""),
     watermark_opacity: float = Form(0.22),
+    page_num_pos: str = Form("bottom-center"),
+    page_num_format: str = Form("slash"),
+    page_num_start: int = Form(1),
     pdf_password: str = Form(""),
     image_format: str = Form("jpg"),
     image_dpi: int = Form(144),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
-    """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、加解密、長圖匯出、清中繼資料與多圖合 PDF。"""
+    """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
     from app.converters import IMAGE_INPUT_EXTS
     from app.converters.pdf_tools import VALID_PDF_TOOLS
 
@@ -1048,7 +1094,15 @@ async def create_pdf_tool_job(
         )
 
     # 預檢檔名副檔名
-    expected_exts = set(IMAGE_INPUT_EXTS) if clean_tool == "images_to_pdf" else {"pdf"}
+    if clean_tool == "images_to_pdf":
+        expected_exts = set(IMAGE_INPUT_EXTS)
+        expected_label = "圖片格式"
+    elif clean_tool == "extract_office_media":
+        expected_exts = {"docx", "pptx"}
+        expected_label = "DOCX / PPTX"
+    else:
+        expected_exts = {"pdf"}
+        expected_label = "PDF"
     safe_names: list[str] = []
     norm_exts: list[str] = []
     for idx, uf in enumerate(files):
@@ -1056,7 +1110,6 @@ async def create_pdf_tool_job(
         raw_ext = Path(sname).suffix.lstrip(".").lower()
         if raw_ext not in expected_exts:
             await _close_all()
-            expected_label = "圖片格式" if clean_tool == "images_to_pdf" else "PDF"
             raise HTTPException(status_code=400, detail=f"檔案「{sname}」不是支援的 {expected_label}。")
         safe_names.append(sname)
         norm_exts.append(normalize_ext(raw_ext))
@@ -1127,21 +1180,32 @@ async def create_pdf_tool_job(
             raise HTTPException(status_code=429, detail=quota_msg)
         quota_consumed = True
 
-        out_ext = image_format.lower().strip() if clean_tool == "to_image" else "pdf"
-        if clean_tool == "to_image" and out_ext not in ("jpg", "png", "webp"):
-            out_ext = "jpg"
+        clean_img_fmt = image_format.lower().strip()
+        if clean_img_fmt not in ("jpg", "png", "webp"):
+            clean_img_fmt = "jpg"
+        if clean_tool == "to_image":
+            out_ext = clean_img_fmt
+        elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media"):
+            out_ext = "zip"
+        else:
+            out_ext = "pdf"
 
         display_name = (
             f"{Path(safe_names[0]).stem}_等{len(safe_names)}檔.pdf"
             if len(safe_names) > 1
             else safe_names[0]
         )
+        src_ext_label = (
+            "img"
+            if clean_tool == "images_to_pdf"
+            else (norm_exts[0] if clean_tool == "extract_office_media" else "pdf")
+        )
         record = JobRecord(
             id=job_id,
             category="document",
             action="pdf_tool",
             original_filename=display_name,
-            source_ext="img" if clean_tool == "images_to_pdf" else "pdf",
+            source_ext=src_ext_label,
             target_ext=out_ext,
             original_size=total_written,
             job_dir=job_dir,
@@ -1159,8 +1223,11 @@ async def create_pdf_tool_job(
                 "rotate_angle": int(rotate_angle or 90),
                 "watermark_text": watermark_text.strip()[:80],
                 "watermark_opacity": float(watermark_opacity or 0.22),
+                "page_num_pos": page_num_pos.strip(),
+                "page_num_format": page_num_format.strip(),
+                "page_num_start": int(page_num_start or 1),
                 "pdf_password": pdf_password,
-                "image_format": out_ext,
+                "image_format": clean_img_fmt,
                 "image_dpi": int(image_dpi or 144),
             },
         )

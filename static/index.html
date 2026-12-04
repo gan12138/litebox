@@ -418,12 +418,18 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split"><strong>拆分 / 刪頁</strong><span>支援 1-3, odd, !2</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="page_numbers"><strong>自動加頁碼</strong><span>底部自訂格式與起號</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="to_images_zip"><strong>逐頁轉圖打包</strong><span>最多 40 頁打包 ZIP</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_images"><strong>提取 PDF 原圖</strong><span>無損抽離內嵌照片</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_office_media"><strong>Word/PPT 抽圖</strong><span>零耗能提取內嵌原圖</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="strip_meta"><strong>清除中繼資料</strong><span>抹除作者與軟體紀錄</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="images_to_pdf"><strong>多圖合併 PDF</strong><span>支援 JPG/PNG/HEIC</span></button>
       </div>
+
+      <div id="pt-inspect-bar" class="info-banner hidden" style="margin-bottom:10px;"></div>
 
       <div class="tb-controls-row" style="margin-bottom:10px;">
         <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
@@ -454,6 +460,22 @@
         <div id="pt-opt-wm-op" class="form-field hidden">
           <label class="field-label" for="pt-watermark-op">浮水印透明度（0.08–0.65）</label>
           <input id="pt-watermark-op" type="number" min="0.08" max="0.65" step="0.05" value="0.22" class="text-input mono" />
+        </div>
+        <div id="pt-opt-pagenum" class="form-field hidden">
+          <label class="field-label" for="pt-pagenum-pos">頁碼位置、樣式與起始編號</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="pt-pagenum-pos" class="select-input" style="flex:1; min-width:110px;">
+              <option value="bottom-center" selected>底部置中</option>
+              <option value="bottom-right">底部靠右</option>
+              <option value="bottom-left">底部靠左</option>
+            </select>
+            <select id="pt-pagenum-fmt" class="select-input" style="flex:1; min-width:120px;">
+              <option value="slash" selected>1 / N</option>
+              <option value="simple">純數字（1）</option>
+              <option value="zh">第 1 頁 / 共 N 頁</option>
+            </select>
+            <input id="pt-pagenum-start" type="number" min="1" max="9999" value="1" class="text-input mono" style="width:90px;" title="起始頁碼" />
+          </div>
         </div>
         <div id="pt-opt-pass" class="form-field hidden">
           <label class="field-label" for="pt-password" id="pt-pass-label">PDF 密碼（處理完立刻從伺服器記憶體銷毀）</label>
@@ -533,6 +555,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=12"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

@@ -71,6 +71,7 @@ class AuthManager:
         self._failures: dict[str, list[float]] = defaultdict(list)
         self._registrations: dict[str, list[float]] = defaultdict(list)
         self._llm_tests: dict[str, list[float]] = defaultdict(list)
+        self._generic_limits: dict[str, list[float]] = defaultdict(list)
 
     @property
     def enabled(self) -> bool:
@@ -294,6 +295,20 @@ class AuthManager:
                 detail="AI 連線測試頻率過高，請稍後再試。",
             )
         self._llm_tests[ip].append(now)
+
+    def check_rate_limit(
+        self,
+        key: str,
+        *,
+        limit: int = 30,
+        window_seconds: int = 60,
+        detail: str = "操作頻率過高，請稍後再試。",
+    ) -> None:
+        now = time.time()
+        self._prune_window(self._generic_limits, key, now, window_seconds)
+        if len(self._generic_limits.get(key, [])) >= limit:
+            raise HTTPException(status_code=429, detail=detail)
+        self._generic_limits[key].append(now)
 
     # ------------------------------------------------------------------
     # Cookie 寫入與清除

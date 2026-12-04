@@ -182,6 +182,23 @@
   4. **前後端與測試串接（`app/main.py`, `static/app.js`, `tests/test_stage10_media_pro.py`）**：工作台補齊精簡控制項並同步快取版本至 `litebox-shell-v14`。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **38/38 通過**（23.72s）。
 
+---
+
+## Stage 11：PDF 瑞士刀工具箱 v2（加頁碼、逐頁轉圖 ZIP、無損抽原圖、DOCX/PPTX 抽圖與零額度體檢）
+
+- **時間**：2026-12-05 03:36 (+08:00)
+- **備份分支**：`backup/stage-11-pdf-toolkit-v2`
+- **目標**：進一步榨乾既有零額外依賴的 PyMuPDF 與標準庫 `zipfile` 能力，在毫秒級、低記憶體消耗下補齊 5 項日常超高頻文件處理工具。
+- **核心變更**：
+  1. **零配額 PDF 結構體檢 API（`POST /api/pdf-tools/inspect`, `app/converters/pdf_tools.py`, `app/auth.py`）**：選取 PDF 後立即回傳總頁數、紙張尺寸（如 A4 直向）、是否含可選文字層、內嵌原圖數、作者／建立軟體中繼資料與加密狀態，檢視完即刻刪除暫存且不扣每日額度；同時於 `AuthManager` 新增通用有界速率限制 `check_rate_limit()` 防止濫用。
+  2. **4 項新工具（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - `page_numbers`：底部左／中／右自動加頁碼（支援 `1 / N`、純數字、`第 1 頁 / 共 N 頁` 與自訂起始編號）。
+     - `to_images_zip`：逐頁渲染並即時釋放 Pixmap，以零 CPU `ZIP_STORED` 打包最多 40 頁獨立 JPG/PNG/WebP（維持 ~20 MB 記憶體）。
+     - `extract_images`：零重編碼抽離 PDF 所有內嵌原始點陣圖片（自動依 `xref` 去重）。
+     - `extract_office_media`：零 CPU 從 `.docx` / `.pptx` 直接提取 `word/media/*` 與 `ppt/media/*` 原圖，內建 ZIP 炸彈與路徑穿越安全攔截。
+  3. **快取版本同步與自動化測試（`tests/test_stage11_pdf_v2.py`）**：同步更新 `app.js?v=13` 與 `litebox-shell-v15`，完整驗證 5 項新工具與惡意路徑穿越 DOCX 防護。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **39/39 通過**。
+
 
 
 

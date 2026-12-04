@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import math
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -31,15 +32,88 @@ VALID_PDF_TOOLS = (
     "split",
     "rotate",
     "watermark",
+    "page_numbers",
     "encrypt",
     "decrypt",
     "to_image",
+    "to_images_zip",
+    "extract_images",
+    "extract_office_media",
     "strip_meta",
     "images_to_pdf",
 )
 
 MAX_STITCH_PAGES = 15
 MAX_STITCH_HEIGHT_PX = 24000
+MAX_ZIP_PAGES = 40
+MAX_EXTRACT_IMAGES = 120
+MAX_EXTRACT_TOTAL_BYTES = 80 * 1024 * 1024
+
+
+def _paper_label(w_pt: float, h_pt: float) -> str:
+    w_mm = round(w_pt * 25.4 / 72.0)
+    h_mm = round(h_pt * 25.4 / 72.0)
+    orient = "橫向" if w_mm > h_mm else "直向"
+    short_s, long_s = sorted((w_mm, h_mm))
+    if abs(short_s - 210) <= 6 and abs(long_s - 297) <= 6:
+        return f"A4 {orient}（{w_mm}×{h_mm} mm）"
+    if abs(short_s - 148) <= 6 and abs(long_s - 210) <= 6:
+        return f"A5 {orient}（{w_mm}×{h_mm} mm）"
+    if abs(short_s - 297) <= 8 and abs(long_s - 420) <= 8:
+        return f"A3 {orient}（{w_mm}×{h_mm} mm）"
+    if abs(short_s - 216) <= 6 and abs(long_s - 279) <= 6:
+        return f"Letter {orient}（{w_mm}×{h_mm} mm）"
+    return f"{w_mm}×{h_mm} mm（{orient}）"
+
+
+def inspect_pdf_file(path: Path) -> dict[str, Any]:
+    """毫秒級、零配額只讀探測 PDF 頁數、紙張尺寸、是否加密、文字層、內嵌原圖數與中繼資料。"""
+    doc = fitz.open(str(path))
+    try:
+        needs_pass = bool(doc.needs_pass)
+        is_encrypted = bool(doc.is_encrypted)
+        if needs_pass:
+            return {
+                "page_count": 0,
+                "is_encrypted": True,
+                "needs_pass": True,
+                "paper_size": "受密碼保護",
+                "has_text_layer": None,
+                "embedded_images": 0,
+                "metadata": {},
+            }
+        page_count = len(doc)
+        paper = _paper_label(doc[0].rect.width, doc[0].rect.height) if page_count > 0 else "無頁面"
+
+        # 僅抽查前 5 頁是否有文字層、前 50 頁統計不重複原圖數，確保百頁 PDF 也在 30ms 內完成
+        has_text = False
+        for i in range(min(5, page_count)):
+            if len((doc[i].get_text("text") or "").strip()) >= 10:
+                has_text = True
+                break
+
+        xrefs: set[int] = set()
+        for i in range(min(50, page_count)):
+            for img_info in doc[i].get_images(full=False):
+                xrefs.add(int(img_info[0]))
+
+        raw_meta = doc.metadata or {}
+        meta_clean = {
+            k: str(raw_meta.get(k) or "").strip()[:160]
+            for k in ("title", "author", "subject", "creator", "producer", "creationDate")
+            if str(raw_meta.get(k) or "").strip()
+        }
+        return {
+            "page_count": page_count,
+            "is_encrypted": is_encrypted,
+            "needs_pass": False,
+            "paper_size": paper,
+            "has_text_layer": has_text,
+            "embedded_images": len(xrefs),
+            "metadata": meta_clean,
+        }
+    finally:
+        doc.close()
 
 
 def parse_page_spec(spec: str, total_pages: int) -> list[int]:
@@ -376,6 +450,223 @@ def _tool_to_image(
         doc.close()
 
 
+def _tool_page_numbers(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    position: str,
+    fmt: str,
+    start_num: int,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    pos = (position or "bottom-center").lower().strip()
+    if pos not in ("bottom-center", "bottom-right", "bottom-left"):
+        pos = "bottom-center"
+    style = (fmt or "slash").lower().strip()
+    if style not in ("slash", "simple", "zh"):
+        style = "slash"
+    start_val = max(1, min(9999, int(start_num or 1)))
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = sorted(set(parse_page_spec(page_range, total)))
+        fontname = "china-t" if style == "zh" else "helv"
+        fsize = 10.5
+        display_total = start_val + len(indices) - 1
+
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            cur_num = start_val + seq
+            if style == "simple":
+                label = str(cur_num)
+            elif style == "zh":
+                label = f"第 {cur_num} 頁 / 共 {display_total} 頁"
+            else:
+                label = f"{cur_num} / {display_total}"
+
+            margin_x = 32.0
+            box = fitz.Rect(margin_x, rect.height - 32.0, rect.width - margin_x, rect.height - 12.0)
+            align = (
+                fitz.TEXT_ALIGN_CENTER
+                if pos == "bottom-center"
+                else (fitz.TEXT_ALIGN_RIGHT if pos == "bottom-right" else fitz.TEXT_ALIGN_LEFT)
+            )
+            page.insert_textbox(
+                box,
+                label,
+                fontsize=fsize,
+                fontname=fontname,
+                color=(0.28, 0.32, 0.38),
+                align=align,
+                overlay=True,
+            )
+            job.progress_pct = min(95, max(5, int(((seq + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        return "PyMuPDF 向量頁碼引擎", f"已為 {len(indices)} 頁加上頁碼（起始編號 {start_val}）"
+    finally:
+        doc.close()
+
+
+def _tool_to_images_zip(
+    src_path: Path,
+    output_path: Path,
+    image_format: str,
+    page_range: str,
+    dpi: int,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """逐頁渲染並即刻釋放 Pixmap，以零 CPU ZIP_STORED 打包，40 頁也僅佔 ~20 MB 記憶體。"""
+    fmt = (image_format or "jpg").lower().strip()
+    if fmt not in ("jpg", "png", "webp"):
+        fmt = "jpg"
+    eff_dpi = max(72, min(200, int(dpi or 144)))
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = parse_page_spec(page_range, total)
+        if len(indices) > MAX_ZIP_PAGES:
+            raise ValueError(
+                f"為保護 1C1G 伺服器效能，PDF 逐頁轉圖單次上限為 {MAX_ZIP_PAGES} 頁（目前選定 {len(indices)} 頁），請指定頁碼範圍。"
+            )
+        zoom = eff_dpi / 72.0
+        matrix = fitz.Matrix(zoom, zoom)
+
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for idx, pno in enumerate(indices):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                pix = doc[pno].get_pixmap(matrix=matrix, alpha=False)
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                pix = None
+                buf = io.BytesIO()
+                try:
+                    if fmt == "jpg":
+                        img.save(buf, format="JPEG", quality=86, optimize=True)
+                    elif fmt == "webp":
+                        img.save(buf, format="WEBP", quality=82, method=4)
+                    else:
+                        img.save(buf, format="PNG", optimize=True, compress_level=6)
+                finally:
+                    img.close()
+                zf.writestr(f"page_{pno + 1:03d}.{fmt}", buf.getvalue())
+                job.progress_pct = min(96, max(5, int(((idx + 1) / len(indices)) * 96)))
+                job.progress_detail = f"已匯出第 {idx + 1} / {len(indices)} 頁"
+
+        return "PyMuPDF + ZIP_STORED 逐頁匯出", f"已將 {len(indices)} 頁分別轉為 .{fmt.upper()} 並零耗能打包（{eff_dpi} DPI）"
+    finally:
+        doc.close()
+
+
+def _tool_extract_images(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """零重編碼直接抽離 PDF 內嵌原始圖片（自動依 xref 去重），保持 100% 原始畫質。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        indices = parse_page_spec(page_range, total)
+        seen_xrefs: set[int] = set()
+        extracted_count = 0
+        total_bytes = 0
+
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for idx, pno in enumerate(indices):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                for img_info in doc[pno].get_images(full=True):
+                    xref = int(img_info[0])
+                    if xref in seen_xrefs:
+                        continue
+                    seen_xrefs.add(xref)
+                    if extracted_count >= MAX_EXTRACT_IMAGES:
+                        break
+                    base = doc.extract_image(xref)
+                    if not base or not base.get("image"):
+                        continue
+                    raw_bytes = base["image"]
+                    if total_bytes + len(raw_bytes) > MAX_EXTRACT_TOTAL_BYTES:
+                        break
+                    ext = str(base.get("ext") or "png").lower().strip()
+                    if ext == "jpeg":
+                        ext = "jpg"
+                    extracted_count += 1
+                    total_bytes += len(raw_bytes)
+                    zf.writestr(f"p{pno + 1:03d}_img{extracted_count:03d}.{ext}", raw_bytes)
+                job.progress_pct = min(95, max(5, int(((idx + 1) / max(1, len(indices))) * 95)))
+
+        if extracted_count == 0:
+            output_path.unlink(missing_ok=True)
+            raise ValueError("此 PDF 的選定頁面中找不到任何內嵌點陣圖片（可能為純文字或向量圖形）。")
+        return "PyMuPDF 無損原圖提取引擎", f"已無損提取 {extracted_count} 張原始內嵌圖片（未重新壓縮）"
+    finally:
+        doc.close()
+
+
+def _tool_extract_office_media(src_path: Path, output_path: Path, job: JobRecord) -> tuple[str, str]:
+    """零 CPU 直接從 DOCX / PPTX 封裝中安全抽離所有原始嵌入媒體（含防 ZIP 炸彈與路徑穿越檢查）。"""
+    if not zipfile.is_zipfile(src_path):
+        raise ValueError("檔案不是有效的 DOCX / PPTX 格式，無法提取內嵌原圖。")
+
+    extracted = 0
+    total_bytes = 0
+    used_names: set[str] = set()
+    with zipfile.ZipFile(src_path, "r") as zin:
+        entries = zin.infolist()
+        if len(entries) > 5000:
+            raise ValueError("檔案結構異常（內部項目過多），已拒絕處理以保護系統安全。")
+        media_entries = []
+        for info in entries:
+            norm = info.filename.replace("\\", "/")
+            if ".." in norm.split("/") or norm.startswith("/"):
+                raise ValueError("偵測到異常路徑結構，已阻擋提取。")
+            if norm.startswith(("word/media/", "ppt/media/")) and not info.is_dir():
+                media_entries.append(info)
+
+        if not media_entries:
+            raise ValueError("此 Word / PowerPoint 檔案中沒有包含任何嵌入圖片或媒體。")
+
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zout:
+            for idx, info in enumerate(media_entries):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                if extracted >= MAX_EXTRACT_IMAGES:
+                    break
+                if info.file_size > 25 * 1024 * 1024 or total_bytes + info.file_size > MAX_EXTRACT_TOTAL_BYTES:
+                    continue
+                data = zin.read(info)
+                if len(data) > 25 * 1024 * 1024 or total_bytes + len(data) > MAX_EXTRACT_TOTAL_BYTES:
+                    continue
+                base_name = Path(info.filename).name or f"media_{idx + 1}.bin"
+                name = base_name
+                dup = 2
+                while name in used_names:
+                    stem, suf = Path(base_name).stem, Path(base_name).suffix
+                    name = f"{stem}_{dup}{suf}"
+                    dup += 1
+                used_names.add(name)
+                zout.writestr(name, data)
+                extracted += 1
+                total_bytes += len(data)
+                job.progress_pct = min(95, max(5, int(((idx + 1) / len(media_entries)) * 95)))
+
+    if extracted == 0:
+        output_path.unlink(missing_ok=True)
+        raise ValueError("未能提取有效媒體檔案（可能均超過單檔安全上限）。")
+    return "OOXML 零耗能原圖提取引擎", f"已自文件無損提取 {extracted} 個原始嵌入媒體檔"
+
+
 def _tool_images_to_pdf(input_paths: list[Path], output_path: Path, job: JobRecord) -> tuple[str, str]:
     if not input_paths:
         raise ValueError("請至少上傳 1 張圖片。")
@@ -432,9 +723,13 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "split": "_extracted",
         "rotate": "_rotated",
         "watermark": "_watermarked",
+        "page_numbers": "_numbered",
         "encrypt": "_protected",
         "decrypt": "_unlocked",
         "to_image": "_pages",
+        "to_images_zip": "_pages_zip",
+        "extract_images": "_images",
+        "extract_office_media": "_media",
         "strip_meta": "_clean",
         "images_to_pdf": "_bundle",
     }
@@ -444,6 +739,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         if img_fmt not in ("jpg", "png", "webp"):
             img_fmt = "jpg"
         out_ext = img_fmt
+    elif tool in ("to_images_zip", "extract_images", "extract_office_media"):
+        out_ext = "zip"
     else:
         out_ext = "pdf"
 
@@ -468,6 +765,17 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             job,
         )
+    elif tool == "page_numbers":
+        eng, note = _tool_page_numbers(
+            job.input_path,
+            output_path,
+            page_range,
+            str(opts.get("page_num_pos") or "bottom-center"),
+            str(opts.get("page_num_format") or "slash"),
+            int(opts.get("page_num_start") or 1),
+            password,
+            job,
+        )
     elif tool == "encrypt":
         eng, note = _tool_encrypt(job.input_path, output_path, password)
     elif tool == "decrypt":
@@ -484,6 +792,20 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             job,
         )
+    elif tool == "to_images_zip":
+        eng, note = _tool_to_images_zip(
+            job.input_path,
+            output_path,
+            str(opts.get("image_format") or "jpg"),
+            page_range,
+            int(opts.get("image_dpi") or 144),
+            password,
+            job,
+        )
+    elif tool == "extract_images":
+        eng, note = _tool_extract_images(job.input_path, output_path, page_range, password, job)
+    elif tool == "extract_office_media":
+        eng, note = _tool_extract_office_media(job.input_path, output_path, job)
     elif tool == "images_to_pdf":
         eng, note = _tool_images_to_pdf(all_inputs, output_path, job)
     else:
