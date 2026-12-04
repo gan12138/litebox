@@ -781,6 +781,21 @@
   5. **自動化驗證（`tests/test_stage49_client_offload_expansion.py`）**：透過 JSC 驗證 HTML 實體解碼／腳本剝離、換行正規化、9 格等距分鏡時間點與主工作台分流接線。
 - **驗證結果**：15/15 測試通過（1.32s）。
 
+---
+
+## Stage 50：驗證資安與併發硬化（消弭帳號枚舉計時側通道、分散式跨 IP 帳號鎖定、PBKDF2 移出資料庫鎖）
+
+- **時間**：2026-12-05 05:23 (+08:00)
+- **備份分支**：`backup/stage-50-auth-security-hardening`
+- **目標**：補齊企業級登入資安防線並消除高併發登入期間的 SQLite 鎖競爭瓶頸，維持 1C1G 低階 VPS 穩定不卡頓。
+- **核心變更**：
+  1. **常數時間防帳號枚舉＋無鎖 PBKDF2 驗密（`app/db.py`）**：改造 `authenticate_user()` 先短暫持鎖讀取帳號快照、釋放全域 `self._lock` 後再於鎖外執行 260,000 次 PBKDF2 比對；帳號不存在時改與同迭代次數虛擬雜湊 `_DUMMY_PASSWORD_HASH` 比對，徹底阻斷靠回應毫秒差枚舉管理員／會員帳號之計時側通道，且爆破期間絕不阻塞其他配額查詢。
+  2. **IP＋目標帳號雙重防爆破與 RFC 6585 `Retry-After`（`app/auth.py`, `app/main.py`）**：`check_login_rate_limit()` 同時追蹤來源 IP（8 次／5 分鐘）與目標帳號 `acct:<username>`（跨 IP 合計 12 次／5 分鐘即暫時鎖定），阻斷多 IP 輪轉撞庫攻擊；所有 HTTP `429` 均補上標準 `Retry-After` 秒數標頭。
+  3. **受信任代理限定版 `_is_https()`（`app/auth.py`）**：僅於 `is_trusted_proxy_request()` 為真時採信 `X-Forwarded-Proto` 首個協定值，防止公網直連請求偽造標頭操弄 Cookie `Secure` 屬性。
+  4. **自動化驗證（`tests/test_stage50_auth_security_hardening.py`）**：實測不存在帳號仍執行 260,000 次 PBKDF2、12 個不同 IP 輪番撞庫第 13 IP 即遭 `429 + Retry-After` 攔截、公網偽造 `X-Forwarded-Proto` 無效，以及千次隨機 IP 洪流下限流表嚴格受限於 `_MAX_RATE_BUCKETS`。
+- **驗證結果**：9/9 測試通過（1.37s）。
+
+
 
 
 

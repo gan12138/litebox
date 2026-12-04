@@ -20,6 +20,7 @@ GUEST_COOKIE_NAME = "litebox_guest"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600  # 30 天長效登入
 RATE_LIMIT_WINDOW_SECONDS = 300
 RATE_LIMIT_MAX_FAILURES = 8
+RATE_LIMIT_MAX_ACCOUNT_FAILURES = 12
 REGISTER_WINDOW_SECONDS = 900
 REGISTER_MAX_PER_IP = 6
 LLM_TEST_WINDOW_SECONDS = 300
@@ -254,7 +255,7 @@ class AuthManager:
                 for k, _ in oldest[: len(bucket) // 2]:
                     bucket.pop(k, None)
 
-    def check_login_rate_limit(self, request: Request) -> str:
+    def check_login_rate_limit(self, request: Request, username: str = "") -> str:
         ip = self.client_ip(request)
         now = time.time()
         self._prune_window(self._failures, ip, now, RATE_LIMIT_WINDOW_SECONDS)
@@ -262,14 +263,32 @@ class AuthManager:
             raise HTTPException(
                 status_code=429,
                 detail="登入失敗次數過多，請 5 分鐘後再試。",
+                headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
             )
+        acct = (username or "").strip().lower()
+        if acct:
+            acct_key = f"acct:{acct[:64]}"
+            self._prune_window(self._failures, acct_key, now, RATE_LIMIT_WINDOW_SECONDS)
+            if len(self._failures.get(acct_key, [])) >= RATE_LIMIT_MAX_ACCOUNT_FAILURES:
+                raise HTTPException(
+                    status_code=429,
+                    detail="此帳號短時間內登入失敗過多，已暫時鎖定保護，請 5 分鐘後再試。",
+                    headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
+                )
         return ip
 
-    def record_login_failure(self, ip: str) -> None:
-        self._failures[ip].append(time.time())
+    def record_login_failure(self, ip: str, username: str = "") -> None:
+        now = time.time()
+        self._failures[ip].append(now)
+        acct = (username or "").strip().lower()
+        if acct:
+            self._failures[f"acct:{acct[:64]}"].append(now)
 
-    def clear_login_failures(self, ip: str) -> None:
+    def clear_login_failures(self, ip: str, username: str = "") -> None:
         self._failures.pop(ip, None)
+        acct = (username or "").strip().lower()
+        if acct:
+            self._failures.pop(f"acct:{acct[:64]}", None)
 
     def check_register_rate_limit(self, request: Request) -> str:
         ip = self.client_ip(request)
@@ -279,6 +298,7 @@ class AuthManager:
             raise HTTPException(
                 status_code=429,
                 detail="短時間內註冊次數過多，請稍後再試。",
+                headers={"Retry-After": str(REGISTER_WINDOW_SECONDS)},
             )
         return ip
 
@@ -293,6 +313,7 @@ class AuthManager:
             raise HTTPException(
                 status_code=429,
                 detail="AI 連線測試頻率過高，請稍後再試。",
+                headers={"Retry-After": str(LLM_TEST_WINDOW_SECONDS)},
             )
         self._llm_tests[ip].append(now)
 
@@ -307,18 +328,24 @@ class AuthManager:
         now = time.time()
         self._prune_window(self._generic_limits, key, now, window_seconds)
         if len(self._generic_limits.get(key, [])) >= limit:
-            raise HTTPException(status_code=429, detail=detail)
+            raise HTTPException(
+                status_code=429,
+                detail=detail,
+                headers={"Retry-After": str(max(1, int(window_seconds)))},
+            )
         self._generic_limits[key].append(now)
 
     # ------------------------------------------------------------------
     # Cookie 寫入與清除
     # ------------------------------------------------------------------
-    @staticmethod
-    def _is_https(request: Request) -> bool:
-        return (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
-        )
+    def _is_https(self, request: Request) -> bool:
+        if request.url.scheme == "https":
+            return True
+        if self.is_trusted_proxy_request(request):
+            fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            if fwd_proto == "https":
+                return True
+        return False
 
     def set_user_session_cookie(self, response: Response, request: Request, user: dict[str, Any]) -> None:
         token = self.create_user_token(user)

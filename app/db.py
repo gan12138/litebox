@@ -26,6 +26,12 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 INVITE_CODE_RE = re.compile(r"^[A-Z0-9_-]{4,32}$")
 
 PBKDF2_ITERATIONS = 260_000
+# 固定格式虛擬雜湊（同為 260,000 次迭代），帳號不存在時仍執行等耗時 PBKDF2 以阻斷帳號枚舉計時側通道
+_DUMMY_PASSWORD_HASH = (
+    f"pbkdf2_sha256${PBKDF2_ITERATIONS}$"
+    "00112233445566778899aabbccddeeff$"
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
 
 
 def hash_password(password: str) -> str:
@@ -604,26 +610,44 @@ class Database:
         ident = (identifier or "").strip()
         if not ident or not password:
             return None
+        # 1. 短暫持鎖僅讀取帳號快照，避免 260,000 次 PBKDF2 雜湊長時間阻塞其他請求
+        user_id: int | None = None
+        stored_hash = _DUMMY_PASSWORD_HASH
+        is_active = True
         with self._lock:
             conn = self._connect()
             try:
                 if "@" in ident:
                     row = conn.execute(
-                        "SELECT * FROM users WHERE email = ? COLLATE NOCASE", (ident.lower(),)
+                        "SELECT id, password_hash, is_active FROM users WHERE email = ? COLLATE NOCASE",
+                        (ident.lower(),),
                     ).fetchone()
                 else:
                     row = conn.execute(
-                        "SELECT * FROM users WHERE username = ? COLLATE NOCASE", (ident,)
+                        "SELECT id, password_hash, is_active FROM users WHERE username = ? COLLATE NOCASE",
+                        (ident,),
                     ).fetchone()
-                if row is None:
-                    return None
-                if not verify_password(password, row["password_hash"]):
-                    return None
-                if not row["is_active"]:
-                    raise PermissionError("此帳號已被管理員停用。")
+                if row is not None:
+                    user_id = int(row["id"])
+                    stored_hash = str(row["password_hash"])
+                    is_active = bool(row["is_active"])
+            finally:
+                conn.close()
+
+        # 2. 在鎖外進行常數時間密碼比對（即使帳號不存在仍跑等量 PBKDF2，杜絕帳號枚舉計時側通道）
+        password_ok = verify_password(password, stored_hash)
+        if user_id is None or not password_ok:
+            return None
+        if not is_active:
+            raise PermissionError("此帳號已被管理員停用。")
+
+        # 3. 僅於驗證成功後短暫持鎖更新最後登入時間
+        with self._lock:
+            conn = self._connect()
+            try:
                 now = time.time()
-                conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, row["id"]))
-                updated = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+                conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, user_id))
+                updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
                 return _row_to_user_dict(updated)
             finally:
                 conn.close()

@@ -489,19 +489,19 @@ async def auth_login(
     request: Request,
     response: Response,
 ) -> dict[str, Any]:
-    ip = auth_manager.check_login_rate_limit(request)
     identifier = payload.username.strip()
+    ip = auth_manager.check_login_rate_limit(request, identifier)
     if not identifier:
         raise HTTPException(status_code=400, detail="請輸入帳號名稱或電子郵件。")
 
     try:
         user = db.authenticate_user(identifier, payload.password)
     except PermissionError as exc:
-        auth_manager.record_login_failure(ip)
+        auth_manager.record_login_failure(ip, identifier)
         raise HTTPException(status_code=403, detail=str(exc))
 
     if user is None:
-        auth_manager.record_login_failure(ip)
+        auth_manager.record_login_failure(ip, identifier)
         db.log_audit(identifier, "login_failed", "帳號或密碼錯誤", ip)
         raise HTTPException(status_code=401, detail="帳號或密碼不正確，請重新輸入。")
 
@@ -509,11 +509,11 @@ async def auth_login(
         if not auth_manager.cfg.admin_enabled:
             raise HTTPException(status_code=404, detail="找不到此頁面。")
         if user["role"] != "admin":
-            auth_manager.record_login_failure(ip)
+            auth_manager.record_login_failure(ip, identifier)
             db.log_audit(f"@{user['username']}", "admin_login_denied", "非管理員嘗試登入管理端", ip)
             raise HTTPException(status_code=403, detail="此入口僅限管理員帳號登入。")
 
-    auth_manager.clear_login_failures(ip)
+    auth_manager.clear_login_failures(ip, identifier)
     auth_manager.set_user_session_cookie(response, request, user)
     if user["role"] == "admin":
         db.log_audit(f"@{user['username']}", "admin_login", "管理員登入成功", ip)
