@@ -52,6 +52,7 @@ VALID_PDF_TOOLS = (
     "extract_office_media",
     "strip_meta",
     "edit_meta",
+    "repair_clean",
     "images_to_pdf",
 )
 
@@ -1044,6 +1045,40 @@ def _tool_edit_meta(
         doc.close()
 
 
+def _tool_repair_clean(
+    src_path: Path,
+    output_path: Path,
+    password: str,
+) -> tuple[str, str]:
+    """純 PyMuPDF 無損 PDF 結構修復與垃圾清理：重建 XRef 索引、去除重複字型與歷史孤兒物件，圖片零重壓縮。"""
+    orig_size = src_path.stat().st_size if src_path.is_file() else 0
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        doc.save(
+            str(output_path),
+            garbage=4,
+            deflate=True,
+            deflate_images=True,
+            deflate_fonts=True,
+            clean=True,
+        )
+    finally:
+        doc.close()
+    new_size = output_path.stat().st_size if output_path.is_file() else 0
+    saved = max(0, orig_size - new_size)
+    pct = (saved / orig_size * 100.0) if orig_size > 0 else 0.0
+    if saved > 0:
+        return (
+            "PyMuPDF 無損修復清理引擎",
+            f"已重建 {total} 頁索引與清理孤兒物件，無損瘦身 {saved / 1024:.1f} KB（-{pct:.1f}%，畫質零損失）",
+        )
+    return (
+        "PyMuPDF 無損修復清理引擎",
+        f"已重建 {total} 頁結構與交叉參照表（原檔已高度精簡，畫質零損失）",
+    )
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1377,6 +1412,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "extract_office_media": "_media",
         "strip_meta": "_clean",
         "edit_meta": "_meta",
+        "repair_clean": "_repaired",
         "images_to_pdf": "_bundle",
     }
 
@@ -1501,6 +1537,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             },
             password,
         )
+    elif tool == "repair_clean":
+        eng, note = _tool_repair_clean(job.input_path, output_path, password)
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,

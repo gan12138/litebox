@@ -24,16 +24,20 @@ import {
   pixelateRgbaRect,
   processAudioToWavLocally,
   recordLocalSavings,
+  removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=11";
+} from "./local-engines.js?v=12";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
   buildStandaloneMarkdownHtml,
   cleanAndSortLines,
+  computePrintSize,
   computeTextStats,
+  computeVideoBitrateBudget,
   convertFullHalfWidth,
+  convertStorageBytes,
   csvToJson,
   decodeJwtLocal,
   diffLinesLcs,
@@ -50,7 +54,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=6";
+} from "./text-tools.js?v=7";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -165,15 +169,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 28 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 30 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 28 項工具（例：斷行修復、Data-URI、個資脫敏、GIF、音訊合併、JWT）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 30 項工具（例：去背、碼率、斷行修復、個資脫敏、GIF、JWT）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (28)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (30)</button>
         <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
@@ -190,6 +194,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="gif-maker" data-tb-cat="image" data-tb-kw="gif 動圖 動畫 lzw 影格">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh" data-tb-cat="image" data-tb-kw="畫質 對比 壓縮 squoosh webp jpg">畫質即時對比</button>
       <button type="button" class="tb-tab" data-tb="photo-studio" data-tb-cat="image" data-tb-kw="調色 濾鏡 亮度 對比 飽和度 尺寸 寬高 resize 復古 灰階">調色濾鏡・改尺寸</button>
+      <button type="button" class="tb-tab" data-tb="bg-remove" data-tb-cat="image" data-tb-kw="去背 透明 png 簽名 印章 白底 魔術棒 floodfill">智慧去背透明化</button>
       <button type="button" class="tb-tab" data-tb="mosaic" data-tb-cat="image" data-tb-kw="馬賽克 打碼 遮蔽 隱私 黑條 模糊">隱私馬賽克打碼</button>
       <button type="button" class="tb-tab" data-tb="crop-grid" data-tb-cat="image" data-tb-kw="裁切 九宮格 ig 色卡 配色 調色盤">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab" data-tb-cat="image" data-tb-kw="svg 精簡 向量 png 轉圖">SVG 精簡／轉圖</button>
@@ -208,6 +213,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
       <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
+      <button type="button" class="tb-tab" data-tb="unit-calc" data-tb-cat="dev" data-tb-kw="碼率 bitrate 檔案大小 容量 mb gb dpi 印刷 換算 傳輸">碼率・容量・DPI 換算</button>
       <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
@@ -1054,6 +1060,70 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <textarea id="tb-tc-text" rows="10" class="text-input" style="width:100%; margin-top:8px; resize:vertical;" placeholder="貼上從 PDF 複製而出現多餘換行的文字，或要進行行去重／全半形整理的名單…"></textarea>
       <div id="tb-tc-status" class="tb-hint" style="margin-top:6px;">支援中文無縫接合、英文跨行連字號癒合與保留空行段落（0% VPS）。</div>
+    </div>
+
+    <!-- 29. 影音碼率・儲存容量・印刷 DPI 換算機（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="unit-calc">
+      <div class="admin-grid-2">
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">影片目標體積碼率估算器</strong>
+          <div class="form-grid" style="margin-top:8px;">
+            <label class="field-label">片長（秒）<input id="tb-uc-dur" type="number" min="1" value="120" class="text-input mono" /></label>
+            <label class="field-label">目標大小（MB）<input id="tb-uc-mb" type="number" min="1" step="0.5" value="25" class="text-input mono" /></label>
+            <label class="field-label">音訊碼率（kbps）<input id="tb-uc-aud" type="number" min="0" max="320" value="96" class="text-input mono" /></label>
+          </div>
+          <div id="tb-uc-vid-out" class="tb-hint mono" style="margin-top:8px;"></div>
+        </div>
+        <div class="sub-panel" style="margin-bottom:0;">
+          <strong style="font-size:13px;">像素 ↔ 印刷尺寸（DPI）與容量換算</strong>
+          <div class="form-grid" style="margin-top:8px;">
+            <label class="field-label">寬 (px)<input id="tb-uc-pxw" type="number" min="1" value="2480" class="text-input mono" /></label>
+            <label class="field-label">高 (px)<input id="tb-uc-pxh" type="number" min="1" value="3508" class="text-input mono" /></label>
+            <label class="field-label">DPI<input id="tb-uc-dpi" type="number" min="72" max="1200" value="300" class="text-input mono" /></label>
+          </div>
+          <div id="tb-uc-dpi-out" class="tb-hint mono" style="margin-top:8px;"></div>
+          <div style="display:flex; gap:6px; align-items:center; margin-top:10px;">
+            <input id="tb-uc-size" type="number" min="0" value="100" class="text-input mono" style="width:110px;" />
+            <select id="tb-uc-unit" class="select-input select-sm">
+              <option value="1048576" selected>MiB (MB)</option>
+              <option value="1073741824">GiB (GB)</option>
+              <option value="1024">KiB (KB)</option>
+              <option value="1">Bytes</option>
+            </select>
+          </div>
+          <div id="tb-uc-cap-out" class="tb-hint mono" style="margin-top:6px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 30. 智慧純色去背透明化魔術棒（BFS 連通去背／印章簽名秒變透明 PNG，0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="bg-remove">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇圖片（白底簽名／印章／Logo）
+          <input type="file" id="tb-bg-input" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
+        </label>
+        <label style="font-size:12px; color:var(--text-muted);">
+          去背色 <input type="color" id="tb-bg-color" value="#ffffff" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
+        </label>
+        <select id="tb-bg-mode" class="select-input select-sm" aria-label="去背模式">
+          <option value="flood" selected>邊緣連通（保護主體內部白色）</option>
+          <option value="global">全圖同色（適合簽名／紅印章內圈）</option>
+        </select>
+        <label style="font-size:12px; color:var(--text-muted);">
+          容差 <span id="tb-bg-tol-val" class="mono">34</span>
+          <input type="range" id="tb-bg-tol" min="4" max="120" value="34" style="vertical-align:middle;" />
+        </label>
+        <label style="font-size:12px; color:var(--text-muted);">
+          羽化 <span id="tb-bg-fea-val" class="mono">14</span>
+          <input type="range" id="tb-bg-fea" min="0" max="40" value="14" style="vertical-align:middle;" />
+        </label>
+        <button type="button" id="tb-bg-dl" class="btn btn-primary btn-sm" disabled>下載透明 .PNG</button>
+      </div>
+      <div id="tb-bg-status" class="tb-hint">提示：點擊下方預覽圖任意背景像素即可吸取目標去背色，適合白紙拍簽名／印章秒做透明 PNG（0% VPS）。</div>
+      <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
+        <canvas id="tb-bg-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; background:repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px; border:1px solid var(--border);"></canvas>
+      </div>
     </div>
   `;
 
@@ -3616,5 +3686,126 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     } catch {
       showToast("無法寫入剪貼簿", true);
     }
+  });
+
+  // === 工具 29：影音碼率・容量・印刷 DPI 換算機（0% VPS CPU） ===
+  const updateUnitCalc = () => {
+    const vb = computeVideoBitrateBudget(
+      container.querySelector("#tb-uc-dur").value,
+      container.querySelector("#tb-uc-mb").value,
+      container.querySelector("#tb-uc-aud").value
+    );
+    container.querySelector("#tb-uc-vid-out").textContent =
+      `總碼率約 ${vb.totalKbps} kbps → 建議視訊碼率 ${vb.videoKbps} kbps（音訊 ${vb.audioKbps} kbps · 推薦解析度 ${vb.recommendedRes}）`;
+
+    const ps = computePrintSize(
+      container.querySelector("#tb-uc-pxw").value,
+      container.querySelector("#tb-uc-pxh").value,
+      container.querySelector("#tb-uc-dpi").value
+    );
+    container.querySelector("#tb-uc-dpi-out").textContent =
+      `印刷尺寸 ${ps.mmW}×${ps.mmH} mm（${ps.inchW}×${ps.inchH} 吋 @ ${ps.dpi} DPI · ${ps.megapixels} MP）`;
+
+    const rawBytes = (Number(container.querySelector("#tb-uc-size").value) || 0) * (Number(container.querySelector("#tb-uc-unit").value) || 1);
+    const cs = convertStorageBytes(rawBytes);
+    container.querySelector("#tb-uc-cap-out").textContent =
+      `= ${cs.mib} MiB（${cs.mb} MB / ${cs.gib} GiB）｜傳輸預估：10M 約 ${cs.secAt10Mbps}s · 100M 約 ${cs.secAt100Mbps}s · 1G 約 ${cs.secAt1Gbps}s`;
+  };
+  ["#tb-uc-dur", "#tb-uc-mb", "#tb-uc-aud", "#tb-uc-pxw", "#tb-uc-pxh", "#tb-uc-dpi", "#tb-uc-size", "#tb-uc-unit"].forEach((sel) => {
+    const el = container.querySelector(sel);
+    el?.addEventListener("input", updateUnitCalc);
+    el?.addEventListener("change", updateUnitCalc);
+  });
+  updateUnitCalc();
+
+  // === 工具 30：智慧純色去背透明化魔術棒（BFS 連通去背，0% VPS CPU） ===
+  let bgSrcCanvas = null;
+  let bgName = "cutout";
+  let bgBytes = 0;
+  const bgInput = container.querySelector("#tb-bg-input");
+  const bgColorIn = container.querySelector("#tb-bg-color");
+  const bgModeSel = container.querySelector("#tb-bg-mode");
+  const bgTolIn = container.querySelector("#tb-bg-tol");
+  const bgFeaIn = container.querySelector("#tb-bg-fea");
+  const bgCanvas = container.querySelector("#tb-bg-canvas");
+  const bgDlBtn = container.querySelector("#tb-bg-dl");
+  const bgStatusEl = container.querySelector("#tb-bg-status");
+
+  function hexToRgbTriplet(hex) {
+    const h = String(hex || "#ffffff").replace("#", "");
+    return [
+      parseInt(h.slice(0, 2), 16) || 255,
+      parseInt(h.slice(2, 4), 16) || 255,
+      parseInt(h.slice(4, 6), 16) || 255,
+    ];
+  }
+
+  function renderBgRemove() {
+    container.querySelector("#tb-bg-tol-val").textContent = bgTolIn.value;
+    container.querySelector("#tb-bg-fea-val").textContent = bgFeaIn.value;
+    if (!bgSrcCanvas) return;
+
+    const w = bgSrcCanvas.width;
+    const h = bgSrcCanvas.height;
+    bgCanvas.width = w;
+    bgCanvas.height = h;
+    const ctx = bgCanvas.getContext("2d");
+    ctx.drawImage(bgSrcCanvas, 0, 0);
+    const idata = ctx.getImageData(0, 0, w, h);
+    const stats = removeBackgroundRgba(idata.data, w, h, {
+      bgColor: hexToRgbTriplet(bgColorIn.value),
+      tolerance: Number(bgTolIn.value),
+      feather: Number(bgFeaIn.value),
+      floodFill: bgModeSel.value === "flood",
+    });
+    ctx.putImageData(idata, 0, 0);
+    bgCanvas.classList.remove("hidden");
+    bgDlBtn.disabled = false;
+    const pct = stats.totalPixels > 0 ? ((stats.clearedPixels / stats.totalPixels) * 100).toFixed(1) : "0";
+    bgStatusEl.textContent = `已透明化 ${pct}% 背景像素（${w}×${h} · 點擊預覽圖可重吸目標去背色 · 0% VPS）`;
+  }
+
+  bgInput.addEventListener("change", async () => {
+    const f = bgInput.files?.[0];
+    bgInput.value = "";
+    if (!f) return;
+    try {
+      const rendered = await renderImageToCanvas(f, { maxDim: 2200 });
+      bgSrcCanvas = rendered.canvas;
+      bgName = f.name.replace(/\.[^.]+$/, "");
+      bgBytes = f.size;
+      // 自動偵測左上角像素色作為初始去背色
+      const p0 = bgSrcCanvas.getContext("2d").getImageData(0, 0, 1, 1).data;
+      bgColorIn.value =
+        "#" + [p0[0], p0[1], p0[2]].map((v) => v.toString(16).padStart(2, "0")).join("");
+      renderBgRemove();
+    } catch (err) {
+      showToast(err.message || "無法讀取圖片", true);
+    }
+  });
+
+  bgCanvas.addEventListener("click", (e) => {
+    if (!bgSrcCanvas) return;
+    const rect = bgCanvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(bgSrcCanvas.width - 1, Math.floor(((e.clientX - rect.left) * bgSrcCanvas.width) / Math.max(1, rect.width))));
+    const y = Math.max(0, Math.min(bgSrcCanvas.height - 1, Math.floor(((e.clientY - rect.top) * bgSrcCanvas.height) / Math.max(1, rect.height))));
+    const px = bgSrcCanvas.getContext("2d").getImageData(x, y, 1, 1).data;
+    bgColorIn.value = "#" + [px[0], px[1], px[2]].map((v) => v.toString(16).padStart(2, "0")).join("");
+    renderBgRemove();
+  });
+
+  [bgColorIn, bgModeSel, bgTolIn, bgFeaIn].forEach((el) => {
+    el.addEventListener("input", renderBgRemove);
+    el.addEventListener("change", renderBgRemove);
+  });
+
+  bgDlBtn.addEventListener("click", async () => {
+    if (!bgSrcCanvas) return;
+    const blob = await new Promise((resolve) => bgCanvas.toBlob(resolve, "image/png"));
+    if (!blob) return;
+    recordLocalSavings(bgBytes);
+    onSavingsUpdate?.();
+    downloadBlob(blob, `${bgName}_transparent.png`);
+    showToast(`已於本地匯出透明去背 PNG（${fmtBytes(blob.size)}）`);
   });
 }

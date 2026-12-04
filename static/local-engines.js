@@ -2101,3 +2101,95 @@ export function encodePcmChannelsToWavBytes(channelArrays, sampleRate) {
   }
   return new Uint8Array(buffer);
 }
+
+// === 純 JS 圖片智慧去背透明化魔術棒（迭代 BFS 邊緣連通去背 + 全圖容差 + 邊緣羽化，0% VPS CPU） ===
+export function removeBackgroundRgba(rgba, width, height, opts = {}) {
+  const w = Math.floor(Number(width) || 0);
+  const h = Math.floor(Number(height) || 0);
+  const totalPixels = w * h;
+  if (totalPixels <= 0 || !rgba || rgba.length < totalPixels * 4) {
+    return { clearedPixels: 0, totalPixels: 0 };
+  }
+
+  const bg = Array.isArray(opts.bgColor) && opts.bgColor.length >= 3
+    ? [Number(opts.bgColor[0]) || 0, Number(opts.bgColor[1]) || 0, Number(opts.bgColor[2]) || 0]
+    : [rgba[0], rgba[1], rgba[2]];
+  const tol = Math.max(1, Math.min(180, Number(opts.tolerance ?? 32)));
+  const feather = Math.max(0, Math.min(60, Number(opts.feather ?? 14)));
+  const maxDist = tol + feather;
+  const floodFill = opts.floodFill !== false;
+
+  const colorDist = (pIdx) => {
+    const i = pIdx * 4;
+    const dr = rgba[i] - bg[0];
+    const dg = rgba[i + 1] - bg[1];
+    const db = rgba[i + 2] - bg[2];
+    return Math.sqrt(dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11);
+  };
+
+  let clearedPixels = 0;
+
+  if (!floodFill) {
+    // 全圖同色透明化（適用含封閉內圈的簽名、印章文字如「日」「口」「O」）
+    for (let p = 0; p < totalPixels; p++) {
+      const i = p * 4;
+      if (rgba[i + 3] === 0) continue;
+      const d = colorDist(p);
+      if (d <= tol) {
+        rgba[i + 3] = 0;
+        clearedPixels++;
+      } else if (feather > 0 && d < maxDist) {
+        const ratio = (d - tol) / feather;
+        rgba[i + 3] = Math.round(rgba[i + 3] * ratio);
+      }
+    }
+    return { clearedPixels, totalPixels };
+  }
+
+  // 迭代 BFS 邊緣連通去背（絕不遞迴防堆疊溢位，完整保護主體內部白色！）
+  const visited = new Uint8Array(totalPixels);
+  const queue = new Int32Array(totalPixels);
+  let head = 0;
+  let tail = 0;
+
+  const tryEnqueue = (pIdx) => {
+    if (visited[pIdx]) return;
+    const d = colorDist(pIdx);
+    if (d <= maxDist) {
+      visited[pIdx] = 1;
+      queue[tail++] = pIdx;
+    }
+  };
+
+  // 從四條外圍邊框播種
+  for (let x = 0; x < w; x++) {
+    tryEnqueue(x);
+    tryEnqueue((h - 1) * w + x);
+  }
+  for (let y = 1; y < h - 1; y++) {
+    tryEnqueue(y * w);
+    tryEnqueue(y * w + (w - 1));
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const i = cur * 4;
+    const d = colorDist(cur);
+    if (d <= tol) {
+      if (rgba[i + 3] > 0) clearedPixels++;
+      rgba[i + 3] = 0;
+      const x = cur % w;
+      const y = (cur - x) / w;
+      if (x > 0) tryEnqueue(cur - 1);
+      if (x + 1 < w) tryEnqueue(cur + 1);
+      if (y > 0) tryEnqueue(cur - w);
+      if (y + 1 < h) tryEnqueue(cur + w);
+    } else if (feather > 0 && d < maxDist) {
+      // 羽化邊界像素：半透明柔化且停止再往主體內部擴散
+      const ratio = (d - tol) / feather;
+      rgba[i + 3] = Math.round(rgba[i + 3] * ratio);
+    }
+  }
+
+  return { clearedPixels, totalPixels };
+}

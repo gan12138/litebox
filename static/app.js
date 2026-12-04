@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=11";
+} from "./local-engines.js?v=12";
 
 const FORMAT_CATALOG = {
   document: {
@@ -321,7 +321,8 @@ function canRunInBrowser(item) {
       Number(item.videoRotate || 0) !== 0 ||
       Number(item.videoSpeed || 1) !== 1 ||
       Number(item.targetSizeMb || 0) > 0 ||
-      Boolean(item.videoAspect)
+      Boolean(item.videoAspect) ||
+      Boolean(item.videoFlip)
     ) {
       return false;
     }
@@ -1092,7 +1093,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=17");
+        const mod = await import("./toolbox.js?v=18");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1286,6 +1287,7 @@ function addFilesToStaging(files) {
       videoRotate: 0,
       videoSpeed: 1,
       videoAspect: "",
+      videoFlip: "",
       targetSizeMb: 0,
       audioNormalize: false,
       audioSpeed: 1,
@@ -1528,6 +1530,11 @@ function renderStaging() {
                     <option value="90" ${Number(item.videoRotate) === 90 ? "selected" : ""}>旋轉 90°</option>
                     <option value="180" ${Number(item.videoRotate) === 180 ? "selected" : ""}>旋轉 180°</option>
                     <option value="270" ${Number(item.videoRotate) === 270 ? "selected" : ""}>逆時針 90°</option>
+                  </select>
+                  <select class="select-input select-sm" data-uid="${item.uid}" data-field="videoFlip" aria-label="影片鏡像翻轉">
+                    <option value="" ${!item.videoFlip ? "selected" : ""}>不翻轉</option>
+                    <option value="hflip" ${item.videoFlip === "hflip" ? "selected" : ""}>左右鏡像</option>
+                    <option value="vflip" ${item.videoFlip === "vflip" ? "selected" : ""}>上下翻轉</option>
                   </select>`
                 : ""
             }
@@ -1952,6 +1959,7 @@ $("#start-btn").addEventListener("click", async () => {
       formData.append("video_rotate", String(item.videoRotate || 0));
       formData.append("video_speed", String(item.videoSpeed || 1));
       formData.append("video_aspect", item.videoAspect || "");
+      formData.append("video_flip", item.videoFlip || "");
       formData.append("target_size_mb", String(item.targetSizeMb || 0));
     }
     // 僅在使用者有填寫個人 BYOK 金鑰且身分允許時傳送；留空則由後端決定是否套用伺服器預設大模型

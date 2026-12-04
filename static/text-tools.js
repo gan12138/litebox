@@ -1102,3 +1102,55 @@ export function parseDataUriMeta(rawUri) {
   const ext = _MIME_TO_EXT[mime] || "bin";
   return { mime, isBase64, payload, byteEstimate, ext };
 }
+
+// === 純 JS 影音碼率／儲存容量／印刷 DPI 精準換算引擎（0% VPS CPU，零 DOM，可測試） ===
+
+/** 依影片秒數與目標 MB 計算建議視訊碼率（預留 7% 封裝開銷）與建議解析度。 */
+export function computeVideoBitrateBudget(durationSec, targetMb, audioKbps = 96) {
+  const dur = Math.max(1, Number(durationSec) || 60);
+  const mb = Math.max(0.5, Number(targetMb) || 10);
+  const aud = Math.max(0, Math.min(320, Number(audioKbps) || 0));
+  const totalKbps = Math.floor((mb * 1024 * 1024 * 8 * 0.93) / (dur * 1000));
+  const videoKbps = Math.max(80, totalKbps - aud);
+  const recommendedRes =
+    videoKbps >= 2200 ? "1080p" : videoKbps >= 900 ? "720p" : videoKbps >= 380 ? "480p" : "360p";
+  return {
+    durationSec: dur,
+    targetMb: mb,
+    totalKbps,
+    audioKbps: aud,
+    videoKbps,
+    recommendedRes,
+  };
+}
+
+/** 計算像素尺寸於指定 DPI 下的實體印刷尺寸（mm / cm / inch）與總百萬像素。 */
+export function computePrintSize(pxW, pxH, dpi = 300) {
+  const w = Math.max(1, Math.round(Number(pxW) || 1920));
+  const h = Math.max(1, Math.round(Number(pxH) || 1080));
+  const d = Math.max(72, Math.min(1200, Number(dpi) || 300));
+  const inchW = Number((w / d).toFixed(2));
+  const inchH = Number((h / d).toFixed(2));
+  const mmW = Number((inchW * 25.4).toFixed(1));
+  const mmH = Number((inchH * 25.4).toFixed(1));
+  const megapixels = Number(((w * h) / 1_000_000).toFixed(2));
+  return { pxW: w, pxH: h, dpi: d, inchW, inchH, mmW, mmH, megapixels };
+}
+
+/** 二進位（KiB/MiB/GiB）與十進位（KB/MB/GB）儲存容量與常見頻寬傳輸時間換算。 */
+export function convertStorageBytes(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  const bits = b * 8;
+  return {
+    bytes: b,
+    kb: Number((b / 1000).toFixed(2)),
+    mb: Number((b / 1e6).toFixed(3)),
+    gb: Number((b / 1e9).toFixed(4)),
+    kib: Number((b / 1024).toFixed(2)),
+    mib: Number((b / 1048576).toFixed(3)),
+    gib: Number((b / 1073741824).toFixed(4)),
+    secAt10Mbps: Number((bits / 10e6).toFixed(1)),
+    secAt100Mbps: Number((bits / 100e6).toFixed(2)),
+    secAt1Gbps: Number((bits / 1e9).toFixed(3)),
+  };
+}

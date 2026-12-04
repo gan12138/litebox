@@ -652,6 +652,24 @@
   4. **自動化驗證（`tests/test_stage41_pdf_meta_and_text_clean.py`）**：實測繁中 PDF 書目無損寫入，並於 JSC 驗證斷行修復、全半形、去重排序與 Data-URI 位元組估算。
 - **驗證結果**：13/13 測試通過（1.47s）。
 
+---
+
+## Stage 42：達成「24 項 PDF 瑞士刀＋30 項零算力百寶箱」里程碑（智慧 BFS 去背、影片鏡像翻轉、PDF 無損修復清理、碼率／DPI 換算）
+
+- **時間**：2026-12-05 04:53 (+08:00)
+- **備份分支**：`backup/stage-42-bg-remove-flip-repair`
+- **目標**：補齊最後一塊高實用工具拼圖——手機前鏡頭影片鏡像修正、PDF 無損結構修復清理、拍白紙簽名／印章秒變透明 PNG 的迭代 BFS 魔術去背，以及影音碼率／印刷 DPI 換算機。
+- **核心變更**：
+  1. **影片左右鏡像與上下翻轉（`app/converters/video_conv.py`, `app/main.py`, `static/app.js`）**：新增 `video_flip`（`hflip` / `vflip`）支援 MP4/MOV/MKV/WebM/GIF/WebP 與分鏡海報，自動停用 remux 防靜默略過。
+  2. **PDF 瑞士刀第 24 項「無損修復清理（`repair_clean`）」（`app/converters/pdf_tools.py`, `static/index.html`）**：以 `garbage=4, deflate=True, clean=True` 重建受損交叉參照表並剔除重複字型與歷史孤兒物件，畫質零重壓縮損失。
+  3. **本地零算力百寶箱第 29、30 項（`static/local-engines.js`, `static/text-tools.js`, `static/toolbox.js`, `static/manifest.json`）**：
+     - **#29 影音碼率・容量・印刷 DPI 換算機**：秒算影片目標 MB 建議碼率與解析度、像素 ↔ A4 印刷毫米尺寸、二進位／十進位容量與頻寬傳輸時間；
+     - **#30 智慧去背透明化魔術棒（`removeBackgroundRgba`）**：提供無遞迴迭代 BFS 邊緣連通去背（保護主體封閉內部白色）與全圖同色去背（適用簽名／印章內圈）、可調容差／邊緣羽化與點擊畫布滴管吸色（0% VPS CPU）。
+  4. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v37`（`app.js?v=35`, `local-engines.js?v=12`, `toolbox.js?v=18`, `text-tools.js?v=7`）。
+  5. **自動化驗證（`tests/test_stage42_bg_remove_flip_repair.py`）**：實測真實 FFmpeg `hflip`、PDF 無損修復、JSC 驗證 BFS 保護封閉環內部白色與全圖去背、A4 300 DPI 精確換算。
+- **驗證結果**：13/13 測試通過（1.59s）。
+
+
 
 
 
