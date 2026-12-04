@@ -1082,7 +1082,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=6");
+        const mod = await import("./toolbox.js?v=7");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,

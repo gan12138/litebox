@@ -314,6 +314,21 @@
   5. **JavaScriptCore → Pillow 跨語言逐幀實測（`tests/test_client_js_engines.py`）**：實測純 JS 編碼的 3 幀動態 GIF 經由 Python Pillow 完整解碼驗證 `is_animated`、幀數、每幀 RGB 像素與延遲毫秒數 100% 精準。
 - **驗證結果**：`tests/test_client_js_engines.py` 5/5 通過（0.19s）。
 
+---
+
+## Stage 19：0% VPS CPU 瀏覽器端 ZIP 安全檢視／解壓／打包與批次圖片浮水印壓縮工作流
+
+- **時間**：2026-12-05 03:55 (+08:00)
+- **備份分支**：`backup/stage-19-local-zip-batch`
+- **目標**：在後端嚴守 `POST /api/jobs` 拒收 `.zip`（HTTP 400）保護 1C1G 硬碟的紅線下，改於瀏覽器端提供安全、零上傳的 ZIP 檢視／解壓／打包與 40 張批次圖片處理工作流。
+- **核心變更**：
+  1. **純 JS 零依賴 ZIP 檢視與選擇性解壓引擎（`static/zip-reader.js`）**：手寫標準 EOCD／中央目錄／本機標頭解析器，支援 `STORE (0)` 與瀏覽器原生 `DecompressionStream('deflate-raw')` (`DEFLATE (8)`)、UTF-8 繁中檔名、路徑穿越淨化，並內建膨脹比（> 120x）與超大容量（> 256 MB）壓縮炸彈攔截機制。
+  2. **本地百寶箱升級至 16 項工具（`static/toolbox.js`, `static/sw.js`）**：
+     - **批次壓縮／浮水印 ZIP**：一次選最多 40 張照片，統一縮放、轉 WebP/JPG/PNG8、批次加浮水印與流水號命名，直接打包單一 ZIP 下載（0% VPS 算力／頻寬）。
+     - **ZIP 安全檢視與打包**：免解壓即時預覽 ZIP 內容清單與壓縮膨脹比、按需抽出單檔，並支援多檔直接本地打包 UTF-8 ZIP。
+  3. **Python → JavaScriptCore 跨語言測試（`tests/test_client_js_engines.py`）**：由 Python `zipfile` 建構含繁中路徑、路徑穿越與 10 MB 高膨脹比炸彈的 ZIP，驗證 `zip-reader.js` 正確解壓並精準攔截高膨脹項目；同步快取至 `litebox-shell-v22`。
+- **驗證結果**：8/8 測試通過（0.65s），後端 `test_reject_excluded_formats` 紅線完整保留。
+
 
 
 

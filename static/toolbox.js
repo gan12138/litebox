@@ -29,6 +29,7 @@ import {
   parseSubtitles,
   shiftSubtitles,
 } from "./text-tools.js?v=2";
+import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
   return String(s ?? "")
@@ -142,13 +143,14 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 14 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 16 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
+      <button type="button" class="tb-tab" data-tb="batch-zip">批次壓縮／浮水印 ZIP</button>
       <button type="button" class="tb-tab" data-tb="gif-maker">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
       <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
@@ -158,6 +160,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
       <button type="button" class="tb-tab" data-tb="video-frame">影片封面截圖</button>
       <button type="button" class="tb-tab" data-tb="subtitle">字幕轉檔與調軸</button>
+      <button type="button" class="tb-tab" data-tb="zip-lab">ZIP 檢視與打包</button>
       <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
       <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
@@ -181,6 +184,39 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" id="tb-bundle-clear" class="btn btn-ghost btn-sm">清空</button>
       </div>
       <div id="tb-bundle-list" class="tb-mini-list empty-state">尚未選取圖片，可一次選多張並調整先後順序。</div>
+    </div>
+
+    <!-- 1.1 批次圖片縮放・浮水印・重新命名・壓縮單檔 ZIP（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="batch-zip">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇最多 40 張圖片批次處理
+          <input type="file" id="tb-bz-input" accept="image/jpeg,image/png,image/webp,image/bmp" multiple hidden />
+        </label>
+        <select id="tb-bz-fmt" class="select-input select-sm">
+          <option value="webp">統一轉 .WebP（體積最小推薦）</option>
+          <option value="jpg">統一轉 .JPG（最高相容）</option>
+          <option value="png8">統一轉 .PNG8（保留透明瘦身）</option>
+        </select>
+        <select id="tb-bz-dim" class="select-input select-sm">
+          <option value="0">維持原尺寸</option>
+          <option value="1920" selected>長邊 ≤ 1920px</option>
+          <option value="1280">長邊 ≤ 1280px</option>
+          <option value="800">長邊 ≤ 800px</option>
+        </select>
+        <button type="button" id="tb-bz-run" class="btn btn-primary btn-sm" disabled>批次壓縮並打包 ZIP</button>
+      </div>
+      <div class="form-grid" style="margin-top:8px;">
+        <div class="form-field">
+          <label class="field-label" for="tb-bz-wm">選填：批次統一浮水印文字（留空不加）</label>
+          <input id="tb-bz-wm" type="text" class="text-input" maxlength="60" placeholder="例如：© 我的攝影集 / 僅供提案審閱" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tb-bz-prefix">選填：批次統一檔名前綴（留空保留原檔名）</label>
+          <input id="tb-bz-prefix" type="text" class="text-input" maxlength="40" placeholder="例如：product → 產出 product_001.webp" />
+        </div>
+      </div>
+      <div id="tb-bz-status" class="mono" style="font-size:12px; color:var(--ink-muted); margin-top:6px;">尚未選取圖片，全部處理均於你的電腦本地執行，0% VPS 算力。</div>
     </div>
 
     <!-- 1.2 純瀏覽器端動態 GIF89a 製作器（多圖輪播 或 短片轉動圖，0% VPS CPU） -->
@@ -473,6 +509,35 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-sub-meta" class="mono" style="font-size:12px; color:var(--ink-muted); margin:6px 0;">修正影音字幕不同步或轉換 SRT / WebVTT / LRC，100% 本地即時完成。</div>
       <textarea id="tb-sub-text" rows="6" class="text-input mono" style="width:100%; resize:vertical;" placeholder="1&#10;00:00:01,000 --> 00:00:04,000&#10;歡迎使用輕匣 LiteBox 本地字幕工具"></textarea>
+    </div>
+
+    <!-- 4.8 純瀏覽器端 ZIP 安全檢視、選擇性解壓與多檔打包（絕不上傳至 VPS） -->
+    <div class="tb-pane hidden" data-tb-pane="zip-lab">
+      <div class="admin-grid-2">
+        <div class="sub-panel" style="margin-bottom:0;">
+          <div class="tb-controls-row" style="margin-bottom:8px;">
+            <strong style="font-size:13px;">安全檢視與單檔解壓 .ZIP（免上傳）</strong>
+            <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+              ＋ 開啟 .ZIP 檔
+              <input type="file" id="tb-zr-input" accept=".zip,application/zip" hidden />
+            </label>
+          </div>
+          <div id="tb-zr-meta" class="mono" style="font-size:12px; color:var(--ink-muted); margin-bottom:6px;">免解壓先預覽 ZIP 內容清單與膨脹比（防壓縮炸彈），按需抽出單一檔案。</div>
+          <div id="tb-zr-list" class="tb-mini-list empty-state">尚未載入 ZIP 檔案。</div>
+        </div>
+
+        <div class="sub-panel" style="margin-bottom:0;">
+          <div class="tb-controls-row" style="margin-bottom:8px;">
+            <strong style="font-size:13px;">多檔零耗能本地打包 .ZIP</strong>
+            <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+              ＋ 加入任意檔案
+              <input type="file" id="tb-zw-input" multiple hidden />
+            </label>
+            <button type="button" id="tb-zw-run" class="btn btn-primary btn-sm" disabled>立即打包下載 .ZIP</button>
+          </div>
+          <div id="tb-zw-list" class="tb-mini-list empty-state">可一次選多個檔案直接於瀏覽器打包成標準 UTF-8 ZIP（支援繁中檔名）。</div>
+        </div>
+      </div>
     </div>
 
     <!-- 5. 檔案雜湊校驗與 JPEG EXIF/GPS 隱私檢查器 -->
@@ -1816,5 +1881,190 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   container.querySelector("#tb-sub-dl").addEventListener("click", () => {
     if (!subText.value.trim()) return showToast("目前沒有可下載的字幕內容", true);
     downloadBlob(new Blob([subText.value], { type: "text/plain;charset=utf-8" }), `${subStem}_converted.${subLastExt}`);
+  });
+
+  // === 工具 15：批次圖片縮放・浮水印・重新命名・打包 ZIP ===
+  let bzFiles = [];
+  const bzRunBtn = container.querySelector("#tb-bz-run");
+  const bzStatus = container.querySelector("#tb-bz-status");
+
+  container.querySelector("#tb-bz-input").addEventListener("change", (e) => {
+    bzFiles = Array.from(e.target.files || []).slice(0, 40);
+    e.target.value = "";
+    bzRunBtn.disabled = bzFiles.length === 0;
+    const total = bzFiles.reduce((s, f) => s + f.size, 0);
+    bzStatus.textContent = bzFiles.length
+      ? `已選取 ${bzFiles.length} 張圖片（合計 ${fmtBytes(total)}），準備於本地批次壓縮打包`
+      : "尚未選取圖片。";
+  });
+
+  bzRunBtn.addEventListener("click", async () => {
+    if (!bzFiles.length) return;
+    const fmt = container.querySelector("#tb-bz-fmt").value;
+    const maxDim = Number(container.querySelector("#tb-bz-dim").value) || 0;
+    const wmText = container.querySelector("#tb-bz-wm").value.trim();
+    const prefix = container.querySelector("#tb-bz-prefix").value.trim().replace(/[\\/:*?"<>|]/g, "_");
+    const outExt = fmt === "png8" ? "png" : fmt;
+
+    bzRunBtn.disabled = true;
+    try {
+      const entries = [];
+      let origTotal = 0;
+      let outTotal = 0;
+      for (let i = 0; i < bzFiles.length; i++) {
+        const f = bzFiles[i];
+        origTotal += f.size;
+        bzStatus.textContent = `本地批次處理中 ${i + 1} / ${bzFiles.length}：${f.name}…`;
+        const rendered = await renderImageToCanvas(f, {
+          maxDimension: maxDim,
+          fillWhite: fmt === "jpg",
+          watermarkText: wmText,
+          watermarkTiled: true,
+          watermarkOpacity: 0.22,
+        });
+        let blob = null;
+        if (fmt === "png8") {
+          blob = (await encodeCanvasToPng8(rendered.canvas, 192)) || (await new Promise((r) => rendered.canvas.toBlob(r, "image/png")));
+        } else {
+          const mime = fmt === "webp" ? "image/webp" : "image/jpeg";
+          blob = await new Promise((r) => rendered.canvas.toBlob(r, mime, 0.8));
+        }
+        if (blob) {
+          outTotal += blob.size;
+          const stem = prefix ? `${prefix}_${String(i + 1).padStart(3, "0")}` : f.name.replace(/\.[^.]+$/, "");
+          entries.push({ name: `${stem}.${outExt}`, blob });
+        }
+      }
+      if (!entries.length) throw new Error("沒有成功處理的圖片");
+      const zipBlob = await buildZipStoredBlob(entries);
+      downloadBlob(zipBlob, `LiteBox_批次處理_${entries.length}張.zip`);
+      recordLocalSavings(origTotal);
+      onSavingsUpdate?.();
+      const savedPct = origTotal > 0 ? (((outTotal - origTotal) / origTotal) * 100).toFixed(1) : "0.0";
+      bzStatus.textContent = `完成 ${entries.length} 張！原合計 ${fmtBytes(origTotal)} → 處理後 ${fmtBytes(outTotal)}（${Number(savedPct) <= 0 ? "" : "+"}${savedPct}%・0% VPS）`;
+      showToast(`已於本地完成 ${entries.length} 張圖片批次打包下載！`);
+    } catch (err) {
+      bzStatus.textContent = err.message || "批次處理失敗";
+      showToast(err.message || "批次處理失敗", true);
+    } finally {
+      bzRunBtn.disabled = bzFiles.length === 0;
+    }
+  });
+
+  // === 工具 16：純瀏覽器端 ZIP 安全檢視／選擇性解壓與多檔打包 ===
+  let zrBuffer = null;
+  let zrEntries = [];
+  const zrList = container.querySelector("#tb-zr-list");
+  const zrMeta = container.querySelector("#tb-zr-meta");
+
+  container.querySelector("#tb-zr-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      zrBuffer = await f.arrayBuffer();
+      const info = inspectZipArchive(zrBuffer);
+      zrEntries = info.entries;
+      const ratio = info.totalCompressed > 0 ? (info.totalUncompressed / info.totalCompressed).toFixed(1) : "1.0";
+      zrMeta.textContent = `${f.name} · 共 ${info.fileCount} 個檔案 · 壓縮 ${fmtBytes(info.totalCompressed)} → 展開 ${fmtBytes(info.totalUncompressed)}（${ratio}x）${info.hasSuspicious ? " · ⚠ 含高風險膨脹項目" : ""}`;
+      const filesOnly = info.entries.filter((en) => !en.isDir);
+      if (filesOnly.length === 0) {
+        zrList.className = "tb-mini-list empty-state";
+        zrList.textContent = "此 ZIP 內沒有任何檔案項目。";
+        return;
+      }
+      zrList.className = "tb-mini-list";
+      zrList.innerHTML = filesOnly
+        .slice(0, 120)
+        .map(
+          (en) => `
+          <div class="tb-mini-row">
+            <span class="file-name" title="${esc(en.name)}">${esc(en.name)}</span>
+            <span class="mono file-size">${fmtBytes(en.uncompressedSize)} · ${esc(en.methodLabel)}</span>
+            ${
+              en.suspicious
+                ? `<span class="badge badge-err" style="margin-left:auto;">高膨脹已攔截</span>`
+                : en.encrypted
+                ? `<span class="badge badge-warn" style="margin-left:auto;">已加密</span>`
+                : `<button type="button" class="btn btn-subtle btn-sm" style="margin-left:auto;" data-zr-extract="${en.index}">抽出下載</button>`
+            }
+          </div>`
+        )
+        .join("");
+    } catch (err) {
+      zrBuffer = null;
+      zrEntries = [];
+      zrMeta.textContent = err.message || "無法解析此 ZIP 檔案";
+      zrList.className = "tb-mini-list empty-state";
+      zrList.textContent = "解析失敗。";
+    }
+  });
+
+  zrList.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-zr-extract]");
+    if (!btn || !zrBuffer) return;
+    const entry = zrEntries.find((en) => en.index === Number(btn.dataset.zrExtract));
+    if (!entry) return;
+    btn.disabled = true;
+    try {
+      const data = await extractZipEntryBytes(zrBuffer, entry);
+      downloadBlob(new Blob([data], { type: "application/octet-stream" }), entry.safeName);
+      showToast(`已於本地抽出 ${entry.safeName}`);
+    } catch (err) {
+      showToast(err.message || "抽出失敗", true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  const zwFiles = [];
+  const zwList = container.querySelector("#tb-zw-list");
+  const zwRun = container.querySelector("#tb-zw-run");
+
+  function renderZwList() {
+    zwRun.disabled = zwFiles.length === 0;
+    if (zwFiles.length === 0) {
+      zwList.className = "tb-mini-list empty-state";
+      zwList.textContent = "可一次選多個檔案直接於瀏覽器打包成標準 UTF-8 ZIP（支援繁中檔名）。";
+      return;
+    }
+    zwList.className = "tb-mini-list";
+    zwList.innerHTML = zwFiles
+      .map(
+        (f, i) => `
+        <div class="tb-mini-row">
+          <span class="file-name">${esc(f.name)}</span>
+          <span class="mono file-size">${fmtBytes(f.size)}</span>
+          <button type="button" class="btn btn-ghost btn-icon" style="margin-left:auto;" data-zw-del="${i}">✕</button>
+        </div>`
+      )
+      .join("");
+  }
+  container.querySelector("#tb-zw-input").addEventListener("change", (e) => {
+    zwFiles.push(...Array.from(e.target.files || []).slice(0, 60));
+    e.target.value = "";
+    renderZwList();
+  });
+  zwList.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-zw-del]");
+    if (!del) return;
+    zwFiles.splice(Number(del.dataset.zwDel), 1);
+    renderZwList();
+  });
+  zwRun.addEventListener("click", async () => {
+    if (!zwFiles.length) return;
+    zwRun.disabled = true;
+    try {
+      const total = zwFiles.reduce((s, f) => s + f.size, 0);
+      const blob = await buildZipStoredBlob(zwFiles.map((f) => ({ name: f.name, blob: f })));
+      downloadBlob(blob, `LiteBox_本地壓縮包_${zwFiles.length}檔.zip`);
+      recordLocalSavings(total);
+      onSavingsUpdate?.();
+      showToast(`已於本地打包 ${zwFiles.length} 個檔案！`);
+    } catch (err) {
+      showToast(err.message || "打包失敗", true);
+    } finally {
+      zwRun.disabled = zwFiles.length === 0;
+    }
   });
 }

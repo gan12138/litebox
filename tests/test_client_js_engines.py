@@ -516,4 +516,79 @@ print(JSON.stringify({
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def test_js_stage19_zip_reader_cross_language_and_bomb_guard():
+    """以 Python zipfile 建構標準 STORE + DEFLATE 壓縮檔（含繁中路徑、路徑穿越與高膨脹炸彈），交由 JS zip-reader.js 解析驗證！"""
+    work_dir = _stage_ascii_js_dir()
+    try:
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("文件/繁中說明.txt", "輕匣本地解壓 STORED 成功".encode("utf-8"), compress_type=zipfile.ZIP_STORED)
+            zf.writestr("nested/../../evil_path.txt", b"safe-basename-check", compress_type=zipfile.ZIP_STORED)
+            # 10 MB 全零高壓縮比項目（壓縮後僅 ~10 KB，膨脹比 > 1000x）驗證前端自動標記 suspicious 攔截！
+            zf.writestr("bomb_zeros.bin", b"\x00" * (10 * 1024 * 1024), compress_type=zipfile.ZIP_DEFLATED)
+        zip_hex = zbuf.getvalue().hex()
+
+        runner = work_dir / "_run_stage19.mjs"
+        runner.write_text(
+            f"""
+if (typeof TextDecoder === "undefined") {{
+  globalThis.TextDecoder = class {{
+    decode(u8) {{
+      let s = "";
+      for (let i = 0; i < u8.length; i++) {{
+        const b = u8[i];
+        if (b < 0x80) s += String.fromCharCode(b);
+        else if ((b & 0xe0) === 0xc0) s += String.fromCharCode(((b & 0x1f) << 6) | (u8[++i] & 0x3f));
+        else if ((b & 0xf0) === 0xe0) s += String.fromCharCode(((b & 0x0f) << 12) | ((u8[++i] & 0x3f) << 6) | (u8[++i] & 0x3f));
+      }}
+      return s;
+    }}
+  }};
+}}
+function fromHex(hex) {{
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}}
+const zr = await import("./zip-reader.js");
+const raw = fromHex("{zip_hex}");
+const info = zr.inspectZipArchive(raw);
+
+const txtEntry = info.entries.find((e) => e.name.includes("繁中說明"));
+const evilEntry = info.entries.find((e) => e.name.includes("evil_path"));
+const bombEntry = info.entries.find((e) => e.name.includes("bomb_zeros"));
+
+const extractedTxt = new TextDecoder().decode(await zr.extractZipEntryBytes(raw, txtEntry));
+let bombBlocked = false;
+try {{
+  await zr.extractZipEntryBytes(raw, bombEntry);
+}} catch (err) {{
+  bombBlocked = String(err.message).includes("阻擋");
+}}
+
+print(JSON.stringify({{
+  fileCount: info.fileCount,
+  hasSuspicious: info.hasSuspicious,
+  extractedTxt,
+  evilSafeName: evilEntry.safeName,
+  bombSuspicious: bombEntry.suspicious,
+  bombBlocked,
+}}));
+""",
+            encoding="utf-8",
+        )
+        out = _run_jsc_in_dir(work_dir, "_run_stage19.mjs", module=True)
+        res = json.loads(out.strip().splitlines()[-1])
+
+        assert res["fileCount"] == 3
+        assert res["hasSuspicious"] is True
+        assert res["extractedTxt"] == "輕匣本地解壓 STORED 成功"
+        assert res["evilSafeName"] == "evil_path.txt"
+        assert res["bombSuspicious"] is True
+        assert res["bombBlocked"] is True
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+
 
