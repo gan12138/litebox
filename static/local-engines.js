@@ -1137,6 +1137,10 @@ export async function processImageLocally(item, caps, helpers = {}) {
       blob = await buildImagesPdfBlob([{ canvas }], { pageMode: "a4", quality });
       engineLabel = "瀏覽器 PDF 產生器（本地零上傳）";
       notes.push("已封裝為標準 A4 PDF");
+    } else if (targetExt === "docx") {
+      blob = await buildImagesDocxBlob([{ canvas, name: item.name }], { quality });
+      engineLabel = "瀏覽器 OOXML Word 產生器（本地零上傳）";
+      notes.push("已封裝為標準 A4 Word (.DOCX)");
     } else {
       return null;
     }
@@ -2515,6 +2519,136 @@ export function buildDocxBytesFromCsv(csvText) {
     return `<w:tr>${isHdr ? "<w:trPr><w:tblHeader/></w:trPr>" : ""}${cells.join("")}</w:tr>`;
   });
   return _packOoxmlDocxBytes(`<w:tbl>${tblPr}${tblGrid}${trList.join("")}</w:tbl><w:p/>`);
+}
+
+/**
+ * 純 JS 零依賴將單張或多張圖片（JPG/PNG 位元組）封裝為標準 ISO/IEC 29500 A4 Word (.docx)，
+ * 自動等比適配 A4 可列印範圍（159×232 mm），每圖獨立置中一頁（0% VPS CPU）。
+ */
+export function buildImagesDocxBytes(imageItems) {
+  if (!Array.isArray(imageItems) || imageItems.length === 0) {
+    throw new Error("至少需要 1 張圖片才能封裝 Word 文件。");
+  }
+  const MAX_W_EMU = 5724000; // 159 mm
+  const MAX_H_EMU = 8352000; // 232 mm
+  const EMU_PER_PX = 9525;   // 96 DPI
+
+  const mediaEntries = [];
+  const relEntries = [
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+  ];
+  const bodyParts = [];
+
+  imageItems.forEach((img, idx) => {
+    const ext = img.ext === "png" ? "png" : "jpg";
+    const rId = `rId${idx + 2}`;
+    const mediaName = `image${idx + 1}.${ext}`;
+    const rawW = Math.max(1, Math.round(Number(img.width) || 800));
+    const rawH = Math.max(1, Math.round(Number(img.height) || 600));
+    const scale = Math.min(1, MAX_W_EMU / (rawW * EMU_PER_PX), MAX_H_EMU / (rawH * EMU_PER_PX));
+    const cx = Math.max(95250, Math.round(rawW * EMU_PER_PX * scale));
+    const cy = Math.max(95250, Math.round(rawH * EMU_PER_PX * scale));
+    const picId = idx + 1;
+
+    mediaEntries.push({ name: `word/media/${mediaName}`, bytes: img.bytes });
+    relEntries.push(
+      `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${mediaName}"/>`
+    );
+
+    if (idx > 0) {
+      bodyParts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+    }
+    bodyParts.push(
+      '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing>' +
+        '<wp:inline distT="0" distB="0" distL="0" distR="0">' +
+        `<wp:extent cx="${cx}" cy="${cy}"/>` +
+        `<wp:docPr id="${picId}" name="Picture ${picId}"/>` +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:nvPicPr><pic:cNvPr id="${picId}" name="${mediaName}"/><pic:cNvPicPr/></pic:nvPicPr>` +
+        `<pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>' +
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    );
+  });
+
+  const contentTypes =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Default Extension="jpg" ContentType="image/jpeg"/>' +
+    '<Default Extension="png" ContentType="image/png"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    "</Types>";
+
+  const rootRels =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    "</Relationships>";
+
+  const docRels =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relEntries.join("")}</Relationships>`;
+
+  const stylesXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    "</w:styles>";
+
+  const documentXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>' +
+    bodyParts.join("") +
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>' +
+    "</w:body></w:document>";
+
+  return buildZipStoredBytes(
+    [
+      { name: "[Content_Types].xml", bytes: _utf8Bytes(contentTypes) },
+      { name: "_rels/.rels", bytes: _utf8Bytes(rootRels) },
+      { name: "word/_rels/document.xml.rels", bytes: _utf8Bytes(docRels) },
+      { name: "word/styles.xml", bytes: _utf8Bytes(stylesXml) },
+      { name: "word/document.xml", bytes: _utf8Bytes(documentXml) },
+      ...mediaEntries,
+    ],
+    { preservePaths: true }
+  );
+}
+
+/** 瀏覽器端將 1～N 張圖片（File 或 Canvas）無上傳封裝為 A4 Word (.docx) Blob。 */
+export async function buildImagesDocxBlob(imageEntries, options = {}) {
+  const quality = Math.max(0.6, Math.min(0.95, Number(options.quality) || 0.88));
+  const prepared = [];
+  for (const ent of imageEntries) {
+    let canvas = ent.canvas || null;
+    let ownedCanvas = false;
+    try {
+      if (!canvas && ent.file) {
+        const rendered = await renderImageToCanvas(ent.file, { maxDim: 2200, fillBackground: "#ffffff" });
+        canvas = rendered.canvas;
+        ownedCanvas = true;
+      }
+      if (!canvas) continue;
+      const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!jpegBlob) continue;
+      const bytes = new Uint8Array(await jpegBlob.arrayBuffer());
+      prepared.push({ bytes, ext: "jpg", width: canvas.width, height: canvas.height });
+    } finally {
+      if (ownedCanvas && canvas) releaseCanvas(canvas);
+    }
+  }
+  const docxBytes = buildImagesDocxBytes(prepared);
+  return new Blob([docxBytes], {
+    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  });
 }
 
 export function extractPlainTextFromHtml(htmlText) {

@@ -3,6 +3,7 @@ import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
 import {
   SOCIAL_KIT_PRESETS,
   applyGainAndFadeToChannels,
+  buildImagesDocxBlob,
   buildImagesPdfBlob,
   buildZipStoredBlob,
   captureVideoFrameLocally,
@@ -35,7 +36,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=20";
+} from "./local-engines.js?v=21";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   buildCssGradient,
@@ -267,6 +268,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <select id="tb-bundle-mode" class="select-input select-sm">
           <option value="pdf-a4">合併為標準 A4 PDF（自動橫直向）</option>
           <option value="pdf-fit">合併為原圖比例 PDF</option>
+          <option value="docx-a4">合併為標準 A4 Word (.DOCX，每圖一頁)</option>
           <option value="stitch-jpg">垂直拼接長圖 (.JPG)</option>
           <option value="stitch-png">垂直拼接無損長圖 (.PNG)</option>
         </select>
@@ -1612,6 +1614,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         recordLocalSavings(totalBytes);
         onSavingsUpdate?.();
         showToast(`已於瀏覽器本地合成 ${bundleFiles.length} 頁 PDF（${fmtBytes(blob.size)}，零上傳）`);
+      } else if (mode === "docx-a4") {
+        const blob = await buildImagesDocxBlob(
+          bundleFiles.map((file) => ({ file })),
+          { quality: 0.88 }
+        );
+        downloadBlob(blob, `LiteBox_合成_${bundleFiles.length}頁.docx`);
+        recordLocalSavings(totalBytes);
+        onSavingsUpdate?.();
+        showToast(`已於瀏覽器本地合成 ${bundleFiles.length} 頁 Word（${fmtBytes(blob.size)}，零上傳）`);
       } else {
         const bmps = [];
         try {

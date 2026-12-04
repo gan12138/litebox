@@ -1315,6 +1315,23 @@
   5. **跨語言自動化驗證（`tests/test_stage81_client_docx_and_offload.py`）**：於 JSC 生成原始 `.docx` 位元組並跨語言交由 Python `python-docx` 實地開啟驗收繁中段落、XML 特殊字元／控制字元淨化與原生 Word 3×3 表格，同步驗證 HTML 安全精簡與剪輯區間分鏡時間戳。
 - **驗證結果**：22/22 測試通過（1.58s）。
 
+---
+
+## Stage 82：純前端單圖／多圖直轉 Word（`.DOCX`）零算力分流引擎（0% VPS CPU）
+
+- **時間**：2026-12-05 07:02 (+08:00)
+- **備份分支**：`backup/stage-82-client-image-to-docx`
+- **目標**：讓主工作台「照片／SVG → `.DOCX`」以及本地百寶箱 #1「多圖合併」全數在瀏覽器端完成標準 OOXML Word 封裝，免去將多張高解析照片上傳至 1C1G VPS 與占用 `python-docx` 記憶體。
+- **核心變更**：
+  1. **純 JS 零依賴圖片內嵌 OOXML 引擎（`static/local-engines.js?v=21`）**：
+     - 新增 `buildImagesDocxBytes()` 與 `buildImagesDocxBlob()`，依 ISO/IEC 29500 DrawingML 規範封裝 `word/media/imageN.*`、關聯表與 `<wp:inline>`，依 96 DPI EMU 自動等比適配 A4 可列印範圍（`159×232 mm`），橫圖與長直圖皆不變形不裁切，多圖自動每圖獨立置中一頁並逐張 `releaseCanvas()`。
+  2. **主工作台與本地百寶箱雙入口接通（`static/app.js?v=57`, `static/toolbox.js?v=35`）**：
+     - `canRunInBrowser()` 與 `processImageLocally()` 全面接通一般照片與 SVG 轉 `.docx`（搭配去白邊／掃描增強／浮水印／旋轉全於本機一次完成）；
+     - 本地百寶箱 #1「多圖合 PDF / 長圖」新增「合併為標準 A4 Word (.DOCX，每圖一頁)」選項。
+  3. **快取版本同步（`static/index.html`, `static/sw.js`）**：升級至 `litebox-shell-v61`。
+  4. **跨語言自動化驗證（`tests/test_stage82_client_image_to_docx.py`）**：以 Pillow 產出真實 JPEG/PNG 送入 JSC 產生多圖 `.docx` 位元組，再交由 Python `python-docx` 實地解析驗證 `inline_shapes` 數量、A4 EMU 邊界、16:9 與 9:16 長寬比精準吻合、媒體位元組逐位一致與分頁符。
+- **驗證結果**：19/19 測試通過（1.64s）。
+
 
 
 

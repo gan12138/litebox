@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=20";
+} from "./local-engines.js?v=21";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -293,14 +293,14 @@ function canRunInBrowser(item) {
     // SVG 永遠強制於瀏覽器沙箱本地處理，杜絕伺服器端 SVG XXE/SSRF 風險
     if (item.normExt === "svg") {
       const tgt = item.action === "compress" ? "svg" : item.target;
-      return ["svg", "png", "jpg", "webp", "avif", "bmp", "gif", "ico", "pdf"].includes(tgt);
+      return ["svg", "png", "jpg", "webp", "avif", "bmp", "gif", "ico", "pdf", "docx"].includes(tgt);
     }
     // 去白邊（autoTrim）與掃描增強（docEnhance）已全數實作純 JS 本地像素引擎，僅「保留 EXIF」才須交由伺服器 Pillow 處理
     if (item.stripExif === false) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
     // 動態 GIF 轉 WebP 或壓縮 GIF 交由伺服器 Pillow 逐幀保留完整動畫（瀏覽器 Canvas 僅能繪製第 1 幀）
     if (item.normExt === "gif" && (tgt === "webp" || tgt === "gif")) return false;
-    if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf") return true;
+    if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf" || tgt === "docx") return true;
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
     if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);
     if (tgt === "png") {
@@ -1149,7 +1149,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=34");
+        const mod = await import("./toolbox.js?v=35");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
