@@ -1515,6 +1515,25 @@
   3. **自動化驗證（`tests/test_stage92_video_and_llm_hardening.py`）**：以真實 FFmpeg 實測 120×960 長直片轉 GIF 高度受控 `≤ 480px`，驗證 100 英吋圖紙安全 DPI、透明調色盤白底合成、損毀／取消攔截與 `?key=` 去敏，並確認主行程冷啟動 RSS 隔離零退化。
 - **驗證結果**：10/10 測試通過（1.45s）。
 
+---
+
+## Stage 93：PDF 瑞士刀擴充至 38 項（#37 PDF 表格抽成 Excel CSV＋#38 護眼深色夜間閱讀版）
+
+- **時間**：2026-12-05 07:34 (+08:00)
+- **備份分支**：`backup/stage-93-pdf-tables-and-dark-mode`
+- **目標**：將 PDF 瑞士刀推進至 **38 項**（全站累積 **38 項 PDF 瑞士刀＋48 項瀏覽器零算力百寶箱＝86 項專精工具**），以純 PyMuPDF 原生引擎極低資源滿足財報表格轉 Excel 與夜間護眼閱讀兩大剛需。
+- **核心變更**：
+  1. **#37 PDF 表格精準抽取轉 Excel CSV（`extract_tables_csv`）（`app/converters/pdf_tools.py`, `static/index.html`, `static/app.js`）**：
+     - 呼叫 PyMuPDF 原生 `page.find_tables()` 毫秒級抽取框線表格（免 Java／OpenCV），支援頁碼範圍與單次 120 頁防爆保護；
+     - 輸出帶 UTF-8 BOM 的 `_tables.csv`（臺灣 Excel 雙擊直接開啟零亂碼），並以 `_safe_csv_table_cell()` 防範 Excel 公式注入同時完整保留合法財務正負數（如 `-1250.5`、`+3.5%`）。
+  2. **#38 護眼深色夜間閱讀模式轉換（`invert_dark_mode`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 依頁面物理尺寸動態計算安全渲染 DPI，以 C++ 層 `pix.invert_irect()` 與查表 LUT 提供「柔和深炭護眼模式（`soft_slate`，降低 OLED 刺眼反差）」與「純黑高對比反相模式（`pure_invert`）」；
+     - 逐頁釋放暫存像素保護 1C1G 記憶體（單次上限 100 頁），全份轉換時完整繼承原始 PDF 目錄書籤。
+  3. **快取與 PWA 資訊同步（`static/index.html`, `static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v67`（`app.js?v=63`），同步「全部 (38)」與 38 PDF + 48 本地說明。
+  4. **自動化驗證（`tests/test_stage93_pdf_tables_and_dark_mode.py`）**：透過真實 `TestClient` 端到端實測 UTF-8 BOM CSV 抽取、負數保留與 `=SUM(...)` 公式跳脫、無表格友善繁中提示、以及 `soft_slate`／`pure_invert` 像素與目錄書籤繼承。
+- **驗證結果**：18/18 測試通過（1.14s）。
+
+
 
 
 

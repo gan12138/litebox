@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import csv
 import datetime
 import difflib
 import io
@@ -66,6 +67,8 @@ VALID_PDF_TOOLS = (
     "extract_toc_links",
     "auto_bookmarks",
     "flatten_annotations",
+    "extract_tables_csv",
+    "invert_dark_mode",
     "images_to_pdf",
 )
 
@@ -1899,6 +1902,160 @@ def _tool_flatten_annotations(
         doc.close()
 
 
+def _safe_csv_table_cell(raw: Any) -> str:
+    """正規化 PDF 表格儲存格換行並防範 Excel 公式注入（保留合法正負數字）。"""
+    text = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not text:
+        return ""
+    head = text[0]
+    if head in ("=", "@"):
+        return f"'{text}"
+    if head in ("+", "-"):
+        # 允許一般財務負數／正數（如 -1200.5、+3.5%），僅防範公式指令
+        if not re.match(r"^[+-]\d+(?:,\d{3})*(?:\.\d+)?%?$", text):
+            return f"'{text}"
+    return text
+
+
+def _tool_extract_tables_csv(
+    src_path: Path,
+    output_path: Path,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 原生表格偵測引擎（find_tables）：毫秒級抽取 PDF 表格並輸出臺灣 Excel 無亂碼 UTF-8 BOM CSV。"""
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供抽取表格。")
+        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        if len(indices) > 120:
+            raise ValueError("單次抽取表格上限 120 頁，請使用頁碼範圍（例：1-50）分批處理以維持 1C1G 低延遲。")
+
+        extracted_blocks: list[tuple[int, int, list[list[str]]]] = []
+        total_rows = 0
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            finder = page.find_tables()
+            tables = list(getattr(finder, "tables", None) or [])
+            for t_idx, tbl in enumerate(tables, start=1):
+                raw_rows = tbl.extract() or []
+                clean_rows: list[list[str]] = []
+                for row in raw_rows:
+                    cells = [_safe_csv_table_cell(c) for c in (row or [])]
+                    if any(cells):
+                        clean_rows.append(cells)
+                if clean_rows:
+                    extracted_blocks.append((pno + 1, t_idx, clean_rows))
+                    total_rows += len(clean_rows)
+            if seq % 5 == 0 or seq == len(indices) - 1:
+                job.progress_pct = min(94, max(5, int(((seq + 1) / max(1, len(indices))) * 94)))
+
+        if not extracted_blocks:
+            raise ValueError(
+                "此 PDF 未偵測到可抽取的結構化框線表格（若為掃描影像檔，請改用『PDF → Word (離線 OCR / AI 視覺)』還原）。"
+            )
+
+        multi = len(extracted_blocks) > 1
+        with output_path.open("w", encoding="utf-8-sig", newline="") as fp:
+            writer = csv.writer(fp)
+            for b_idx, (pnum, t_idx, rows) in enumerate(extracted_blocks):
+                if b_idx > 0:
+                    writer.writerow([])
+                if multi:
+                    writer.writerow([f"# 第 {pnum} 頁 · 表格 {t_idx}"])
+                for r in rows:
+                    writer.writerow(r)
+
+        job.progress_pct = 98
+        return (
+            "PyMuPDF 原生表格抽取引擎 (UTF-8 BOM CSV)",
+            f"已從 {len(indices)} 頁中精準抽出 {len(extracted_blocks)} 張表格（共 {total_rows} 列，可直接以 Excel 開啟零亂碼）",
+        )
+    finally:
+        doc.close()
+
+
+_SOFT_DARK_LUT = [int(round(24 + (i * (234 - 24)) / 255.0)) for i in range(256)] * 3
+
+
+def _tool_invert_dark_mode(
+    src_path: Path,
+    output_path: Path,
+    dark_style: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """將白底黑字 PDF 轉為護眼深色夜間閱讀版（逐頁動態安全 DPI、C++ 原生反相，1C1G 低記憶體串流寫出）。"""
+    style = (dark_style or "soft_slate").strip().lower()
+    if style not in ("soft_slate", "pure_invert"):
+        style = "soft_slate"
+
+    src_doc = _open_pdf_unlocked(src_path, password)
+    out_doc = fitz.open()
+    try:
+        total = len(src_doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供轉換深色模式。")
+        all_pages = not page_range.strip()
+        indices = list(range(total)) if all_pages else parse_page_range(page_range, total)
+        if len(indices) > 100:
+            raise ValueError("護眼深色模式單次上限 100 頁，請使用頁碼範圍（例：1-50）分批處理以保護 1C1G 記憶體。")
+
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = src_doc[pno]
+            rect = page.rect
+            longest_in = max(0.5, max(rect.width, rect.height) / 72.0)
+            safe_dpi = max(72, min(150, int(1900 / longest_in)))
+            pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
+            try:
+                pix.invert_irect(pix.irect)
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                try:
+                    if style == "soft_slate":
+                        mapped = img.point(_SOFT_DARK_LUT)
+                        img.close()
+                        img = mapped
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=86, optimize=True)
+                    jpg_bytes = buf.getvalue()
+                finally:
+                    img.close()
+            finally:
+                pix = None
+
+            out_page = out_doc.new_page(width=rect.width, height=rect.height)
+            out_page.insert_image(out_page.rect, stream=jpg_bytes)
+            if seq % 3 == 0 or seq == len(indices) - 1:
+                job.progress_pct = min(94, max(5, int(((seq + 1) / max(1, len(indices))) * 94)))
+
+        if all_pages:
+            orig_toc = src_doc.get_toc(simple=True)
+            if orig_toc:
+                try:
+                    out_doc.set_toc(orig_toc)
+                except Exception:
+                    pass
+
+        out_doc.save(str(output_path), garbage=4, deflate=True)
+        job.progress_pct = 98
+        style_label = "柔和深炭護眼模式" if style == "soft_slate" else "純黑高對比反相模式"
+        return (
+            "PyMuPDF 深色夜間閱讀渲染引擎",
+            f"已將 {len(indices)} 頁轉換為{style_label}（適合夜間平板與低光螢幕閱讀）",
+        )
+    finally:
+        out_doc.close()
+        src_doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -2245,6 +2402,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "extract_toc_links": "_toc_links",
         "auto_bookmarks": "_bookmarked",
         "flatten_annotations": "_flattened",
+        "extract_tables_csv": "_tables",
+        "invert_dark_mode": "_dark",
         "images_to_pdf": "_bundle",
     }
 
@@ -2257,6 +2416,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         out_ext = "zip"
     elif tool in ("compare_diff", "flatten_text", "extract_toc_links"):
         out_ext = "txt"
+    elif tool == "extract_tables_csv":
+        out_ext = "csv"
     else:
         out_ext = "pdf"
 
@@ -2454,6 +2615,17 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         eng, note = _tool_auto_bookmarks(job.input_path, output_path, password, job)
     elif tool == "flatten_annotations":
         eng, note = _tool_flatten_annotations(job.input_path, output_path, password, job)
+    elif tool == "extract_tables_csv":
+        eng, note = _tool_extract_tables_csv(job.input_path, output_path, page_range, password, job)
+    elif tool == "invert_dark_mode":
+        eng, note = _tool_invert_dark_mode(
+            job.input_path,
+            output_path,
+            str(opts.get("dark_style") or "soft_slate"),
+            page_range,
+            password,
+            job,
+        )
     elif tool == "to_image":
         eng, note = _tool_to_image(
             job.input_path,

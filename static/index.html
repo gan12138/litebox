@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (36)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (38)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -460,8 +460,10 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split_spread" data-pdf-cat="pages"><strong>跨頁對半拆單頁</strong><span>掃描書雙頁拆單頁（左右向）</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="normalize_a4" data-pdf-cat="print"><strong>統一標準 A4</strong><span>多尺寸無損對齊列印</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="grayscale" data-pdf-cat="print"><strong>灰階省墨列印</strong><span>彩色 PDF 轉黑白省墨</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="invert_dark_mode" data-pdf-cat="print"><strong>深色夜間護眼版</strong><span>白底轉柔和深炭夜間閱讀</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="compare_diff" data-pdf-cat="export"><strong>雙檔文字比對</strong><span>逐頁找出新版增刪差異</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="flatten_text" data-pdf-cat="export"><strong>提取純文字 TXT</strong><span>逐頁匯出乾淨文字稿</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_tables_csv" data-pdf-cat="export"><strong>PDF 表格抽 CSV</strong><span>抽取結構化表格直開 Excel</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_toc_links" data-pdf-cat="export"><strong>目錄與超連結總覽</strong><span>抽取階層書籤與全部網址</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="auto_bookmarks" data-pdf-cat="pages"><strong>自動生成目錄書籤</strong><span>依標題字級建立可點選大綱</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt" data-pdf-cat="security"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
@@ -675,6 +677,13 @@
             </select>
           </div>
         </div>
+        <div id="pt-opt-dark" class="form-field hidden">
+          <label class="field-label" for="pt-dark-style">夜間深色護眼風格（保留原目錄書籤）</label>
+          <select id="pt-dark-style" class="select-input">
+            <option value="soft_slate" selected>柔和深炭護眼（降低 OLED 刺眼反差・推薦）</option>
+            <option value="pure_invert">純黑高對比反相（AMOLED 省電）</option>
+          </select>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -787,6 +796,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=62"></script>
+  <script type="module" src="/static/app.js?v=63"></script>
 </body>
 </html>

@@ -2788,7 +2788,9 @@ function syncPdfToolUi() {
       "split_spread",
       "normalize_a4",
       "grayscale",
+      "invert_dark_mode",
       "flatten_text",
+      "extract_tables_csv",
       "sign_stamp",
       "redact_text",
       "to_image",
@@ -2815,6 +2817,7 @@ function syncPdfToolUi() {
   $("#pt-opt-spread")?.classList.toggle("hidden", tool !== "split_spread");
   $("#pt-opt-margin")?.classList.toggle("hidden", tool !== "add_margins");
   $("#pt-opt-bates")?.classList.toggle("hidden", tool !== "bates_stamp");
+  $("#pt-opt-dark")?.classList.toggle("hidden", tool !== "invert_dark_mode");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -3085,6 +3088,9 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
     fd.append("bates_start", String(Number($("#pt-bates-start")?.value || 1)));
     fd.append("bates_digits", String(Number($("#pt-bates-digits")?.value || 4)));
     fd.append("bates_position", $("#pt-bates-pos")?.value || "bottom-right");
+  }
+  if (tool === "invert_dark_mode") {
+    fd.append("dark_style", $("#pt-dark-style")?.value || "soft_slate");
   }
 
   try {

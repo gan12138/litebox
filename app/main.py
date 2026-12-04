@@ -1259,6 +1259,7 @@ async def create_pdf_tool_job(
     bates_start: int = Form(1),
     bates_digits: int = Form(4),
     bates_position: str = Form("bottom-right"),
+    dark_style: str = Form("soft_slate"),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1493,6 +1494,7 @@ async def create_pdf_tool_job(
                 "bates_start": max(1, min(999_999, int(bates_start or 1))),
                 "bates_digits": max(2, min(8, int(bates_digits or 4))),
                 "bates_position": bates_position.strip()[:24],
+                "dark_style": dark_style.strip()[:24],
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)
