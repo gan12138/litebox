@@ -426,6 +426,23 @@
   4. **自動化驗證（`tests/test_stage26_ops_resilience.py`）**：實測子行程殺除與零殭屍殘留、排隊任務退額、追蹤碼消毒與健康檢查權限分級。
 - **驗證結果**：全套 58/58 測試通過（27.82s），`litebox check` 實測主行程 RSS 49.2 MB、OCR 記憶體隔離正常、資料庫健康。
 
+---
+
+## Stage 27：1C1G 長時零記憶體洩漏上限、擴充檔頭安全檢驗與自動化架構守衛套件
+
+- **時間**：2026-12-05 04:14 (+08:00)
+- **備份分支**：`backup/stage-27-endurance-and-guards`
+- **目標**：杜絕 24/7 長時營運下的記憶體字典緩慢增長、提前零算力攔截偽裝多媒體檔案，並建立永久自動化安全與快取版本守衛測試。
+- **核心變更**：
+  1. **O(1) 有界任務元資料回收（`app/queue_manager.py`）**：升級 `_prune_old_metadata(keep_max=60, hard_max=240)`，即時將逾時 `done`/`error` 任務標記為 `expired` 並清理暫存目錄，同時加入 `240` 硬上限淘汰最舊非活躍紀錄，確保極端暴量衝擊下記憶體永不外溢。
+  2. **擴充檔頭魔術位元驗證（`app/storage.py`）**：在既有 PDF／OOXML／PNG／JPG／GIF 之外，新增 `webp`、`bmp`、`wav`、`flac`、`ogg`、`webm`、`mkv`、`mp4`、`m4a`、`mov`、`heic`、`avif` 檔頭驗證（僅讀前 1 KB），於進入 Pillow／FFmpeg 之前就零算力攔截偽造與損毀檔。
+  3. **永久架構守衛與耐久測試（`tests/test_stage27_endurance_and_guards.py`）**：
+     - 靜態掃描 `index.html`、`admin.html`、`sw.js` 與全體 JS，嚴格保證零內嵌 `<script>` 且所有 `?v=N` 與 `SHELL_ASSETS` 100% 同步；
+     - 程式化遍歷 `app.routes` 內所有 `/api/admin/*` 路由，逐一驗證皆具 `require_admin` 依賴並拒絕訪客與普通會員；
+     - 驗證 320 筆任務衝擊下記憶體硬頂收斂，並連發 12 筆真實混合轉檔＋一鍵清空確認零目錄殘留。
+- **驗證結果**：全套 62/62 測試通過（28.42s）。
+
+
 
 
 

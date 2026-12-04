@@ -73,6 +73,27 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
     elif ext == "gif":
         if not head.startswith((b"GIF87a", b"GIF89a")):
             raise ValueError("此檔案不是有效的 GIF 影像檔頭。")
+    elif ext == "webp":
+        if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+            raise ValueError("此檔案不是有效的 WebP 影像檔頭。")
+    elif ext == "bmp":
+        if not head.startswith(b"BM"):
+            raise ValueError("此檔案不是有效的 BMP 影像檔頭。")
+    elif ext == "wav":
+        if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE"):
+            raise ValueError("此檔案不是有效的 WAV 音訊檔頭。")
+    elif ext == "flac":
+        if not head.startswith(b"fLaC"):
+            raise ValueError("此檔案不是有效的 FLAC 音訊檔頭。")
+    elif ext == "ogg":
+        if not head.startswith(b"OggS"):
+            raise ValueError("此檔案不是有效的 OGG 音訊檔頭。")
+    elif ext in ("webm", "mkv"):
+        if not head.startswith(b"\x1a\x45\xdf\xa3"):
+            raise ValueError(f"此檔案不是有效的 .{ext.upper()}（EBML／Matroska）封裝檔頭。")
+    elif ext in ("mp4", "m4a", "mov", "heic", "avif"):
+        if len(head) < 12 or head[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            raise ValueError(f"此檔案不是有效的 .{ext.upper()}（ISO BMFF）封裝檔頭。")
 
 
 def sanitize_filename(filename: str, fallback: str = "file") -> str:

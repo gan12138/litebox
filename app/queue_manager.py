@@ -586,16 +586,33 @@ class SerialJobQueue:
         self._prune_old_metadata()
         return removed
 
-    def _prune_old_metadata(self, keep_max: int = 60) -> None:
+    def _prune_old_metadata(self, keep_max: int = 60, hard_max: int = 240) -> None:
+        now = time.time()
+        active = self.active_job_ids()
+        # 1. 即時將已過期的 done/error 任務轉為 expired 並回收暫存檔，不等 60 秒巡檢
+        for jid, job in list(self.jobs.items()):
+            if jid not in active and job.status in ("done", "error") and job.expires_at > 0 and now >= job.expires_at:
+                job.status = "expired"
+                job.output_path = None
+                self.storage.delete_job_dir(jid)
+
         if len(self.jobs) <= keep_max:
             return
-        active = self.active_job_ids()
         ordered = sorted(self.jobs.values(), key=lambda j: j.created_at)
         for job in ordered:
             if len(self.jobs) <= keep_max:
                 break
             if job.id not in active and job.status in ("deleted", "expired", "error", "cancelled"):
                 self.jobs.pop(job.id, None)
+
+        # 2. 硬上限保護（防極端瞬間暴量任務導致記憶體字典無限膨脹）
+        if len(self.jobs) > hard_max:
+            for job in ordered:
+                if len(self.jobs) <= hard_max:
+                    break
+                if job.id not in active and job.id in self.jobs:
+                    self.storage.delete_job_dir(job.id)
+                    self.jobs.pop(job.id, None)
 
     def _pop_next_job_id(self) -> str | None:
         while self._pending_order:
