@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=24";
+} from "./local-engines.js?v=25";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=21";
+} from "./text-tools.js?v=22";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=42");
+        const mod = await import("./toolbox.js?v=43");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3241,6 +3241,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "border-frame", title: "無裁切留白／拍立得相框", desc: "完整保留照片不裁角，套用藝廊純白／模糊背景／拍立得卡片", kw: "相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片" },
   { id: "ab-compare", title: "Before/After 前後對比圖", desc: "左右並排或上下拼接前後兩張照片並加上對比標籤", kw: "對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後" },
   { id: "sig-stamp", title: "手寫透明簽名・電子紅章", desc: "本機手寫透明簽名 PNG 與傳統方形私章／圓形核准章產生器", kw: "簽名 手寫 印章 紅章 電子章 私章 核准章 透明 png 合約" },
+  { id: "avatar-crop", title: "圓形／圓角頭像・貼紙框", desc: "即時調整圓角、貼紙白框或漸層外環，透明 PNG/WebP 輸出並清除 EXIF", kw: "圓形 圓角 頭像 大頭貼 貼紙 外框 漸層環 透明 png avatar line ig" },
   { id: "watermark", title: "證件防盜浮水印", desc: "身分證／文件影本全圖斜向平鋪防盜字樣", kw: "證件 浮水印 防盜 身分證 影本" },
   { id: "mic-rec", title: "本地語音錄音機", desc: "瀏覽器麥克風即時錄音匯出 WAV", kw: "錄音 麥克風 語音 wav" },
   { id: "audio-trim", title: "音訊波形剪輯", desc: "視覺化波形剪輯與自動切除頭尾靜音", kw: "音訊 波形 剪輯 靜音 wav mp3" },
@@ -3260,6 +3261,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "zh-money", title: "金融大寫金額・羅馬數字", desc: "臺灣支票合約繁中壹貳參大寫、英文合約金額與羅馬數字雙向換算", kw: "支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman" },
   { id: "data-stats", title: "離線統計分析・直方圖", desc: "即時計算 Mean/Median/Std/IQR/P95/P99、離群值並匯出直方圖 PNG", kw: "統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析" },
   { id: "unit-conv", title: "萬用單位換算（坪／臺斤）", desc: "長度、重量、面積（含臺灣坪與臺斤）、溫度、速度與體積全量即時換算", kw: "單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖" },
+  { id: "loan-calc", title: "房貸攤還表・複利試算", desc: "本息／本金平均攤還（含寬限期）、省息對比 CSV 匯出與定期定額複利試算", kw: "房貸 貸款 利率 寬限期 本息攤還 本金攤還 複利 定期定額 投資 儲蓄 csv" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },

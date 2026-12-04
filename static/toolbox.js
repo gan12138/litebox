@@ -11,6 +11,7 @@ import {
   computeAbCompareLayout,
   computeAspectCropRect,
   computeAutoTrimBounds,
+  computeAvatarCropMetrics,
   computeCollageLayout,
   computeCoverCropRect,
   computeIdPhotoSheetLayout,
@@ -37,7 +38,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=24";
+} from "./local-engines.js?v=25";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   UNIT_GROUPS,
@@ -49,14 +50,17 @@ import {
   buildIcsEventText,
   buildInvoiceHtml,
   buildInvoicePlainText,
+  buildLoanScheduleCsv,
   buildStandaloneMarkdownHtml,
   buildVcard3Text,
   calculateIpv4Cidr,
   cleanAndSortLines,
   computeBatchRenamePlan,
   computeChmodFromOctal,
+  computeCompoundGrowth,
   computeDescriptiveStats,
   computeInvoiceTotals,
+  computeLoanSchedule,
   computePrintSize,
   computeTextStats,
   computeTotp,
@@ -108,7 +112,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=21";
+} from "./text-tools.js?v=22";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -223,15 +227,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 52 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 54 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 52 項工具（例：坪數換算、臺斤、cURL 轉 fetch、支票大寫、統計直方圖、報價單、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 54 項工具（例：房貸複利、圓形頭像、坪數、cURL、報價單、手寫簽名、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (52)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (54)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -259,6 +263,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="border-frame" data-tb-cat="image" data-tb-kw="相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片">無裁切留白／拍立得相框</button>
       <button type="button" class="tb-tab" data-tb="ab-compare" data-tb-cat="image" data-tb-kw="對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後">Before/After 前後對比圖</button>
       <button type="button" class="tb-tab" data-tb="sig-stamp" data-tb-cat="image" data-tb-kw="簽名 手寫 印章 紅章 電子章 私章 核准章 透明 png 合約">手寫透明簽名・電子紅章</button>
+      <button type="button" class="tb-tab" data-tb="avatar-crop" data-tb-cat="image" data-tb-kw="圓形 圓角 頭像 大頭貼 貼紙 外框 漸層環 透明 png avatar line ig">圓形／圓角頭像・貼紙框</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -278,6 +283,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="zh-money" data-tb-cat="doc" data-tb-kw="支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman">金融大寫金額・羅馬數字</button>
       <button type="button" class="tb-tab" data-tb="data-stats" data-tb-cat="doc" data-tb-kw="統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析">離線統計分析・直方圖</button>
       <button type="button" class="tb-tab" data-tb="unit-conv" data-tb-cat="doc" data-tb-kw="單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖">萬用單位換算（坪／臺斤）</button>
+      <button type="button" class="tb-tab" data-tb="loan-calc" data-tb-cat="doc" data-tb-kw="房貸 貸款 利率 寬限期 本息攤還 本金攤還 複利 定期定額 投資 儲蓄 csv">房貸攤還表・複利試算</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -1848,6 +1854,79 @@ README.md</textarea>
         <input type="search" id="tb-http-q" class="text-input" style="flex:1; min-width:180px;" placeholder="輸入狀態碼或關鍵字（例：413、429、503、限流、快取）…" aria-label="搜尋 HTTP 狀態碼" />
       </div>
       <div id="tb-http-list" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; max-height:175px; overflow:auto; line-height:1.75;"></div>
+    </div>
+
+    <!-- 53. 離線房貸本息／本金攤還表（含寬限期 CSV）＋定期定額複利試算 -->
+    <div class="tb-pane hidden" data-tb-pane="loan-calc">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">房貸／信貸攤還試算</strong>
+        <label class="field-label" style="margin:0;">總額(萬)</label>
+        <input id="tb-loan-wan" type="number" class="text-input mono" style="width:92px;" min="1" max="50000" step="10" value="1000" aria-label="貸款金額萬元" />
+        <label class="field-label" style="margin:0;">年利率(%)</label>
+        <input id="tb-loan-rate" type="number" class="text-input mono" style="width:76px;" min="0" max="30" step="0.05" value="2.2" aria-label="年利率百分比" />
+        <label class="field-label" style="margin:0;">年期</label>
+        <input id="tb-loan-yrs" type="number" class="text-input mono" style="width:66px;" min="1" max="40" value="30" aria-label="貸款年期" />
+        <label class="field-label" style="margin:0;">寬限(年)</label>
+        <input id="tb-loan-grace" type="number" class="text-input mono" style="width:62px;" min="0" max="5" value="3" aria-label="寬限期年數" />
+        <select id="tb-loan-method" class="select-input select-sm" aria-label="攤還方式">
+          <option value="equal_payment" selected>本息平均攤還（月付固定）</option>
+          <option value="equal_principal">本金平均攤還（總息較省）</option>
+        </select>
+        <button type="button" id="tb-loan-csv" class="btn btn-primary btn-sm">下載完整攤還表 (.CSV)</button>
+      </div>
+      <div id="tb-loan-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">定期定額複利試算</strong>
+        <label class="field-label" style="margin:0;">起始本金</label>
+        <input id="tb-cmp-init" type="number" class="text-input mono" style="width:105px;" min="0" step="10000" value="100000" aria-label="起始本金" />
+        <label class="field-label" style="margin:0;">每月投入</label>
+        <input id="tb-cmp-add" type="number" class="text-input mono" style="width:96px;" min="0" step="1000" value="10000" aria-label="每月投入" />
+        <label class="field-label" style="margin:0;">年化(%)</label>
+        <input id="tb-cmp-rate" type="number" class="text-input mono" style="width:72px;" min="-20" max="60" step="0.5" value="7" aria-label="預期年化報酬率" />
+        <label class="field-label" style="margin:0;">年數</label>
+        <input id="tb-cmp-yrs" type="number" class="text-input mono" style="width:64px;" min="1" max="60" value="20" aria-label="複利年數" />
+      </div>
+      <div id="tb-cmp-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+    </div>
+
+    <!-- 54. 離線圓形／圓角頭像與貼紙外環裁切器（透明 PNG / WebP，自動去 EXIF） -->
+    <div class="tb-pane hidden" data-tb-pane="avatar-crop">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇頭像照片（絕不上傳）
+          <input type="file" id="tb-av-file" accept="image/*" hidden />
+        </label>
+        <select id="tb-av-size" class="select-input select-sm" aria-label="輸出像素尺寸">
+          <option value="256">256×256 px</option>
+          <option value="512" selected>512×512 px（通用頭像）</option>
+          <option value="1024">1024×1024 px（高清貼紙）</option>
+        </select>
+        <select id="tb-av-ring-style" class="select-input select-sm" aria-label="外環樣式">
+          <option value="none">無邊框</option>
+          <option value="white" selected>純白貼紙邊框</option>
+          <option value="cobalt">鈷藍品牌環</option>
+          <option value="ig-grad">IG 限動彩虹漸層環</option>
+        </select>
+        <button type="button" id="tb-av-dl-png" class="btn btn-primary btn-sm" disabled>下載透明 .PNG</button>
+        <button type="button" id="tb-av-dl-webp" class="btn btn-subtle btn-sm" disabled>下載 .WebP</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <label class="field-label" style="margin:0;">圓角 <span id="tb-av-rad-val" class="mono">50%</span></label>
+        <input id="tb-av-rad" type="range" min="0" max="50" value="50" style="width:95px;" />
+        <label class="field-label" style="margin:0;">環寬 <span id="tb-av-ring-val" class="mono">14px</span></label>
+        <input id="tb-av-ring" type="range" min="0" max="48" value="14" style="width:90px;" />
+        <label class="field-label" style="margin:0;">縮放 <span id="tb-av-zoom-val" class="mono">100%</span></label>
+        <input id="tb-av-zoom" type="range" min="100" max="250" value="100" style="width:95px;" />
+        <label class="field-label" style="margin:0;">左右</label>
+        <input id="tb-av-ox" type="range" min="0" max="100" value="50" style="width:76px;" />
+        <label class="field-label" style="margin:0;">上下</label>
+        <input id="tb-av-oy" type="range" min="0" max="100" value="40" style="width:76px;" />
+      </div>
+      <div id="tb-av-box" class="tb-preview-box hidden" style="margin-top:8px; background:repeating-conic-gradient(rgba(148,163,184,0.18) 0% 25%, transparent 0% 50%) 50% / 14px 14px;">
+        <canvas id="tb-av-canvas" width="320" height="320" style="max-width:260px; max-height:260px; display:block; margin:0 auto;"></canvas>
+      </div>
     </div>
   `;
 
@@ -6351,6 +6430,194 @@ README.md</textarea>
   httpQ.addEventListener("input", renderHttpRef);
   renderHttpRef();
 
+  // === 工具 53：離線房貸本息／本金攤還表＋定期定額複利試算（0% VPS） ===
+  const loanOut = container.querySelector("#tb-loan-out");
+  let lastLoanRes = null;
+  const fmtTwInt = (n) => `NT$ ${Math.round(n).toLocaleString("en-US")}`;
+  const renderLoan = () => {
+    try {
+      const wan = Number(container.querySelector("#tb-loan-wan").value || 0);
+      const rate = Number(container.querySelector("#tb-loan-rate").value || 0);
+      const yrs = Number(container.querySelector("#tb-loan-yrs").value || 0);
+      const grace = Number(container.querySelector("#tb-loan-grace").value || 0);
+      const method = container.querySelector("#tb-loan-method").value;
+      const res = computeLoanSchedule({ principal: wan * 10000, annualRatePct: rate, years: yrs, graceYears: grace, method });
+      const alt = computeLoanSchedule({
+        principal: wan * 10000,
+        annualRatePct: rate,
+        years: yrs,
+        graceYears: grace,
+        method: method === "equal_payment" ? "equal_principal" : "equal_payment",
+      });
+      lastLoanRes = res;
+      const diffInt = Math.abs(res.totalInterest - alt.totalInterest);
+      const diffNote =
+        res.totalInterest < alt.totalInterest
+          ? `較另一攤還法省息 ${fmtTwInt(diffInt)}`
+          : res.totalInterest > alt.totalInterest
+          ? `若改「本金平均」可省息 ${fmtTwInt(diffInt)}`
+          : "兩種方式利息相同";
+      loanOut.innerHTML =
+        `<div>${res.graceMonths > 0 ? `寬限期月繳（前 ${res.graceMonths} 期）：<strong>${fmtTwInt(res.graceMonthly)}</strong> · ` : ""}` +
+        `還款首月：<strong>${fmtTwInt(res.firstRepayMonthly)}</strong>${res.method === "equal_principal" ? ` → 末月 ${fmtTwInt(res.lastRepayMonthly)}` : "（固定月付）"}</div>` +
+        `<div>總支付利息：<strong>${fmtTwInt(res.totalInterest)}</strong> · 本息總還款：<strong>${fmtTwInt(res.totalPaid)}</strong>（${esc(diffNote)}）</div>`;
+    } catch (err) {
+      lastLoanRes = null;
+      loanOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  ["#tb-loan-wan", "#tb-loan-rate", "#tb-loan-yrs", "#tb-loan-grace", "#tb-loan-method"].forEach((sel) => {
+    const el = container.querySelector(sel);
+    el.addEventListener("input", renderLoan);
+    el.addEventListener("change", renderLoan);
+  });
+  container.querySelector("#tb-loan-csv").addEventListener("click", () => {
+    if (!lastLoanRes) return;
+    const csvTxt = buildLoanScheduleCsv(lastLoanRes);
+    const blob = new Blob([csvTxt], { type: "text/csv;charset=utf-8" });
+    downloadBlob(blob, `LiteBox_貸款攤還表_${lastLoanRes.totalMonths}期.csv`);
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+    showToast("已於本地下載完整攤還表 (.CSV，Excel 直開無亂碼)");
+  });
+  renderLoan();
+
+  const cmpOut = container.querySelector("#tb-cmp-out");
+  const renderCompound = () => {
+    try {
+      const c = computeCompoundGrowth({
+        initial: Number(container.querySelector("#tb-cmp-init").value || 0),
+        monthlyAdd: Number(container.querySelector("#tb-cmp-add").value || 0),
+        annualRatePct: Number(container.querySelector("#tb-cmp-rate").value || 0),
+        years: Number(container.querySelector("#tb-cmp-yrs").value || 0),
+      });
+      cmpOut.innerHTML =
+        `<div>${c.years} 年後預估總資產：<strong style="font-size:14px; color:var(--ink-primary);">${fmtTwInt(c.finalAmount)}</strong></div>` +
+        `<div>累計投入本金：${fmtTwInt(c.totalContributed)} · 複利淨收益：<strong>${fmtTwInt(c.totalGain)}</strong>（累計報酬率 ${c.roiPct}%）</div>`;
+    } catch (err) {
+      cmpOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  ["#tb-cmp-init", "#tb-cmp-add", "#tb-cmp-rate", "#tb-cmp-yrs"].forEach((sel) => {
+    container.querySelector(sel).addEventListener("input", renderCompound);
+  });
+  renderCompound();
+
+  // === 工具 54：離線圓形／圓角頭像與貼紙外環裁切器（0% VPS） ===
+  let avBmp = null;
+  const avCanvas = container.querySelector("#tb-av-canvas");
+  const avBox = container.querySelector("#tb-av-box");
+  const avDlPng = container.querySelector("#tb-av-dl-png");
+  const avDlWebp = container.querySelector("#tb-av-dl-webp");
+
+  const drawRoundedPath = (ctx, x, y, w, h, r) => {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  };
+
+  const drawAvatarOnCanvas = (canvas, outSize) => {
+    if (!avBmp) return;
+    const style = container.querySelector("#tb-av-ring-style").value;
+    const ringRaw = style === "none" ? 0 : Number(container.querySelector("#tb-av-ring").value || 0);
+    const scaledRing = Math.round((ringRaw * outSize) / 512);
+    const m = computeAvatarCropMetrics(avBmp.width, avBmp.height, {
+      size: outSize,
+      zoom: Number(container.querySelector("#tb-av-zoom").value || 100) / 100,
+      offsetXPct: Number(container.querySelector("#tb-av-ox").value || 50),
+      offsetYPct: Number(container.querySelector("#tb-av-oy").value || 40),
+      radiusPct: Number(container.querySelector("#tb-av-rad").value || 50),
+      ringWidth: scaledRing,
+    });
+    canvas.width = m.outSize;
+    canvas.height = m.outSize;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, m.outSize, m.outSize);
+
+    // 外環填色（若啟用）
+    if (m.ringWidth > 0) {
+      ctx.save();
+      drawRoundedPath(ctx, 0, 0, m.outSize, m.outSize, m.cornerRadiusPx);
+      if (style === "white") {
+        ctx.fillStyle = "#ffffff";
+      } else if (style === "cobalt") {
+        ctx.fillStyle = "#1d4ed8";
+      } else {
+        const g = ctx.createLinearGradient(0, m.outSize, m.outSize, 0);
+        g.addColorStop(0, "#f59e0b");
+        g.addColorStop(0.5, "#ec4899");
+        g.addColorStop(1, "#7c3aed");
+        ctx.fillStyle = g;
+      }
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 內層圓角裁切貼圖
+    const pad = m.ringWidth;
+    const innerR = Math.max(0, m.cornerRadiusPx - pad * 0.75);
+    ctx.save();
+    drawRoundedPath(ctx, pad, pad, m.innerSize, m.innerSize, innerR);
+    ctx.clip();
+    ctx.drawImage(avBmp, m.sx, m.sy, m.sw, m.sh, pad, pad, m.innerSize, m.innerSize);
+    ctx.restore();
+  };
+
+  const renderAvatarPreview = () => {
+    container.querySelector("#tb-av-rad-val").textContent = `${container.querySelector("#tb-av-rad").value}%`;
+    container.querySelector("#tb-av-ring-val").textContent = `${container.querySelector("#tb-av-ring").value}px`;
+    container.querySelector("#tb-av-zoom-val").textContent = `${container.querySelector("#tb-av-zoom").value}%`;
+    if (!avBmp) return;
+    drawAvatarOnCanvas(avCanvas, 320);
+  };
+
+  container.querySelector("#tb-av-file").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      try { avBmp?.close?.(); } catch {}
+      avBmp = await decodeImageBitmapSafe(f);
+      avBox.classList.remove("hidden");
+      avDlPng.disabled = false;
+      avDlWebp.disabled = false;
+      renderAvatarPreview();
+    } catch (err) {
+      showToast(err.message || "無法讀取圖片", true);
+    }
+  });
+  ["#tb-av-rad", "#tb-av-ring", "#tb-av-zoom", "#tb-av-ox", "#tb-av-oy", "#tb-av-ring-style"].forEach((sel) => {
+    const el = container.querySelector(sel);
+    el.addEventListener("input", renderAvatarPreview);
+    el.addEventListener("change", renderAvatarPreview);
+  });
+
+  const exportAvatar = (mime, ext) => {
+    if (!avBmp) return;
+    const outSize = Number(container.querySelector("#tb-av-size").value || 512);
+    const tmp = document.createElement("canvas");
+    try {
+      drawAvatarOnCanvas(tmp, outSize);
+      tmp.toBlob((blob) => {
+        releaseCanvas(tmp);
+        if (!blob) return showToast("瀏覽器無法輸出該格式", true);
+        downloadBlob(blob, `LiteBox_avatar_${outSize}px.${ext}`);
+        recordLocalSavings(blob.size);
+        onSavingsUpdate?.();
+        showToast(`已於本地下載 ${outSize}×${outSize} 透明頭像 (.${ext.toUpperCase()}，已清除 EXIF)`);
+      }, mime, 0.92);
+    } catch {
+      releaseCanvas(tmp);
+    }
+  };
+  avDlPng.addEventListener("click", () => exportAvatar("image/png", "png"));
+  avDlWebp.addEventListener("click", () => exportAvatar("image/webp", "webp"));
+
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {
     for (const u of [
@@ -6371,5 +6638,6 @@ README.md</textarea>
     }
     try { abBmpA?.close?.(); } catch {}
     try { abBmpB?.close?.(); } catch {}
+    try { avBmp?.close?.(); } catch {}
   });
 }

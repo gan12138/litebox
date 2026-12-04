@@ -3975,3 +3975,134 @@ export function searchHttpStatusRef(query = "") {
     (e) => e.code.includes(q) || e.title.toLowerCase().includes(q) || e.desc.toLowerCase().includes(q)
   );
 }
+
+// === 工具 #53：離線房貸本息／本金攤還表（含寬限期）與定期定額複利試算引擎（0% VPS） ===
+export function computeLoanSchedule({
+  principal = 10_000_000,
+  annualRatePct = 2.2,
+  years = 30,
+  graceYears = 0,
+  method = "equal_payment", // equal_payment | equal_principal
+} = {}) {
+  const P = Number(principal);
+  const rAnnual = Number(annualRatePct);
+  const y = Math.trunc(Number(years));
+  const gY = Math.trunc(Number(graceYears || 0));
+  if (!Number.isFinite(P) || P <= 0 || P > 1e12) throw new Error("貸款總額須大於 0。");
+  if (!Number.isFinite(rAnnual) || rAnnual < 0 || rAnnual > 60) throw new Error("年利率須介於 0% 至 60%。");
+  if (!Number.isFinite(y) || y < 1 || y > 50) throw new Error("貸款年期須介於 1 至 50 年。");
+  if (!Number.isFinite(gY) || gY < 0 || gY >= y) throw new Error("寬限期年數須小於總貸款年期。");
+
+  const totalMonths = y * 12;
+  const graceMonths = gY * 12;
+  const repayMonths = totalMonths - graceMonths;
+  const r = rAnnual / 100 / 12;
+  const isEqualPrincipal = method === "equal_principal";
+
+  let balance = P;
+  let totalInterest = 0;
+  let totalPaid = 0;
+  const schedule = [];
+
+  // 預先計算本息平均（寬限期後）固定月付金
+  let fixedPayment = 0;
+  if (!isEqualPrincipal) {
+    if (r === 0) {
+      fixedPayment = P / repayMonths;
+    } else {
+      const factor = (1 + r) ** repayMonths;
+      fixedPayment = (P * r * factor) / (factor - 1);
+    }
+  }
+  const fixedPrincipal = P / repayMonths;
+
+  for (let m = 1; m <= totalMonths; m++) {
+    const interest = balance * r;
+    let princPaid = 0;
+    let payment = 0;
+    if (m <= graceMonths) {
+      princPaid = 0;
+      payment = interest;
+    } else if (isEqualPrincipal) {
+      princPaid = m === totalMonths ? balance : Math.min(balance, fixedPrincipal);
+      payment = princPaid + interest;
+    } else {
+      if (m === totalMonths) {
+        princPaid = balance;
+        payment = princPaid + interest;
+      } else {
+        payment = fixedPayment;
+        princPaid = Math.min(balance, Math.max(0, payment - interest));
+      }
+    }
+    balance = Math.max(0, balance - princPaid);
+    totalInterest += interest;
+    totalPaid += payment;
+    schedule.push({
+      month: m,
+      payment: Math.round(payment),
+      principal: Math.round(princPaid),
+      interest: Math.round(interest),
+      balance: Math.round(balance),
+    });
+  }
+
+  const graceMonthly = graceMonths > 0 ? schedule[0].payment : 0;
+  const firstRepayMonthly = schedule[graceMonths]?.payment || 0;
+  const lastRepayMonthly = schedule[schedule.length - 1]?.payment || 0;
+
+  return {
+    method: isEqualPrincipal ? "equal_principal" : "equal_payment",
+    principal: Math.round(P),
+    annualRatePct: rAnnual,
+    totalMonths,
+    graceMonths,
+    graceMonthly,
+    firstRepayMonthly,
+    lastRepayMonthly,
+    totalInterest: Math.round(totalInterest),
+    totalPaid: Math.round(totalPaid),
+    schedule,
+  };
+}
+
+export function buildLoanScheduleCsv(res) {
+  const lines = ["\uFEFF期數(月),本期應繳總額,償還本金,支付利息,剩餘本金"];
+  for (const row of res.schedule || []) {
+    lines.push(`${row.month},${row.payment},${row.principal},${row.interest},${row.balance}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function computeCompoundGrowth({
+  initial = 100_000,
+  monthlyAdd = 10_000,
+  annualRatePct = 7,
+  years = 20,
+} = {}) {
+  const p0 = Number(initial || 0);
+  const add = Number(monthlyAdd || 0);
+  const rate = Number(annualRatePct || 0);
+  const y = Math.trunc(Number(years || 0));
+  if (!Number.isFinite(p0) || p0 < 0) throw new Error("初始本金不可為負數。");
+  if (!Number.isFinite(add) || add < 0) throw new Error("每月定期投入不可為負數。");
+  if (!Number.isFinite(rate) || rate < -50 || rate > 100) throw new Error("預期年化報酬率須介於 -50% 至 100%。");
+  if (!Number.isFinite(y) || y < 1 || y > 80) throw new Error("投資年數須介於 1 至 80 年。");
+
+  const r = rate / 100 / 12;
+  let bal = p0;
+  const months = y * 12;
+  for (let m = 1; m <= months; m++) {
+    bal = bal * (1 + r) + add;
+  }
+  const totalContributed = p0 + add * months;
+  const totalGain = bal - totalContributed;
+  const roiPct = totalContributed > 0 ? (totalGain / totalContributed) * 100 : 0;
+  return {
+    finalAmount: Math.round(bal),
+    totalContributed: Math.round(totalContributed),
+    totalGain: Math.round(totalGain),
+    roiPct: Number(roiPct.toFixed(2)),
+    years: y,
+  };
+}

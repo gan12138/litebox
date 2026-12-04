@@ -3005,6 +3005,39 @@ export function computeVideoSpatialPlan(vw, vh, opts = {}) {
   };
 }
 
+/**
+ * 計算圓形／圓角頭像與貼紙外環裁切幾何（0% VPS，支援縮放與中心位移，保證不露黑邊）。
+ */
+export function computeAvatarCropMetrics(srcW, srcH, opts = {}) {
+  const w = Math.max(1, Math.round(Number(srcW) || 1));
+  const h = Math.max(1, Math.round(Number(srcH) || 1));
+  const outSize = Math.max(128, Math.min(2048, Math.round(Number(opts.size) || 512)));
+  const zoom = Math.max(1.0, Math.min(3.0, Number(opts.zoom) || 1.0));
+  const offXPct = Math.max(0, Math.min(100, Number(opts.offsetXPct ?? 50))) / 100;
+  const offYPct = Math.max(0, Math.min(100, Number(opts.offsetYPct ?? 50))) / 100;
+  const radiusPct = Math.max(0, Math.min(50, Number(opts.radiusPct ?? 50)));
+  const ringWidth = Math.max(0, Math.min(Math.round(outSize * 0.12), Math.round(Number(opts.ringWidth) || 0)));
+
+  const baseSide = Math.min(w, h);
+  const cropSide = Math.max(1, Math.round(baseSide / zoom));
+  const maxSx = Math.max(0, w - cropSide);
+  const maxSy = Math.max(0, h - cropSide);
+  const sx = Math.round(maxSx * offXPct);
+  const sy = Math.round(maxSy * offYPct);
+  const cornerRadiusPx = Number(((outSize * radiusPct) / 100).toFixed(2));
+  return {
+    outSize,
+    sx,
+    sy,
+    sw: cropSide,
+    sh: cropSide,
+    radiusPct,
+    cornerRadiusPx,
+    ringWidth,
+    innerSize: Math.max(16, outSize - ringWidth * 2),
+  };
+}
+
 function _drawVideoFrameWithPlan(dstCtx, video, plan, dx, dy, dw, dh, stageCanvas) {
   if (!plan.needsStage) {
     dstCtx.drawImage(video, plan.crop.sx, plan.crop.sy, plan.crop.sw, plan.crop.sh, dx, dy, dw, dh);

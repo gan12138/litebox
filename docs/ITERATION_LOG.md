@@ -1677,6 +1677,23 @@
   4. **自動化驗證（`tests/test_stage101_unit_conv_and_http_curl.py`）**：於 JSC 實測臺灣坪／臺斤／絕對零度換算、多行 cURL 解析與 `ast.parse()` 驗證生成的 Python `httpx` 語法合法，並由 Stage 43 重複 ID 守衛即時攔截並修正 `#tb-uc-unit` 撞名問題。
 - **驗證結果**：18/18 測試通過（0.71s）。
 
+---
+
+## Stage 102：本地零算力百寶箱擴充至 54 項（#53 房貸攤還表 CSV 與複利試算＋#54 圓形／圓角頭像貼紙裁切器）
+
+- **時間**：2026-12-05 07:54 (+08:00)
+- **備份分支**：`backup/stage-102-loan-calc-and-avatar-crop`
+- **目標**：將瀏覽器本地零算力百寶箱推進至 **54 項**（全站累積 **40 項 PDF 瑞士刀＋54 項零算力百寶箱＝94 項專精工具**），滿足私密房貸試算與社群圓形頭像／貼紙製作兩大高頻日常需求，0% VPS 算力。
+- **核心變更**：
+  1. **#53 離線房貸攤還表 CSV 與定期定額複利試算（`loan-calc`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `computeLoanSchedule()`（支援寬限期 0–5 年、本息平均 vs 本金平均即時省息差額對比與 0% 零利率分期）、`buildLoanScheduleCsv()`（UTF-8 BOM Excel 無亂碼完整每期明細匯出）與 `computeCompoundGrowth()` 定期定額複利成長試算。
+  2. **#54 離線圓形／圓角頭像與貼紙外環裁切器（`avatar-crop`）（`static/local-engines.js`, `static/toolbox.js`）**：
+     - 新增零 DOM 幾何函式 `computeAvatarCropMetrics()`，支援 0–50% 圓角、256/512/1024 px 輸出、縮放平移、貼紙純白／鈷藍／彩虹漸層外環，並於 `pagehide` 自動釋放 `ImageBitmap`、`releaseCanvas()` 回收離屏畫布，人臉照片絕不上傳且輸出自動抹除 EXIF。
+  3. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 54 項，升級至 `litebox-shell-v74`（`app.js?v=70`, `local-engines.js?v=25`, `toolbox.js?v=43`, `text-tools.js?v=22`）。
+  4. **自動化驗證（`tests/test_stage102_loan_calc_and_avatar_crop.py`）**：於 JSC 驗證 1000 萬／2.4%／3 年寬限期月息精準度、本金平均必低於本息平均總息、0% 利率與 UTF-8 BOM CSV、複利計算及圓角外環裁切幾何，同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：17/17 測試通過（0.71s）。
+
+
 
 
 
