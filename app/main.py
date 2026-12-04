@@ -1177,6 +1177,8 @@ async def create_pdf_tool_job(
     image_dpi: int = Form(144),
     stamp_position: str = Form("bottom-right"),
     stamp_scale: float = Form(0.24),
+    redact_terms: str = Form(""),
+    redact_auto_pii: bool = Form(False),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1382,6 +1384,8 @@ async def create_pdf_tool_job(
                 "image_dpi": int(image_dpi or 144),
                 "stamp_position": stamp_position.strip(),
                 "stamp_scale": float(stamp_scale or 0.24),
+                "redact_terms": redact_terms.strip()[:600],
+                "redact_auto_pii": bool(redact_auto_pii),
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)

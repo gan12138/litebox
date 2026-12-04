@@ -706,11 +706,12 @@ class SerialJobQueue:
                         pass
             finally:
                 job.unregister_process()
-                # 任務結束立刻抹除記憶體中的外部 API Key 與 PDF 密碼，絕不殘留
+                # 任務結束立刻抹除記憶體中的外部 API Key、PDF 密碼與個資塗黑關鍵字，絕不殘留
                 extra_paths: list[Path] = []
                 if job.options:
                     job.options.pop("llm_config", None)
                     job.options.pop("pdf_password", None)
+                    job.options.pop("redact_terms", None)
                     extra_paths = [Path(p) for p in (job.options.pop("extra_input_paths", None) or [])]
                 # 轉檔完立刻刪除所有原始上傳檔，直接省下 50% 以上暫存空間！
                 for src_p in [job.input_path, *extra_paths]:

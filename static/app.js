@@ -1092,7 +1092,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=15");
+        const mod = await import("./toolbox.js?v=16");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2564,6 +2564,7 @@ function syncPdfToolUi() {
       "grayscale",
       "flatten_text",
       "sign_stamp",
+      "redact_text",
       "to_image",
       "to_images_zip",
       "extract_images",
@@ -2578,6 +2579,7 @@ function syncPdfToolUi() {
   $("#pt-opt-enc-perms")?.classList.toggle("hidden", tool !== "encrypt");
   $("#pt-opt-img-fmt").classList.toggle("hidden", !["to_image", "to_images_zip"].includes(tool));
   $("#pt-opt-stamp")?.classList.toggle("hidden", tool !== "sign_stamp");
+  $("#pt-opt-redact")?.classList.toggle("hidden", tool !== "redact_text");
 
   if (tool === "encrypt") $("#pt-pass-label").textContent = "設定加密密碼（AES-256，3–64 字元，處理完即從記憶體抹除）";
   else if (tool === "decrypt") $("#pt-pass-label").textContent = "輸入此 PDF 目前的開啟密碼";
@@ -2797,6 +2799,10 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   fd.append("allow_copy", $("#pt-allow-copy")?.checked !== false ? "true" : "false");
   fd.append("image_format", $("#pt-img-format")?.value || "jpg");
   fd.append("image_dpi", $("#pt-img-dpi")?.value || "144");
+  if (tool === "redact_text") {
+    fd.append("redact_terms", $("#pt-redact-terms")?.value.trim() || "");
+    fd.append("redact_auto_pii", $("#pt-redact-pii")?.checked ? "true" : "false");
+  }
 
   try {
     const res = await apiFetch("/api/pdf-tools", { method: "POST", body: fd });

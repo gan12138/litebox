@@ -924,3 +924,67 @@ export function buildFaviconKitMeta(appName = "My Web App", themeColor = "#1D4ED
   ].join("\n");
   return { manifestJson, headHtml };
 }
+
+// === 純 JS 零上傳文字／日誌個資與 API Key 一鍵脫敏器（0% VPS CPU，零 DOM，可測試） ===
+export function redactSensitiveText(rawText, opts = {}) {
+  let out = String(rawText ?? "");
+  const counts = { secrets: 0, email: 0, phone: 0, twId: 0, card: 0, ip: 0, custom: 0 };
+
+  const applyRule = (re, tag, key) => {
+    out = out.replace(re, () => {
+      counts[key]++;
+      return tag;
+    });
+  };
+
+  if (opts.secrets !== false) {
+    // 常見雲端與 AI 金鑰前綴（OpenAI sk-/sk-proj-、Google AIza、GitHub ghp_/gho_、AWS AKIA、Bearer Token）
+    applyRule(/\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g, "[API_KEY_REDACTED]", "secrets");
+    out = out.replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi, (_, pfx) => {
+      counts.secrets++;
+      return `${pfx}[TOKEN_REDACTED]`;
+    });
+  }
+
+  if (opts.email !== false) {
+    applyRule(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[EMAIL_REDACTED]", "email");
+  }
+
+  if (opts.phone !== false) {
+    // 臺灣手機 09xx-xxx-xxx 與帶區碼市話 02-xxxx-xxxx
+    applyRule(/\b09\d{2}[-\s]?\d{3}[-\s]?\d{3}\b/g, "[PHONE_REDACTED]", "phone");
+    applyRule(/\b0[2-8][-\s]?\d{3,4}[-\s]?\d{4}\b/g, "[PHONE_REDACTED]", "phone");
+  }
+
+  if (opts.twId !== false) {
+    applyRule(/\b[A-Z][1289]\d{8}\b/g, "[TW_ID_REDACTED]", "twId");
+  }
+
+  if (opts.card !== false) {
+    applyRule(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, "[CARD_REDACTED]", "card");
+  }
+
+  if (opts.ip) {
+    applyRule(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, "[IP_REDACTED]", "ip");
+  }
+
+  const customRaw = String(opts.customTerms || "");
+  if (customRaw.trim()) {
+    const terms = customRaw
+      .split(/[,，\n\r;；]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2)
+      .slice(0, 30);
+    for (const term of terms) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(escaped, "gi");
+      out = out.replace(re, () => {
+        counts.custom++;
+        return "[REDACTED]";
+      });
+    }
+  }
+
+  const totalRedacted = Object.values(counts).reduce((a, b) => a + b, 0);
+  return { output: out, totalRedacted, counts };
+}

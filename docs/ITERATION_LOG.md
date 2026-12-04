@@ -608,6 +608,21 @@
   4. **自動化驗證（`tests/test_stage38_pdf_sign_stamp.py`）**：實測透明留白簽名自動裁切、預設僅蓋最後一頁（前頁零改動、保留向量文字）、`all` 全頁蓋印與非法檔案型別 400 攔截。
 - **驗證結果**：12/12 測試通過（1.49s）。
 
+---
+
+## Stage 39：PDF 敏感字詞永久塗黑銷毀（第 22 項）＋零算力文字／API Key 個資脫敏器（第 26 項）
+
+- **時間**：2026-12-05 04:46 (+08:00)
+- **備份分支**：`backup/stage-39-pdf-redact-pii-mask`
+- **目標**：打造跨文件與文字的雙重隱私防線——真正從 PDF 底層串流銷毀敏感字元（杜絕黑框蓋字仍可複製的常見外洩風險），並提供零上傳 AI 提問前文字／日誌個資脫敏工具。
+- **核心變更**：
+  1. **PDF 瑞士刀第 22 項「敏感字詞塗黑（`redact_text`）」（`app/converters/pdf_tools.py`, `app/main.py`, `app/queue_manager.py`, `static/index.html`, `static/app.js`）**：支援自訂最多 30 組關鍵字與一鍵自動偵測臺灣手機／Email／身分證字號，呼叫 PyMuPDF `add_redact_annot` ＋ `apply_redactions(images=PDF_REDACT_IMAGE_NONE)` 永久移除底層字元並覆蓋黑條；任務結束立即從記憶體抹除 `redact_terms`。
+  2. **本地百寶箱第 26 項「文字個資脫敏器（`pii-mask`）」（`static/text-tools.js`, `static/toolbox.js`）**：純 JS 零上傳即時遮蔽 OpenAI / Google / GitHub / AWS API Key、Bearer Token、Email、臺灣手機與市話、身分證字號、信用卡號、IPv4 與自訂敏感詞（0% VPS CPU）。
+  3. **快取版本同步（`static/sw.js`, `static/manifest.json`）**：更新至 `litebox-shell-v35`（`app.js?v=33`, `toolbox.js?v=16`, `text-tools.js?v=5`）。
+  4. **自動化驗證（`tests/test_stage39_pdf_redaction_and_pii_mask.py`）**：實測 PDF 塗黑後底層 `get_text` 徹底查無敏感字元且記憶體已清空，並於 JSC 驗證 8 類個資與金鑰零洩漏遮蔽。
+- **驗證結果**：13/13 測試通過（1.46s）。
+
+
 
 
 

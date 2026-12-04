@@ -42,10 +42,11 @@ import {
   jsonToCsv,
   parseSubtitles,
   parseUrlQuery,
+  redactSensitiveText,
   renderMarkdownSafeHtml,
   safeTestRegex,
   shiftSubtitles,
-} from "./text-tools.js?v=4";
+} from "./text-tools.js?v=5";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -160,15 +161,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 25 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 26 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 25 項工具（例：GIF、音訊合併、調色、馬賽克、Favicon、JWT）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 26 項工具（例：個資脫敏、GIF、音訊合併、馬賽克、Favicon、JWT）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (25)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (26)</button>
         <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
@@ -199,6 +200,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="csv-diff" data-tb-cat="doc" data-tb-kw="csv json 文字 比對 diff 字數 統計">CSV / 文字比對</button>
       <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
+      <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
       <button type="button" class="tb-tab" data-tb="quick-util" data-tb-cat="dev" data-tb-kw="密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl">密碼・時間・色碼</button>
       <button type="button" class="tb-tab" data-tb="dev-kit" data-tb-cat="dev" data-tb-kw="jwt token url 參數 cron 排程 regex 正規">JWT・URL・Cron・Regex</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
@@ -992,6 +994,28 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-am-list" class="tb-mini-list empty-state" style="margin-top:8px;">尚未加入音檔，可一次選多段錄音並調整先後順序（0% VPS CPU）。</div>
       <audio id="tb-am-player" controls class="hidden" style="width:100%; margin-top:8px; height:36px;"></audio>
+    </div>
+
+    <!-- 26. 純文字／日誌個資與 API Key 一鍵脫敏器（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="pii-mask">
+      <div class="tb-controls-row">
+        <label class="inline-check"><input type="checkbox" id="tb-pii-sec" checked /><span>API Key / Bearer</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-pii-email" checked /><span>Email</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-pii-phone" checked /><span>臺灣手機／市話</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-pii-twid" checked /><span>身分證字號</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-pii-card" checked /><span>信用卡號</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-pii-ip" /><span>IPv4 位址</span></label>
+      </div>
+      <div class="tb-controls-row" style="margin-top:6px;">
+        <input id="tb-pii-custom" type="text" class="text-input" style="flex:1; min-width:200px;" placeholder="選填：自訂敏感詞（逗號分隔，例：王小明, 機密專案代號）" />
+        <button type="button" id="tb-pii-run" class="btn btn-primary btn-sm">一鍵本地脫敏</button>
+        <button type="button" id="tb-pii-copy" class="btn btn-subtle btn-sm">複製脫敏結果</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-pii-in" rows="8" class="text-input mono" style="width:100%; resize:vertical;" placeholder="貼上要丟給 AI 或外部分享的日誌／合約／客戶資料（全程不離開本機瀏覽器）…">聯絡人：王小明，手機 0912-345-678，Email：ming@example.com，身分證 A123456789，金鑰 sk-proj-AbCdEf1234567890XYZ</textarea>
+        <textarea id="tb-pii-out" rows="8" class="text-input mono" style="width:100%; resize:vertical;" readonly placeholder="脫敏後的安全文字將顯示於此…"></textarea>
+      </div>
+      <div id="tb-pii-status" class="tb-hint" style="margin-top:6px;">貼上後點擊「一鍵本地脫敏」，適合在丟給 AI 或提交錯誤回報前快速遮蔽個資與金鑰（0% VPS）。</div>
     </div>
   `;
 
@@ -3428,4 +3452,33 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       amRunBtn.disabled = amFiles.length < 2;
     }
   });
+
+  // === 工具 26：純文字／日誌個資與 API Key 一鍵脫敏器（0% VPS CPU） ===
+  const piiIn = container.querySelector("#tb-pii-in");
+  const piiOut = container.querySelector("#tb-pii-out");
+  const piiStatus = container.querySelector("#tb-pii-status");
+  const runPiiMask = () => {
+    const res = redactSensitiveText(piiIn.value, {
+      secrets: container.querySelector("#tb-pii-sec").checked,
+      email: container.querySelector("#tb-pii-email").checked,
+      phone: container.querySelector("#tb-pii-phone").checked,
+      twId: container.querySelector("#tb-pii-twid").checked,
+      card: container.querySelector("#tb-pii-card").checked,
+      ip: container.querySelector("#tb-pii-ip").checked,
+      customTerms: container.querySelector("#tb-pii-custom").value,
+    });
+    piiOut.value = res.output;
+    piiStatus.textContent = `已於本地遮蔽共 ${res.totalRedacted} 處敏感資訊（金鑰 ${res.counts.secrets} · Email ${res.counts.email} · 電話 ${res.counts.phone} · 身分證 ${res.counts.twId} · 卡號 ${res.counts.card} · IP ${res.counts.ip} · 自訂 ${res.counts.custom}）`;
+  };
+  container.querySelector("#tb-pii-run").addEventListener("click", runPiiMask);
+  container.querySelector("#tb-pii-copy").addEventListener("click", async () => {
+    if (!piiOut.value) runPiiMask();
+    try {
+      await navigator.clipboard.writeText(piiOut.value);
+      showToast("已複製脫敏後的安全文字");
+    } catch {
+      showToast("無法寫入剪貼簿，請手動全選複製。", true);
+    }
+  });
+  runPiiMask();
 }

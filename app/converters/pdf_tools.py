@@ -16,6 +16,7 @@ from __future__ import annotations
 import difflib
 import io
 import math
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ VALID_PDF_TOOLS = (
     "encrypt",
     "decrypt",
     "sign_stamp",
+    "redact_text",
     "to_image",
     "to_images_zip",
     "extract_images",
@@ -930,6 +932,85 @@ def _tool_sign_stamp(
         doc.close()
 
 
+_PII_PATTERNS = (
+    re.compile(r"\b09\d{2}[-\s]?\d{3}[-\s]?\d{3}\b"),
+    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"\b[A-Z][1289]\d{8}\b"),
+)
+
+
+def _tool_redact_text(
+    src_path: Path,
+    output_path: Path,
+    redact_terms: str,
+    auto_pii: bool,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """真正從 PDF 底層文字串流永久銷毀敏感字詞與個資並覆蓋黑條（不可複製還原）。"""
+    raw_tokens = re.split(r"[,，\n\r;；]+", redact_terms or "")
+    keywords: list[str] = []
+    seen_kw: set[str] = set()
+    for tok in raw_tokens:
+        cleaned = tok.strip()
+        if len(cleaned) >= 2 and cleaned.lower() not in seen_kw:
+            seen_kw.add(cleaned.lower())
+            keywords.append(cleaned)
+            if len(keywords) >= 30:
+                break
+
+    if not keywords and not auto_pii:
+        raise ValueError("請至少輸入 1 組長度 ≥ 2 字元的塗黑關鍵字，或勾選「自動偵測手機／Email／身分證字號」。")
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面。")
+        indices = parse_page_spec(page_range, total)
+        hit_count = 0
+        touched_pages = 0
+
+        for idx_i, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            page_targets = list(keywords)
+            if auto_pii:
+                page_text = page.get_text("text") or ""
+                for pat in _PII_PATTERNS:
+                    for m in pat.findall(page_text):
+                        if m and m not in page_targets:
+                            page_targets.append(m)
+
+            page_hits = 0
+            for term in page_targets:
+                rects = page.search_for(term)
+                for r in rects:
+                    page.add_redact_annot(r, fill=(0.06, 0.08, 0.12))
+                    page_hits += 1
+
+            if page_hits > 0:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+                hit_count += page_hits
+                touched_pages += 1
+            job.progress_pct = min(95, max(5, int(((idx_i + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        if hit_count == 0:
+            return (
+                "PyMuPDF 永久個資塗黑引擎",
+                f"已掃描 {len(indices)} 頁，未比對到符合的內嵌文字（掃描圖片型 PDF 建議先轉 Word 或用馬賽克工具）",
+            )
+        return (
+            "PyMuPDF 永久個資塗黑引擎",
+            f"已於 {touched_pages} 頁永久銷毀 {hit_count} 處敏感文字並覆蓋黑條（底層字元已移除，無法複製還原）",
+        )
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1256,6 +1337,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "encrypt": "_protected",
         "decrypt": "_unlocked",
         "sign_stamp": "_signed",
+        "redact_text": "_redacted",
         "to_image": "_pages",
         "to_images_zip": "_pages_zip",
         "extract_images": "_images",
@@ -1358,6 +1440,16 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             page_range,
             str(opts.get("stamp_position") or "bottom-right"),
             float(opts.get("stamp_scale") or 0.24),
+            password,
+            job,
+        )
+    elif tool == "redact_text":
+        eng, note = _tool_redact_text(
+            job.input_path,
+            output_path,
+            str(opts.get("redact_terms") or ""),
+            bool(opts.get("redact_auto_pii", False)),
+            page_range,
             password,
             job,
         )

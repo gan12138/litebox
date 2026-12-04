@@ -429,7 +429,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (21)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (22)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security">安全與隱私</button>
@@ -453,6 +453,7 @@
         <button type="button" class="pdf-tool-btn" data-pdf-tool="encrypt" data-pdf-cat="security"><strong>AES-256 加密</strong><span>為 PDF 加上開啟密碼</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="decrypt" data-pdf-cat="security"><strong>解除密碼</strong><span>輸入原密碼移除保護</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="sign_stamp" data-pdf-cat="security"><strong>電子簽名 / 蓋章</strong><span>手寫透明簽名板或印章</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="redact_text" data-pdf-cat="security"><strong>敏感字詞塗黑</strong><span>永久抹除文字防複製外洩</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_image" data-pdf-cat="export"><strong>PDF 轉長圖</strong><span>最多 15 頁垂直拼接</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="to_images_zip" data-pdf-cat="export"><strong>逐頁轉圖打包</strong><span>最多 40 頁打包 ZIP</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="extract_images" data-pdf-cat="export"><strong>提取 PDF 原圖</strong><span>無損抽離內嵌照片</span></button>
@@ -571,6 +572,14 @@
           </div>
           <canvas id="pt-sign-canvas" width="440" height="136" style="max-width:100%; background:repeating-conic-gradient(rgba(148,163,184,0.14) 0% 25%, transparent 0% 50%) 50% / 14px 14px; border:1px dashed var(--border-strong, var(--border)); border-radius:8px; touch-action:none; cursor:crosshair; display:block;"></canvas>
         </div>
+        <div id="pt-opt-redact" class="form-field hidden" style="grid-column: 1 / -1;">
+          <label class="field-label" for="pt-redact-terms">永久塗黑關鍵字（以逗號或換行分隔，每詞至少 2 字元，處理完立刻從伺服器記憶體銷毀）</label>
+          <textarea id="pt-redact-terms" rows="2" class="text-input" placeholder="例如：王小明, 台北市信義區, 機密專案"></textarea>
+          <label class="inline-check" style="margin-top:6px;">
+            <input type="checkbox" id="pt-redact-pii" checked />
+            <span>同時自動偵測並永久抹除「臺灣手機號碼、Email、臺灣身分證字號」</span>
+          </label>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -659,6 +668,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=32"></script>
+  <script type="module" src="/static/app.js?v=33"></script>
 </body>
 </html>
