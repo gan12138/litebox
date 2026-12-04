@@ -1,7 +1,7 @@
 {
   "name": "輕匣 LiteBox — 文件・照片・語音・影片與本地零算力工具箱",
   "short_name": "輕匣 LiteBox",
-  "description": "專為 1C1G 低階 VPS 打造的極致輕量全能檔案轉換、壓縮、40 項 PDF 瑞士刀與 50 項瀏覽器本地零算力百寶箱",
+  "description": "專為 1C1G 低階 VPS 打造的極致輕量全能檔案轉換、壓縮、40 項 PDF 瑞士刀與 52 項瀏覽器本地零算力百寶箱",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#EEF2F6",
@@ -22,7 +22,7 @@
       "url": "/?tab=pdf-tools"
     },
     {
-      "name": "50 項本地零算力百寶箱",
+      "name": "52 項本地零算力百寶箱",
       "short_name": "本地百寶箱",
       "description": "證件照排版、馬賽克、GIF、ZIP、QR 等 100% 離線工具",
       "url": "/?tab=toolbox"

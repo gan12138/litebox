@@ -3690,3 +3690,288 @@ export function computeDescriptiveStats(rawValues, desiredBins = 0) {
     bins,
   };
 }
+
+// === 工具 #51：離線萬用單位換算引擎（長度／重量／面積含臺灣坪與臺斤／溫度／速度／體積，0% VPS） ===
+export const UNIT_GROUPS = {
+  length: {
+    label: "長度",
+    units: [
+      { id: "mm", name: "毫米 (mm)", factor: 0.001 },
+      { id: "cm", name: "公分 (cm)", factor: 0.01 },
+      { id: "m", name: "公尺 (m)", factor: 1 },
+      { id: "km", name: "公里 (km)", factor: 1000 },
+      { id: "in", name: "英吋 (in)", factor: 0.0254 },
+      { id: "ft", name: "英尺 (ft)", factor: 0.3048 },
+      { id: "tw_chi", name: "臺尺 (尺)", factor: 10 / 33 },
+      { id: "mi", name: "英里 (mi)", factor: 1609.344 },
+    ],
+  },
+  weight: {
+    label: "重量",
+    units: [
+      { id: "mg", name: "毫克 (mg)", factor: 0.000001 },
+      { id: "g", name: "公克 (g)", factor: 0.001 },
+      { id: "kg", name: "公斤 (kg)", factor: 1 },
+      { id: "tw_jin", name: "臺斤 (斤)", factor: 0.6 },
+      { id: "oz", name: "盎司 (oz)", factor: 0.028349523125 },
+      { id: "lb", name: "磅 (lb)", factor: 0.45359237 },
+      { id: "t", name: "公噸 (t)", factor: 1000 },
+    ],
+  },
+  area: {
+    label: "面積",
+    units: [
+      { id: "m2", name: "平方公尺 (m²)", factor: 1 },
+      { id: "ping", name: "臺灣坪 (坪)", factor: 400 / 121 },
+      { id: "ft2", name: "平方英尺 (ft²)", factor: 0.09290304 },
+      { id: "ha", name: "公頃 (ha)", factor: 10000 },
+      { id: "km2", name: "平方公里 (km²)", factor: 1000000 },
+    ],
+  },
+  temp: {
+    label: "溫度",
+    units: [
+      { id: "c", name: "攝氏 (°C)" },
+      { id: "f", name: "華氏 (°F)" },
+      { id: "k", name: "克氏絕對溫度 (K)" },
+    ],
+  },
+  speed: {
+    label: "速度",
+    units: [
+      { id: "mps", name: "公尺/秒 (m/s)", factor: 1 },
+      { id: "kmh", name: "公里/小時 (km/h)", factor: 1 / 3.6 },
+      { id: "mph", name: "英里/小時 (mph)", factor: 0.44704 },
+      { id: "knot", name: "節 (knot)", factor: 1852 / 3600 },
+    ],
+  },
+  volume: {
+    label: "體積容量",
+    units: [
+      { id: "ml", name: "毫升 (mL / cc)", factor: 0.001 },
+      { id: "l", name: "公升 (L)", factor: 1 },
+      { id: "cup", name: "美制量杯 (cup)", factor: 0.2365882365 },
+      { id: "floz", name: "美制液盎司 (fl oz)", factor: 0.0295735295625 },
+      { id: "gal", name: "美制加侖 (gal)", factor: 3.785411784 },
+    ],
+  },
+};
+
+export function convertUnitAll(groupKey, fromUnitId, rawVal) {
+  const grp = UNIT_GROUPS[groupKey];
+  if (!grp) throw new Error(`不支援的單位分類：${groupKey}`);
+  const val = Number(String(rawVal ?? "").trim().replace(/,/g, ""));
+  if (!Number.isFinite(val)) throw new Error("請輸入有效的數值。");
+
+  if (groupKey === "temp") {
+    let c;
+    if (fromUnitId === "c") c = val;
+    else if (fromUnitId === "f") c = ((val - 32) * 5) / 9;
+    else if (fromUnitId === "k") c = val - 273.15;
+    else throw new Error(`不支援的溫度單位：${fromUnitId}`);
+    if (c < -273.15001) throw new Error("溫度不可低於絕對零度（-273.15°C / 0 K）。");
+    const vals = { c, f: (c * 9) / 5 + 32, k: c + 273.15 };
+    return grp.units.map((u) => ({ id: u.id, name: u.name, value: Number(vals[u.id].toFixed(6)) }));
+  }
+
+  const src = grp.units.find((u) => u.id === fromUnitId);
+  if (!src) throw new Error(`不支援的來源單位：${fromUnitId}`);
+  const baseVal = val * src.factor;
+  return grp.units.map((u) => ({
+    id: u.id,
+    name: u.name,
+    value: Number((baseVal / u.factor).toPrecision(10)),
+  }));
+}
+
+// === 工具 #52：離線 cURL → JS fetch / Python httpx 轉換器＋HTTP 狀態碼速查（0% VPS） ===
+function _tokenizeShellArgs(raw) {
+  const cleaned = String(raw || "").replace(/\\\r?\n/g, " ").trim();
+  const tokens = [];
+  let cur = "";
+  let quote = null;
+  let hasToken = false;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < cleaned.length && ['"', "\\", "$", "`"].includes(cleaned[i + 1])) {
+        cur += cleaned[++i];
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+    } else if (ch === "\\" && i + 1 < cleaned.length) {
+      cur += cleaned[++i];
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+    } else {
+      cur += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) tokens.push(cur);
+  return tokens;
+}
+
+export function parseCurlCommand(rawCmd) {
+  const tokens = _tokenizeShellArgs(rawCmd);
+  if (!tokens.length) throw new Error("請貼入 cURL 指令（例如 curl -X POST https://api.example.com）。");
+  let idx = tokens[0].toLowerCase() === "curl" ? 1 : 0;
+  let method = "";
+  let url = "";
+  const headers = {};
+  const dataParts = [];
+  let basicAuth = "";
+
+  while (idx < tokens.length) {
+    const t = tokens[idx++];
+    if (t === "-X" || t === "--request") {
+      method = String(tokens[idx++] || "GET").toUpperCase();
+    } else if (t === "-H" || t === "--header") {
+      const hLine = String(tokens[idx++] || "");
+      const sep = hLine.indexOf(":");
+      if (sep > 0) {
+        headers[hLine.slice(0, sep).trim()] = hLine.slice(sep + 1).trim();
+      }
+    } else if (t === "-b" || t === "--cookie") {
+      headers["Cookie"] = String(tokens[idx++] || "");
+    } else if (t === "-A" || t === "--user-agent") {
+      headers["User-Agent"] = String(tokens[idx++] || "");
+    } else if (t === "-u" || t === "--user") {
+      basicAuth = String(tokens[idx++] || "");
+    } else if (["-d", "--data", "--data-raw", "--data-binary", "--data-urlencode"].includes(t)) {
+      dataParts.push(String(tokens[idx++] || ""));
+    } else if (t === "--url") {
+      url = String(tokens[idx++] || "");
+    } else if (t === "-G" || t === "--get") {
+      method = "GET";
+    } else if (t === "-I" || t === "--head") {
+      method = "HEAD";
+    } else if (t.startsWith("http://") || t.startsWith("https://")) {
+      url = t;
+    } else if (!t.startsWith("-") && !url && t.includes(".")) {
+      url = `https://${t}`;
+    }
+  }
+
+  if (!url) throw new Error("未在 cURL 指令中偵測到有效的目標網址（http:// 或 https://）。");
+  const body = dataParts.length ? dataParts.join("&") : null;
+  const finalMethod = method || (body !== null ? "POST" : "GET");
+  let jsonBody = null;
+  if (body !== null) {
+    try {
+      jsonBody = JSON.parse(body);
+    } catch {
+      jsonBody = null;
+    }
+  }
+  return { method: finalMethod, url, headers, body, jsonBody, basicAuth };
+}
+
+export function curlToFetchCode(parsed) {
+  const opts = { method: parsed.method };
+  const hdrs = { ...parsed.headers };
+  if (parsed.basicAuth && !Object.keys(hdrs).some((k) => k.toLowerCase() === "authorization")) {
+    hdrs["Authorization"] = `Basic <base64(${parsed.basicAuth})>`;
+  }
+  if (Object.keys(hdrs).length) opts.headers = hdrs;
+  const lines = [`const res = await fetch(${JSON.stringify(parsed.url)}, {`];
+  lines.push(`  method: ${JSON.stringify(opts.method)},`);
+  if (opts.headers) {
+    lines.push(`  headers: ${JSON.stringify(opts.headers, null, 2).replace(/\n/g, "\n  ")},`);
+  }
+  if (parsed.jsonBody !== null) {
+    lines.push(`  body: JSON.stringify(${JSON.stringify(parsed.jsonBody, null, 2).replace(/\n/g, "\n  ")}),`);
+  } else if (parsed.body !== null) {
+    lines.push(`  body: ${JSON.stringify(parsed.body)},`);
+  }
+  lines.push("});");
+  lines.push("const data = await res.json();");
+  lines.push("console.log(res.status, data);");
+  return lines.join("\n");
+}
+
+function _toPyLiteral(val, indent = 0) {
+  const pad = " ".repeat(indent);
+  if (val === null) return "None";
+  if (typeof val === "boolean") return val ? "True" : "False";
+  if (typeof val === "number") return String(val);
+  if (typeof val === "string") return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    if (!val.length) return "[]";
+    const items = val.map((x) => `${pad}  ${_toPyLiteral(x, indent + 2)}`);
+    return `[\n${items.join(",\n")}\n${pad}]`;
+  }
+  const entries = Object.entries(val);
+  if (!entries.length) return "{}";
+  const items = entries.map(([k, v]) => `${pad}  ${JSON.stringify(k)}: ${_toPyLiteral(v, indent + 2)}`);
+  return `{\n${items.join(",\n")}\n${pad}}`;
+}
+
+export function curlToPythonHttpxCode(parsed) {
+  const lines = ["import httpx", ""];
+  const args = [`    ${JSON.stringify(parsed.method)},`, `    ${JSON.stringify(parsed.url)},`];
+  if (Object.keys(parsed.headers).length) {
+    args.push(`    headers=${_toPyLiteral(parsed.headers, 4)},`);
+  }
+  if (parsed.basicAuth) {
+    const [u, ...rest] = parsed.basicAuth.split(":");
+    args.push(`    auth=(${JSON.stringify(u)}, ${JSON.stringify(rest.join(":"))}),`);
+  }
+  if (parsed.jsonBody !== null) {
+    args.push(`    json=${_toPyLiteral(parsed.jsonBody, 4)},`);
+  } else if (parsed.body !== null) {
+    args.push(`    content=${JSON.stringify(parsed.body)},`);
+  }
+  lines.push("resp = httpx.request(");
+  lines.push(...args);
+  lines.push("    timeout=30.0,");
+  lines.push(")");
+  lines.push("print(resp.status_code, resp.text)");
+  return lines.join("\n");
+}
+
+const _HTTP_REF_ENTRIES = [
+  { code: "200", title: "OK", desc: "請求成功，伺服器已回傳預期內容。" },
+  { code: "201", title: "Created", desc: "已成功建立新資源（常見於 POST 新增）。" },
+  { code: "202", title: "Accepted", desc: "已接受請求並進入背景佇列非同步處理（如 LiteBox 轉檔任務）。" },
+  { code: "204", title: "No Content", desc: "請求成功但無回應主體（常見於 DELETE）。" },
+  { code: "301", title: "Moved Permanently", desc: "永久重導向至新網址（會快取）。" },
+  { code: "302", title: "Found", desc: "暫時重導向。" },
+  { code: "304", title: "Not Modified", desc: "資源未變更，瀏覽器可直接沿用快取。" },
+  { code: "400", title: "Bad Request", desc: "參數格式錯誤或副檔名／檔案內容不合法。" },
+  { code: "401", title: "Unauthorized", desc: "未登入、Session 過期或 API Key 驗證失敗。" },
+  { code: "403", title: "Forbidden", desc: "已認證但權限不足（或 CSRF Origin 驗證失敗）。" },
+  { code: "404", title: "Not Found", desc: "找不到目標路由或資源（可能已過期刪除）。" },
+  { code: "413", title: "Payload Too Large", desc: "上傳檔案超過伺服器或反向代理（如 Nginx client_max_body_size）上限。" },
+  { code: "429", title: "Too Many Requests", desc: "觸發速率限制／限流或每日配額上限，請參考 Retry-After 標頭稍後重試。" },
+  { code: "500", title: "Internal Server Error", desc: "伺服器內部未預期例外。" },
+  { code: "502", title: "Bad Gateway", desc: "反向代理無法連線至上游服務或上游逾時崩潰。" },
+  { code: "503", title: "Service Unavailable", desc: "服務暫時過載、佇列滿載或記憶體保護觸發。" },
+  { code: "504", title: "Gateway Timeout", desc: "反向代理等待上游回應逾時（建議調高 proxy_read_timeout）。" },
+  { code: "507", title: "Insufficient Storage", desc: "伺服器可用磁碟空間或暫存容量不足。" },
+];
+
+export function searchHttpStatusRef(query = "") {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return _HTTP_REF_ENTRIES;
+  return _HTTP_REF_ENTRIES.filter(
+    (e) => e.code.includes(q) || e.title.toLowerCase().includes(q) || e.desc.toLowerCase().includes(q)
+  );
+}

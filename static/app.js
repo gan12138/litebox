@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=20";
+} from "./text-tools.js?v=21";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=41");
+        const mod = await import("./toolbox.js?v=42");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3259,6 +3259,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "invoice-gen", title: "離線報價／請款單列印", desc: "含 5% 營業稅自動計算與純淨 A4 列印 PDF／獨立 HTML 報價單", kw: "報價單 請款單 收據 發票 營業稅 5% 列印 pdf html quotation invoice" },
   { id: "zh-money", title: "金融大寫金額・羅馬數字", desc: "臺灣支票合約繁中壹貳參大寫、英文合約金額與羅馬數字雙向換算", kw: "支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman" },
   { id: "data-stats", title: "離線統計分析・直方圖", desc: "即時計算 Mean/Median/Std/IQR/P95/P99、離群值並匯出直方圖 PNG", kw: "統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析" },
+  { id: "unit-conv", title: "萬用單位換算（坪／臺斤）", desc: "長度、重量、面積（含臺灣坪與臺斤）、溫度、速度與體積全量即時換算", kw: "單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },
@@ -3273,6 +3274,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "color-wcag", title: "WCAG 對比度・漸層工坊", desc: "無障礙 AA/AAA 對比度檢測、一鍵自動修色與 CSS 線性／放射漸層產生", kw: "wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計" },
   { id: "net-chmod", title: "CIDR 子網路・chmod・進制", desc: "IPv4 CIDR 網段遮罩拆解、Linux chmod 權限與 BigInt 進制互轉", kw: "ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin" },
   { id: "tree-rename", title: "目錄樹・批次改名打包", desc: "一鍵生成專案 ASCII/Markdown 目錄樹，並可批次改名本機打包 ZIP", kw: "目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號" },
+  { id: "http-curl", title: "cURL 轉程式碼・HTTP 速查", desc: "將含 Token 的 cURL 離線轉成 JS fetch / Python httpx 並速查 HTTP 狀態碼", kw: "curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

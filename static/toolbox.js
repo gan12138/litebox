@@ -40,6 +40,7 @@ import {
 } from "./local-engines.js?v=24";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
+  UNIT_GROUPS,
   addBusinessDays,
   arabicToRoman,
   buildAsciiDirectoryTree,
@@ -66,8 +67,11 @@ import {
   convertIntegerBases,
   convertStorageBytes,
   convertTableToFormat,
+  convertUnitAll,
   copyTextSafe,
   csvToJson,
+  curlToFetchCode,
+  curlToPythonHttpxCode,
   decodeJwtLocal,
   diffCalendarDates,
   diffJsonSemantic,
@@ -87,6 +91,7 @@ import {
   jsonToTypeScript,
   numberToEnFinancial,
   numberToZhFinancial,
+  parseCurlCommand,
   parseDataUriMeta,
   parseDelimitedOrMarkdownTable,
   parseInvoiceItemLines,
@@ -98,11 +103,12 @@ import {
   renderMarkdownSafeHtml,
   romanToArabic,
   safeTestRegex,
+  searchHttpStatusRef,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=20";
+} from "./text-tools.js?v=21";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -217,15 +223,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 50 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 52 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 50 項工具（例：支票大寫、統計直方圖、報價單、目錄樹、批次改名、CIDR、手寫簽名、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 52 項工具（例：坪數換算、臺斤、cURL 轉 fetch、支票大寫、統計直方圖、報價單、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (50)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (52)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -271,6 +277,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="invoice-gen" data-tb-cat="doc" data-tb-kw="報價單 請款單 收據 發票 營業稅 5% 列印 pdf html quotation invoice">離線報價／請款單列印</button>
       <button type="button" class="tb-tab" data-tb="zh-money" data-tb-cat="doc" data-tb-kw="支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman">金融大寫金額・羅馬數字</button>
       <button type="button" class="tb-tab" data-tb="data-stats" data-tb-cat="doc" data-tb-kw="統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析">離線統計分析・直方圖</button>
+      <button type="button" class="tb-tab" data-tb="unit-conv" data-tb-cat="doc" data-tb-kw="單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖">萬用單位換算（坪／臺斤）</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -285,6 +292,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="color-wcag" data-tb-cat="dev" data-tb-kw="wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計">WCAG 對比度・漸層工坊</button>
       <button type="button" class="tb-tab" data-tb="net-chmod" data-tb-cat="dev" data-tb-kw="ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin">CIDR 子網路・chmod・進制</button>
       <button type="button" class="tb-tab" data-tb="tree-rename" data-tb-cat="dev" data-tb-kw="目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號">目錄樹・批次改名打包</button>
+      <button type="button" class="tb-tab" data-tb="http-curl" data-tb-cat="dev" data-tb-kw="curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查">cURL 轉程式碼・HTTP 速查</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1795,6 +1803,51 @@ README.md</textarea>
       <div class="tb-preview-box" style="margin-top:8px; background:var(--bg-recessed);">
         <canvas id="tb-st-canvas" width="720" height="280" style="max-width:100%; height:auto; display:block;"></canvas>
       </div>
+    </div>
+
+    <!-- 51. 離線萬用單位換算器（含臺灣坪與臺斤，即時全量對照） -->
+    <div class="tb-pane hidden" data-tb-pane="unit-conv">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <select id="tb-uconv-group" class="select-input select-sm" aria-label="單位分類">
+          <option value="area" selected>面積（坪 / m² / ft² / 公頃）</option>
+          <option value="weight">重量（臺斤 / kg / g / lb / oz）</option>
+          <option value="length">長度（mm / cm / m / 臺尺 / inch / ft / mi）</option>
+          <option value="temp">溫度（°C / °F / K）</option>
+          <option value="speed">速度（km/h / m/s / mph / knot）</option>
+          <option value="volume">體積容量（mL / L / cup / fl oz / gal）</option>
+        </select>
+        <input type="text" id="tb-uconv-val" class="text-input mono" style="width:140px;" value="30" aria-label="輸入數值" />
+        <select id="tb-uconv-unit" class="select-input select-sm" aria-label="來源單位"></select>
+        <button type="button" id="tb-uconv-copy" class="btn btn-subtle btn-sm">複製完整對照表</button>
+      </div>
+      <div id="tb-uconv-grid" class="mono" style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:8px;"></div>
+    </div>
+
+    <!-- 52. 離線 cURL 轉 JS fetch / Python httpx 程式碼＋HTTP 狀態碼速查 -->
+    <div class="tb-pane hidden" data-tb-pane="http-curl">
+      <div class="form-field">
+        <label class="field-label" for="tb-curl-in">貼入 cURL 指令（內含 Authorization / Cookie 皆 100% 留在本機，絕不上傳）</label>
+        <textarea id="tb-curl-in" class="text-input mono" rows="4" style="font-size:12px;">curl -X POST 'https://api.example.com/v1/jobs' \
+  -H 'Authorization: Bearer demo-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"compress","quality":80}'</textarea>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <select id="tb-curl-lang" class="select-input select-sm" aria-label="目標語言">
+          <option value="fetch" selected>JavaScript (fetch API)</option>
+          <option value="httpx">Python (httpx)</option>
+        </select>
+        <button type="button" id="tb-curl-copy" class="btn btn-primary btn-sm">複製轉換程式碼</button>
+        <span id="tb-curl-meta" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+      </div>
+      <textarea id="tb-curl-out" class="text-input mono" rows="7" style="margin-top:8px; font-size:12px;" readonly></textarea>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">HTTP 狀態碼速查</strong>
+        <input type="search" id="tb-http-q" class="text-input" style="flex:1; min-width:180px;" placeholder="輸入狀態碼或關鍵字（例：413、429、503、限流、快取）…" aria-label="搜尋 HTTP 狀態碼" />
+      </div>
+      <div id="tb-http-list" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; max-height:175px; overflow:auto; line-height:1.75;"></div>
     </div>
   `;
 
@@ -6218,6 +6271,85 @@ README.md</textarea>
     }, "image/png");
   });
   renderStats();
+
+  // === 工具 51：離線萬用單位換算器（含臺灣坪與臺斤，0% VPS） ===
+  const ucGroup = container.querySelector("#tb-uconv-group");
+  const ucVal = container.querySelector("#tb-uconv-val");
+  const ucUnit = container.querySelector("#tb-uconv-unit");
+  const ucGrid = container.querySelector("#tb-uconv-grid");
+  let lastUcSummary = "";
+
+  const populateUnitOptions = () => {
+    const grp = UNIT_GROUPS[ucGroup.value] || UNIT_GROUPS.area;
+    ucUnit.innerHTML = grp.units
+      .map((u, i) => `<option value="${esc(u.id)}"${i === 1 ? " selected" : ""}>${esc(u.name)}</option>`)
+      .join("");
+  };
+  const renderUnitConv = () => {
+    try {
+      const rows = convertUnitAll(ucGroup.value, ucUnit.value, ucVal.value);
+      lastUcSummary = rows.map((r) => `${r.name}: ${r.value}`).join("\n");
+      ucGrid.innerHTML = rows
+        .map(
+          (r) =>
+            `<div style="padding:9px 11px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed);">` +
+            `<div style="font-size:11px; color:var(--ink-muted);">${esc(r.name)}</div>` +
+            `<div style="font-size:15px; font-weight:700; color:var(--ink-primary); margin-top:2px;">${esc(r.value)}</div></div>`
+        )
+        .join("");
+    } catch (err) {
+      lastUcSummary = "";
+      ucGrid.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  populateUnitOptions();
+  ucGroup.addEventListener("change", () => {
+    populateUnitOptions();
+    renderUnitConv();
+  });
+  ucVal.addEventListener("input", renderUnitConv);
+  ucUnit.addEventListener("change", renderUnitConv);
+  container.querySelector("#tb-uconv-copy").addEventListener("click", async () => {
+    if (!lastUcSummary) return;
+    const ok = await copyTextSafe(lastUcSummary);
+    showToast(ok ? "已複製單位換算對照表" : "無法寫入剪貼簿", !ok);
+  });
+  renderUnitConv();
+
+  // === 工具 52：離線 cURL 轉 JS fetch / Python httpx＋HTTP 狀態碼速查（0% VPS） ===
+  const curlIn = container.querySelector("#tb-curl-in");
+  const curlLang = container.querySelector("#tb-curl-lang");
+  const curlOut = container.querySelector("#tb-curl-out");
+  const curlMeta = container.querySelector("#tb-curl-meta");
+  const renderCurlConv = () => {
+    try {
+      const parsed = parseCurlCommand(curlIn.value);
+      curlOut.value = curlLang.value === "httpx" ? curlToPythonHttpxCode(parsed) : curlToFetchCode(parsed);
+      const hCnt = Object.keys(parsed.headers).length;
+      curlMeta.textContent = `${parsed.method} · ${hCnt} 個標頭${parsed.jsonBody !== null ? " · JSON Body" : parsed.body !== null ? " · Raw Body" : ""}`;
+    } catch (err) {
+      curlOut.value = `// ${err.message || "無法解析 cURL 指令"}`;
+      curlMeta.textContent = "";
+    }
+  };
+  curlIn.addEventListener("input", renderCurlConv);
+  curlLang.addEventListener("change", renderCurlConv);
+  container.querySelector("#tb-curl-copy").addEventListener("click", async () => {
+    const ok = await copyTextSafe(curlOut.value);
+    showToast(ok ? "已複製轉換後程式碼" : "無法寫入剪貼簿", !ok);
+  });
+  renderCurlConv();
+
+  const httpQ = container.querySelector("#tb-http-q");
+  const httpList = container.querySelector("#tb-http-list");
+  const renderHttpRef = () => {
+    const hits = searchHttpStatusRef(httpQ.value);
+    httpList.innerHTML = hits.length
+      ? hits.map((h) => `<div><strong>${esc(h.code)} ${esc(h.title)}</strong> — ${esc(h.desc)}</div>`).join("")
+      : `<span style="color:var(--ink-muted);">查無相符的 HTTP 狀態碼。</span>`;
+  };
+  httpQ.addEventListener("input", renderHttpRef);
+  renderHttpRef();
 
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {

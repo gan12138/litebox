@@ -1,14 +1,14 @@
-const CACHE_NAME = "litebox-shell-v72";
+const CACHE_NAME = "litebox-shell-v73";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css?v=17",
   "/static/theme.js?v=2",
-  "/static/app.js?v=68",
+  "/static/app.js?v=69",
   "/static/local-engines.js?v=24",
   "/static/gif-encoder.js?v=2",
   "/static/zip-reader.js?v=2",
-  "/static/toolbox.js?v=41",
-  "/static/text-tools.js?v=20",
+  "/static/toolbox.js?v=42",
+  "/static/text-tools.js?v=21",
   "/static/qr.js?v=2",
   "/manifest.json",
   "/icon.svg",

@@ -1661,6 +1661,23 @@
   3. **自動化驗證（`tests/test_stage100_dualstack_auth_and_cli_purge.py`）**：實測雙棧反代解析真實客戶端 IP 與 HTTPS 判定、動態 `Retry-After`、`litebox purge --json` 釋放暫存空間，以及 `snap#1%test.db` 特殊字元路徑完整備份還原。
 - **驗證結果**：13/13 測試通過（1.54s）。
 
+---
+
+## Stage 101：本地零算力百寶箱擴充至 52 項（#51 萬用單位換算含坪／臺斤＋#52 cURL 轉 JS fetch / Python httpx 與 HTTP 速查）
+
+- **時間**：2026-12-05 07:52 (+08:00)
+- **備份分支**：`backup/stage-101-unit-conv-and-http-curl`
+- **目標**：將瀏覽器本地零算力百寶箱推進至 **52 項**（全站累積 **40 項 PDF 瑞士刀＋52 項零算力百寶箱＝92 項專精工具**），滿足臺灣日常面積（坪）／重量（臺斤）全量換算與開發者含敏感憑證 cURL 離線轉程式碼需求，0% VPS 負擔。
+- **核心變更**：
+  1. **#51 萬用單位換算器（`unit-conv`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `UNIT_GROUPS` 與 `convertUnitAll()`，涵蓋面積（含臺灣 `坪 = 400/121 m²`）、重量（含 `臺斤 = 0.6 kg`）、長度（含 `臺尺 = 10/33 m`）、溫度（含絕對零度 `-273.15°C` 驗證）、速度與體積容量，輸入即時輸出該類別全量對照表並可一鍵複製。
+  2. **#52 離線 cURL 轉 JS `fetch()` / Python `httpx` 與 HTTP 狀態碼速查（`http-curl`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `parseCurlCommand()`（支援多行反斜線續行、單雙引號跳脫、`-H`/`-b`/`-u`/`-d`/`--data-raw`）、`curlToFetchCode()` 與 `curlToPythonHttpxCode()`（含敏感 Token／Cookie 絕不離機）；內建 18 組高頻 HTTP 狀態碼中英即時搜尋表（含 413/429/502/503/507）。
+  3. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 52 項，升級至 `litebox-shell-v73`（`app.js?v=69`, `toolbox.js?v=42`, `text-tools.js?v=21`）。
+  4. **自動化驗證（`tests/test_stage101_unit_conv_and_http_curl.py`）**：於 JSC 實測臺灣坪／臺斤／絕對零度換算、多行 cURL 解析與 `ast.parse()` 驗證生成的 Python `httpx` 語法合法，並由 Stage 43 重複 ID 守衛即時攔截並修正 `#tb-uc-unit` 撞名問題。
+- **驗證結果**：18/18 測試通過（0.71s）。
+
+
 
 
 
