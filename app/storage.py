@@ -76,13 +76,20 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
 
 
 def sanitize_filename(filename: str, fallback: str = "file") -> str:
-    """保留 Unicode（含繁體中文）檔名，清除路徑穿越與不安全字元。"""
-    base = Path(filename or fallback).name
+    """保留 Unicode（含繁體中文）檔名，徹底清除 Windows/POSIX 路徑穿越、Null Byte 與超長位元組。"""
+    raw = str(filename or fallback).replace("\x00", "").replace("\\", "/")
+    base = raw.rsplit("/", 1)[-1]
     cleaned = _UNSAFE_CHARS_RE.sub("_", base).strip(" .")
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
     if not cleaned:
         cleaned = fallback
-    stem = Path(cleaned).stem[:80] or fallback
+    stem = Path(cleaned).stem.strip(" .") or fallback
     suffix = Path(cleaned).suffix[:16].lower()
+    # 嚴格依 UTF-8 位元組長度截斷（≤ 150 bytes），防止大量 4-byte Emoji 觸發 Linux ext4 ENAMETOOLONG
+    encoded = stem.encode("utf-8")
+    if len(encoded) > 150:
+        stem = encoded[:150].decode("utf-8", errors="ignore").rstrip(" .") or fallback
     return f"{stem}{suffix}"
 
 

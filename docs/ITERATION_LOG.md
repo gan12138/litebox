@@ -251,6 +251,23 @@
   4. **自動化驗證（`tests/test_stage14_resilience.py`）**：完整測試 GZip、快取標頭、模擬 97% OOM 守衛、SQLite 熱備份還原讀取、金鑰零外洩匯出與 7 日趨勢 API。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **42/42 通過**。
 
+---
+
+## Stage 15：對抗性模糊測試、高併發競態壓測與 3 項真實缺陷獵捕修補
+
+- **時間**：2026-12-05 03:47 (+08:00)
+- **備份分支**：`backup/stage-15-fuzz-hardening`
+- **目標**：模擬惡意攻擊與極端邊界輸入主動攻防，實戰找出潛在資安與崩潰弱點並徹底修補。
+- **發現並修補的 3 項真實缺陷**：
+  1. **Windows 反斜線路徑穿越與超長 UTF-8 位元組（`app/storage.py::sanitize_filename`）**：POSIX 上 `Path.name` 未先正規化反斜線 `\`，導致 `..\..\windows\win.txt` 殘留 `..`；現已雙斜線正規化、循環消除 `..`、剔除 Null Byte，並改依 UTF-8 位元組（≤ 150 bytes）安全截斷以杜絕多字節 Emoji 觸發 Linux ext4 `ENAMETOOLONG`。
+  2. **SVG 清理遺漏 `javascript:` / `data:text/html` 連結向量（`static/local-engines.js::sanitizeSvgText`）**：補齊剝除 `(?:xlink:)?href="javascript:..."`、`vbscript:`、`data:text/html` 及 `<iframe>`/`<object>`/`<embed>` 標籤。
+  3. **SVG 光柵化倍率參數鍵名不一致（`static/local-engines.js::renderSvgFileToCanvas`）**：修正同時相容 `options.svgScale` 與 `options.scale`，使百寶箱 1x–4x 高清光柵化倍率確實生效。
+- **壓測與模糊測試覆蓋（`tests/test_stage15_fuzz_and_races.py`）**：
+  - 20 執行緒同時撞擊每日 3 次配額（精準僅 3 成功、17 攔截）；10 執行緒同時搶單次邀請碼（精準僅 1 成功、9 拒絕）。
+  - 偽造／竄改 Cookie、SQLi 注入載荷、0-byte 空檔、截斷損毀 PDF/PNG/JPG/MP4/偽 DOCX、路徑穿越／Null Byte／超長 Emoji 檔名、惡意指令注入剪輯字串與異常頁碼。
+  - JavaScriptCore 壓測 1×1 全透明畫布 BMP/PNG8、4-byte Emoji 於 QR/ZIP/Diff/字數統計、空 CSV/Diff 與 SVG XSS 過濾。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **45/45 通過**，快取版本同步至 `litebox-shell-v18`。
+
 
 
 

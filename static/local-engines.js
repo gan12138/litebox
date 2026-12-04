@@ -726,8 +726,13 @@ export async function encodeCanvasToPng8(canvas, maxColors = 256) {
 export function sanitizeSvgText(svgText) {
   return String(svgText || "")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    .replace(/<(?:foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\/(?:foreignObject|iframe|object|embed)>/gi, "")
+    .replace(/<(?:iframe|object|embed)\b[^>]*\/?>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(
+      /\s(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|[^\s>]*(?:javascript|vbscript):[^\s>]*)/gi,
+      ""
+    );
 }
 
 export function optimizeSvgText(svgText) {
@@ -752,7 +757,7 @@ export async function renderSvgFileToCanvas(file, options = {}) {
       el.onerror = () => reject(new Error("無法解析此 SVG 檔案內容。"));
       el.src = url;
     });
-    const scaleFactor = Math.max(1, Math.min(4, Number(options.svgScale) || 2));
+    const scaleFactor = Math.max(1, Math.min(4, Number(options.svgScale ?? options.scale) || 2));
     const baseW = img.naturalWidth || 800;
     const baseH = img.naturalHeight || 600;
     let w = Math.min(4096, Math.max(16, Math.round(baseW * scaleFactor)));

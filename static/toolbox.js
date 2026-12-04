@@ -11,7 +11,7 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=3";
+} from "./local-engines.js?v=4";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
