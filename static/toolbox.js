@@ -18,6 +18,7 @@ import {
   computeLetterboxLayout,
   computeMockupFrameLayout,
   computeSealLayout,
+  computeVerticalSliceRects,
   decodeImageBitmapSafe,
   decryptFileVaultLocally,
   drawWatermarkOnCanvas,
@@ -38,7 +39,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=25";
+} from "./local-engines.js?v=26";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   UNIT_GROUPS,
@@ -85,14 +86,19 @@ import {
   encodeEan13,
   explainCronZh,
   flattenJsonPaths,
+  formatCssSafe,
+  formatSqlSafe,
   formatSubtitles,
   formatWorldClocks,
+  formatXmlHtmlSafe,
   formatZhTypeset,
   generateSecurePassword,
   hexToColorFormats,
   jsonToCsv,
   jsonToPythonDataclass,
   jsonToTypeScript,
+  minifyCssSafe,
+  minifySqlSafe,
   numberToEnFinancial,
   numberToZhFinancial,
   parseCurlCommand,
@@ -112,7 +118,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=22";
+} from "./text-tools.js?v=23";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -227,15 +233,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 54 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 56 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 54 項工具（例：房貸複利、圓形頭像、坪數、cURL、報價單、手寫簽名、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 56 項工具（例：長截圖切圖、SQL 美化、房貸複利、圓形頭像、坪數、cURL、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (54)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (56)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -264,6 +270,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="ab-compare" data-tb-cat="image" data-tb-kw="對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後">Before/After 前後對比圖</button>
       <button type="button" class="tb-tab" data-tb="sig-stamp" data-tb-cat="image" data-tb-kw="簽名 手寫 印章 紅章 電子章 私章 核准章 透明 png 合約">手寫透明簽名・電子紅章</button>
       <button type="button" class="tb-tab" data-tb="avatar-crop" data-tb-cat="image" data-tb-kw="圓形 圓角 頭像 大頭貼 貼紙 外框 漸層環 透明 png avatar line ig">圓形／圓角頭像・貼紙框</button>
+      <button type="button" class="tb-tab" data-tb="img-slice" data-tb-cat="image" data-tb-kw="長圖 切圖 切片 分割 條漫 長截圖 ig 輪播 4:5 zip">長截圖智慧切圖 ZIP</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -299,6 +306,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="net-chmod" data-tb-cat="dev" data-tb-kw="ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin">CIDR 子網路・chmod・進制</button>
       <button type="button" class="tb-tab" data-tb="tree-rename" data-tb-cat="dev" data-tb-kw="目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號">目錄樹・批次改名打包</button>
       <button type="button" class="tb-tab" data-tb="http-curl" data-tb-cat="dev" data-tb-kw="curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查">cURL 轉程式碼・HTTP 速查</button>
+      <button type="button" class="tb-tab" data-tb="code-fmt" data-tb-cat="dev" data-tb-kw="sql xml html css 格式化 美化 縮排 壓縮 minify beautify 程式碼">SQL / XML / CSS 格式化</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1926,6 +1934,59 @@ README.md</textarea>
       </div>
       <div id="tb-av-box" class="tb-preview-box hidden" style="margin-top:8px; background:repeating-conic-gradient(rgba(148,163,184,0.18) 0% 25%, transparent 0% 50%) 50% / 14px 14px;">
         <canvas id="tb-av-canvas" width="320" height="320" style="max-width:260px; max-height:260px; display:block; margin:0 auto;"></canvas>
+      </div>
+    </div>
+
+    <!-- 55. 離線長截圖／條漫智慧等高切圖打包 ZIP -->
+    <div class="tb-pane hidden" data-tb-pane="img-slice">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇長截圖或條漫（絕不上傳）
+          <input type="file" id="tb-sl-file" accept="image/*" hidden />
+        </label>
+        <select id="tb-sl-mode" class="select-input select-sm" aria-label="切圖模式">
+          <option value="by_ratio" selected>依社群比例無縫切分</option>
+          <option value="by_count">固定垂直均分為 N 張</option>
+        </select>
+        <select id="tb-sl-ratio" class="select-input select-sm" aria-label="目標比例">
+          <option value="4:5" selected>IG 滑動 4:5</option>
+          <option value="1:1">正方形 1:1</option>
+          <option value="3:4">小紅書／講義 3:4</option>
+          <option value="9:16">限動全螢幕 9:16</option>
+        </select>
+        <input id="tb-sl-count" type="number" class="text-input mono hidden" style="width:74px;" min="2" max="20" value="4" aria-label="切片張數" />
+        <select id="tb-sl-fmt" class="select-input select-sm" aria-label="輸出格式">
+          <option value="jpg" selected>JPG（高清省空間）</option>
+          <option value="png">PNG（文字銳利無損）</option>
+          <option value="webp">WebP（網頁輕量）</option>
+        </select>
+        <button type="button" id="tb-sl-run" class="btn btn-primary btn-sm" disabled>本地切圖並打包 ZIP</button>
+      </div>
+      <div id="tb-sl-info" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; color:var(--ink-muted);">請選擇一張垂直長截圖或漫畫條圖，系統將於瀏覽器自動計算最佳切片並打包 ZIP（0% VPS）。</div>
+    </div>
+
+    <!-- 56. 離線 SQL / XML / HTML / CSS 格式化與安全壓縮器 -->
+    <div class="tb-pane hidden" data-tb-pane="code-fmt">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <select id="tb-cf-lang" class="select-input select-sm" aria-label="程式碼語言">
+          <option value="sql" selected>SQL 查詢語句</option>
+          <option value="xml">XML / HTML / SVG 標籤</option>
+          <option value="css">CSS 樣式表</option>
+        </select>
+        <button type="button" id="tb-cf-pretty" class="btn btn-primary btn-sm">美化縮排排版</button>
+        <button type="button" id="tb-cf-mini" class="btn btn-subtle btn-sm">精簡單行壓縮</button>
+        <button type="button" id="tb-cf-copy" class="btn btn-ghost btn-sm">複製結果</button>
+        <span id="tb-cf-stats" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+      </div>
+      <div class="form-grid" style="margin-top:8px;">
+        <div class="form-field">
+          <label class="field-label" for="tb-cf-in">輸入原始程式碼（機密查詢與樣式絕不離機）</label>
+          <textarea id="tb-cf-in" class="text-input mono" rows="7" style="font-size:12px;">select u.id, u.username, count(j.id) as jobs from users u left join jobs j on u.id = j.user_id where u.is_active = 1 and u.note != 'do not split where clause' group by u.id order by jobs desc limit 20;</textarea>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tb-cf-out">格式化／壓縮輸出</label>
+          <textarea id="tb-cf-out" class="text-input mono" rows="7" style="font-size:12px;" readonly></textarea>
+        </div>
       </div>
     </div>
   `;
@@ -6617,6 +6678,128 @@ README.md</textarea>
   };
   avDlPng.addEventListener("click", () => exportAvatar("image/png", "png"));
   avDlWebp.addEventListener("click", () => exportAvatar("image/webp", "webp"));
+
+  // === 工具 55：離線長截圖智慧切圖打包 ZIP（0% VPS） ===
+  let slFile = null;
+  let slMeta = null;
+  const slMode = container.querySelector("#tb-sl-mode");
+  const slRatio = container.querySelector("#tb-sl-ratio");
+  const slCount = container.querySelector("#tb-sl-count");
+  const slFmt = container.querySelector("#tb-sl-fmt");
+  const slRun = container.querySelector("#tb-sl-run");
+  const slInfo = container.querySelector("#tb-sl-info");
+
+  const updateSlicePreviewInfo = () => {
+    const isCount = slMode.value === "by_count";
+    slRatio.classList.toggle("hidden", isCount);
+    slCount.classList.toggle("hidden", !isCount);
+    if (!slMeta) return;
+    try {
+      const rects = computeVerticalSliceRects(slMeta.w, slMeta.h, {
+        mode: slMode.value,
+        ratio: slRatio.value,
+        count: Number(slCount.value || 4),
+      });
+      slRun.disabled = false;
+      slInfo.textContent = `原圖：${slMeta.name}（${slMeta.w}×${slMeta.h} px）→ 將無縫切分為 ${rects.length} 張（每片約 ${rects[0].sw}×${rects[0].sh} px）並免上傳打包 ZIP。`;
+    } catch (err) {
+      slRun.disabled = true;
+      slInfo.textContent = err.message || "無法計算切片";
+    }
+  };
+  container.querySelector("#tb-sl-file").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const bmp = await decodeImageBitmapSafe(f);
+      slFile = f;
+      slMeta = { name: f.name, w: bmp.width, h: bmp.height };
+      bmp.close();
+      updateSlicePreviewInfo();
+    } catch (err) {
+      showToast(err.message || "無法讀取圖片", true);
+    }
+  });
+  [slMode, slRatio, slCount].forEach((el) => {
+    el.addEventListener("change", updateSlicePreviewInfo);
+    el.addEventListener("input", updateSlicePreviewInfo);
+  });
+  slRun.addEventListener("click", async () => {
+    if (!slFile || !slMeta) return;
+    slRun.disabled = true;
+    try {
+      const bmp = await decodeImageBitmapSafe(slFile);
+      try {
+        const rects = computeVerticalSliceRects(bmp.width, bmp.height, {
+          mode: slMode.value,
+          ratio: slRatio.value,
+          count: Number(slCount.value || 4),
+        });
+        const ext = slFmt.value;
+        const mime = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+        const stem = slFile.name.replace(/\.[^.]+$/, "");
+        const entries = [];
+        for (const r of rects) {
+          const c = document.createElement("canvas");
+          c.width = r.sw;
+          c.height = r.sh;
+          try {
+            const ctx = c.getContext("2d");
+            if (ext === "jpg") {
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, r.sw, r.sh);
+            }
+            ctx.drawImage(bmp, r.sx, r.sy, r.sw, r.sh, 0, 0, r.sw, r.sh);
+            const blob = await new Promise((res) => c.toBlob(res, mime, 0.9));
+            if (!blob) throw new Error("切片編碼失敗");
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            entries.push({ name: `${stem}_slice_${String(r.index).padStart(2, "0")}.${ext}`, data: bytes });
+          } finally {
+            releaseCanvas(c);
+          }
+        }
+        const zipBlob = buildZipStoredBlob(entries);
+        downloadBlob(zipBlob, `${stem}_${entries.length}片切圖.zip`);
+        recordLocalSavings(slFile.size);
+        onSavingsUpdate?.();
+        showToast(`已於本地完成 ${entries.length} 張無縫切圖並打包下載 ZIP`);
+      } finally {
+        bmp.close();
+      }
+    } catch (err) {
+      showToast(err.message || "長截圖切分失敗", true);
+    } finally {
+      slRun.disabled = !slFile;
+    }
+  });
+
+  // === 工具 56：離線 SQL / XML / HTML / CSS 格式化與安全壓縮器（0% VPS） ===
+  const cfLang = container.querySelector("#tb-cf-lang");
+  const cfIn = container.querySelector("#tb-cf-in");
+  const cfOut = container.querySelector("#tb-cf-out");
+  const cfStats = container.querySelector("#tb-cf-stats");
+
+  const runCodeFmt = (mode) => {
+    const raw = cfIn.value;
+    let out = "";
+    if (cfLang.value === "sql") {
+      out = mode === "mini" ? minifySqlSafe(raw) : formatSqlSafe(raw);
+    } else if (cfLang.value === "css") {
+      out = mode === "mini" ? minifyCssSafe(raw) : formatCssSafe(raw);
+    } else {
+      out = mode === "mini" ? raw.replace(/<!--[\s\S]*?-->/g, "").replace(/>\s+</g, "><").trim() : formatXmlHtmlSafe(raw, 2);
+    }
+    cfOut.value = out;
+    cfStats.textContent = `${raw.length} → ${out.length} 字元`;
+  };
+  container.querySelector("#tb-cf-pretty").addEventListener("click", () => runCodeFmt("pretty"));
+  container.querySelector("#tb-cf-mini").addEventListener("click", () => runCodeFmt("mini"));
+  container.querySelector("#tb-cf-copy").addEventListener("click", async () => {
+    const ok = await copyTextSafe(cfOut.value);
+    showToast(ok ? "已複製格式化程式碼" : "無法寫入剪貼簿", !ok);
+  });
+  runCodeFmt("pretty");
 
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {

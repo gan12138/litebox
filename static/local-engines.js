@@ -3038,6 +3038,55 @@ export function computeAvatarCropMetrics(srcW, srcH, opts = {}) {
   };
 }
 
+/**
+ * 計算垂直長截圖／條漫智慧切片矩形清單（支援依目標比例如 4:5 / 1:1 / 9:16 切片或固定等分 N 張，上限 30 片）。
+ */
+export function computeVerticalSliceRects(srcW, srcH, opts = {}) {
+  const w = Math.max(1, Math.round(Number(srcW) || 1));
+  const h = Math.max(1, Math.round(Number(srcH) || 1));
+  const mode = opts.mode === "by_ratio" ? "by_ratio" : "by_count";
+  const maxSlices = 30;
+  const rects = [];
+
+  if (mode === "by_count") {
+    const count = Math.max(2, Math.min(maxSlices, Math.round(Number(opts.count) || 3)));
+    const baseH = Math.floor(h / count);
+    if (baseH < 8) {
+      throw new Error("原圖高度過小，無法切成指定張數。");
+    }
+    for (let i = 0; i < count; i++) {
+      const sy = i * baseH;
+      const sh = i === count - 1 ? h - sy : baseH;
+      rects.push({ index: i + 1, sx: 0, sy, sw: w, sh });
+    }
+    return rects;
+  }
+
+  // by_ratio：依目標寬高比（例如 4:5 -> 每片高度 = w * 5 / 4）由上往下無縫切分
+  const ratioMap = {
+    "1:1": [1, 1],
+    "4:5": [4, 5],
+    "3:4": [3, 4],
+    "9:16": [9, 16],
+  };
+  const [rw, rh] = ratioMap[opts.ratio] || [4, 5];
+  const sliceH = Math.max(16, Math.round((w * rh) / rw));
+  let y = 0;
+  let idx = 1;
+  while (y < h && rects.length < maxSlices) {
+    const remaining = h - y;
+    // 若最末段只剩極小尾數（< 切片高 12%）且已有前片，併入最後一片避免切出細長碎條
+    if (rects.length > 0 && remaining < sliceH * 0.12) {
+      rects[rects.length - 1].sh += remaining;
+      break;
+    }
+    const sh = Math.min(sliceH, remaining);
+    rects.push({ index: idx++, sx: 0, sy: y, sw: w, sh });
+    y += sh;
+  }
+  return rects;
+}
+
 function _drawVideoFrameWithPlan(dstCtx, video, plan, dx, dy, dw, dh, stageCanvas) {
   if (!plan.needsStage) {
     dstCtx.drawImage(video, plan.crop.sx, plan.crop.sy, plan.crop.sw, plan.crop.sh, dx, dy, dw, dh);

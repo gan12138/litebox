@@ -4106,3 +4106,199 @@ export function computeCompoundGrowth({
     years: y,
   };
 }
+
+// === 工具 #56：離線 SQL / XML / HTML / CSS 格式化與安全壓縮引擎（0% VPS） ===
+function _protectQuotedStrings(src, allowSingle = true) {
+  const tokens = [];
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"' || (allowSingle && ch === "'")) {
+      const q = ch;
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === "\\" && j + 1 < src.length) {
+          j += 2;
+          continue;
+        }
+        if (src[j] === q) {
+          // SQL 雙單引號跳脫 ''
+          if (q === "'" && src[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      const key = `__LBX_STR_${tokens.length}__`;
+      tokens.push(src.slice(i, j));
+      out += key;
+      i = j;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return { masked: out, tokens };
+}
+
+function _restoreQuotedStrings(str, tokens) {
+  return str.replace(/__LBX_STR_(\d+)__/g, (_, idx) => tokens[Number(idx)] ?? "");
+}
+
+const _SQL_MAJOR_CLAUSES = [
+  "LEFT OUTER JOIN",
+  "RIGHT OUTER JOIN",
+  "FULL OUTER JOIN",
+  "INNER JOIN",
+  "LEFT JOIN",
+  "RIGHT JOIN",
+  "CROSS JOIN",
+  "GROUP BY",
+  "ORDER BY",
+  "INSERT INTO",
+  "DELETE FROM",
+  "UNION ALL",
+  "SELECT",
+  "FROM",
+  "WHERE",
+  "HAVING",
+  "LIMIT",
+  "OFFSET",
+  "VALUES",
+  "UPDATE",
+  "SET",
+  "JOIN",
+  "UNION",
+];
+
+const _SQL_KEYWORDS_UPPER = [
+  ..._SQL_MAJOR_CLAUSES,
+  "AND",
+  "OR",
+  "ON",
+  "AS",
+  "IN",
+  "NOT",
+  "NULL",
+  "IS",
+  "LIKE",
+  "BETWEEN",
+  "CASE",
+  "WHEN",
+  "THEN",
+  "ELSE",
+  "END",
+  "DISTINCT",
+  "ASC",
+  "DESC",
+  "CREATE",
+  "TABLE",
+  "INDEX",
+  "PRIMARY",
+  "KEY",
+];
+
+export function formatSqlSafe(rawSql) {
+  const src = String(rawSql || "").trim();
+  if (!src) return "";
+  const { masked, tokens } = _protectQuotedStrings(src, true);
+  let s = masked.replace(/\s+/g, " ").trim();
+  for (const kw of _SQL_KEYWORDS_UPPER) {
+    const re = new RegExp(`\\b${kw.replace(/\s+/g, "\\s+")}\\b`, "gi");
+    s = s.replace(re, kw);
+  }
+  for (const clause of _SQL_MAJOR_CLAUSES) {
+    const re = new RegExp(`\\s+\\b(${clause.replace(/\s+/g, "\\s+")})\\b`, "g");
+    s = s.replace(re, "\n$1");
+  }
+  s = s.replace(/\s+\b(AND|OR)\b/g, "\n  $1");
+  s = s.replace(/,\s*/g, ",\n  ");
+  return _restoreQuotedStrings(s, tokens).trim();
+}
+
+export function minifySqlSafe(rawSql) {
+  const src = String(rawSql || "").trim();
+  if (!src) return "";
+  const { masked, tokens } = _protectQuotedStrings(src, true);
+  const compact = masked
+    .replace(/--[^\r\n]*/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),;])\s*/g, "$1")
+    .trim();
+  return _restoreQuotedStrings(compact, tokens);
+}
+
+const _HTML_VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+
+export function formatXmlHtmlSafe(rawCode, indentSize = 2) {
+  const src = String(rawCode || "").trim();
+  if (!src) return "";
+  const padUnit = " ".repeat(Math.max(2, Math.min(4, Number(indentSize) || 2)));
+  const parts = src
+    .replace(/>\s+</g, "><")
+    .split(/(<[^>]+>)/g)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const lines = [];
+  let depth = 0;
+  for (const part of parts) {
+    if (part.startsWith("</")) {
+      depth = Math.max(0, depth - 1);
+      lines.push(`${padUnit.repeat(depth)}${part}`);
+    } else if (part.startsWith("<?") || part.startsWith("<!") || part.endsWith("/>")) {
+      lines.push(`${padUnit.repeat(depth)}${part}`);
+    } else if (part.startsWith("<")) {
+      const m = /^<([a-zA-Z0-9:_-]+)/.exec(part);
+      const tag = m ? m[1].toLowerCase() : "";
+      lines.push(`${padUnit.repeat(depth)}${part}`);
+      if (tag && !_HTML_VOID_TAGS.has(tag)) depth++;
+    } else {
+      lines.push(`${padUnit.repeat(depth)}${part}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatCssSafe(rawCss) {
+  const src = String(rawCss || "").trim();
+  if (!src) return "";
+  const { masked, tokens } = _protectQuotedStrings(src, true);
+  let s = masked
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => `\n${m}\n`)
+    .replace(/\s+/g, " ")
+    .replace(/\s*\{\s*/g, " {\n")
+    .replace(/\s*;\s*/g, ";\n")
+    .replace(/\s*\}\s*/g, "\n}\n");
+
+  let depth = 0;
+  const out = [];
+  for (const rawLine of s.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("}")) depth = Math.max(0, depth - 1);
+    out.push(`${"  ".repeat(depth)}${line}`);
+    if (line.endsWith("{")) depth++;
+  }
+  return _restoreQuotedStrings(out.join("\n"), tokens);
+}
+
+export function minifyCssSafe(rawCss) {
+  const src = String(rawCss || "").trim();
+  if (!src) return "";
+  const { masked, tokens } = _protectQuotedStrings(src, true);
+  const compact = masked
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([{}:;,>+~])\s*/g, "$1")
+    .replace(/;}/g, "}")
+    .trim();
+  return _restoreQuotedStrings(compact, tokens);
+}

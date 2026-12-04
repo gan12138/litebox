@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=25";
+} from "./local-engines.js?v=26";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=22";
+} from "./text-tools.js?v=23";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=43");
+        const mod = await import("./toolbox.js?v=44");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3242,6 +3242,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "ab-compare", title: "Before/After 前後對比圖", desc: "左右並排或上下拼接前後兩張照片並加上對比標籤", kw: "對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後" },
   { id: "sig-stamp", title: "手寫透明簽名・電子紅章", desc: "本機手寫透明簽名 PNG 與傳統方形私章／圓形核准章產生器", kw: "簽名 手寫 印章 紅章 電子章 私章 核准章 透明 png 合約" },
   { id: "avatar-crop", title: "圓形／圓角頭像・貼紙框", desc: "即時調整圓角、貼紙白框或漸層外環，透明 PNG/WebP 輸出並清除 EXIF", kw: "圓形 圓角 頭像 大頭貼 貼紙 外框 漸層環 透明 png avatar line ig" },
+  { id: "img-slice", title: "長截圖智慧切圖 ZIP", desc: "依 IG 4:5 / 1:1 比例或固定均分無縫切分長截圖／條漫並打包 ZIP", kw: "長圖 切圖 切片 分割 條漫 長截圖 ig 輪播 4:5 zip" },
   { id: "watermark", title: "證件防盜浮水印", desc: "身分證／文件影本全圖斜向平鋪防盜字樣", kw: "證件 浮水印 防盜 身分證 影本" },
   { id: "mic-rec", title: "本地語音錄音機", desc: "瀏覽器麥克風即時錄音匯出 WAV", kw: "錄音 麥克風 語音 wav" },
   { id: "audio-trim", title: "音訊波形剪輯", desc: "視覺化波形剪輯與自動切除頭尾靜音", kw: "音訊 波形 剪輯 靜音 wav mp3" },
@@ -3277,6 +3278,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "net-chmod", title: "CIDR 子網路・chmod・進制", desc: "IPv4 CIDR 網段遮罩拆解、Linux chmod 權限與 BigInt 進制互轉", kw: "ip cidr 子網路 遮罩 subnet chmod linux 權限 600 755 進制 hex bin" },
   { id: "tree-rename", title: "目錄樹・批次改名打包", desc: "一鍵生成專案 ASCII/Markdown 目錄樹，並可批次改名本機打包 ZIP", kw: "目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號" },
   { id: "http-curl", title: "cURL 轉程式碼・HTTP 速查", desc: "將含 Token 的 cURL 離線轉成 JS fetch / Python httpx 並速查 HTTP 狀態碼", kw: "curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查" },
+  { id: "code-fmt", title: "SQL / XML / CSS 格式化", desc: "離線美化縮排或單行壓縮 SQL、XML/HTML 與 CSS，嚴格保護引號字串", kw: "sql xml html css 格式化 美化 縮排 壓縮 minify beautify 程式碼" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

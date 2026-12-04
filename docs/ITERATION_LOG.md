@@ -1693,6 +1693,23 @@
   4. **自動化驗證（`tests/test_stage102_loan_calc_and_avatar_crop.py`）**：於 JSC 驗證 1000 萬／2.4%／3 年寬限期月息精準度、本金平均必低於本息平均總息、0% 利率與 UTF-8 BOM CSV、複利計算及圓角外環裁切幾何，同步通過 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：17/17 測試通過（0.71s）。
 
+---
+
+## Stage 103：本地零算力百寶箱擴充至 56 項（#55 長截圖智慧切圖打包 ZIP＋#56 離線 SQL/XML/HTML/CSS 格式化器）
+
+- **時間**：2026-12-05 07:57 (+08:00)
+- **備份分支**：`backup/stage-103-img-slice-and-code-fmt`
+- **目標**：將瀏覽器本地零算力百寶箱推進至 **56 項**（全站累積 **40 項 PDF 瑞士刀＋56 項零算力百寶箱＝96 項專精工具**），補齊「多圖拼長圖 ↔ 長截圖切片」雙向影像閉環，並滿足開發者離線美化／壓縮 SQL、XML/HTML 與 CSS 的隱私需求。
+- **核心變更**：
+  1. **#55 長截圖／條漫智慧切圖打包 ZIP（`img-slice`）（`static/local-engines.js`, `static/toolbox.js`）**：
+     - 實作 `computeVerticalSliceRects()`，支援依社群比例（IG 4:5 / 1:1 / 3:4 / 9:16）自動切分並智慧合併 `< 12%` 尾數碎條，以及固定垂直等分 2–20 張；每片繪完即時 `releaseCanvas()` 並呼叫 `buildZipStoredBlob()` 零算力打包下載 `.ZIP`。
+  2. **#56 離線 SQL / XML / HTML / CSS 格式化與安全壓縮器（`code-fmt`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `formatSqlSafe()` / `minifySqlSafe()`、`formatXmlHtmlSafe()`、`formatCssSafe()` / `minifyCssSafe()`，以引號遮罩保護 SQL 字串常值（含 `''` 跳脫）與 CSS 引號空白，機密查詢與樣式表絕不離開瀏覽器。
+  3. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 56 項，升級至 `litebox-shell-v75`（`app.js?v=71`, `local-engines.js?v=26`, `toolbox.js?v=44`, `text-tools.js?v=23`）。
+  4. **自動化驗證（`tests/test_stage103_img_slice_and_code_fmt.py`）**：於 JSC 驗證 IG 4:5 無縫切分、碎尾自動併入與等分餘數覆蓋，驗證 SQL/XML/CSS 美化與壓縮不傷引號字串，同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：18/18 測試通過（0.76s）。
+
+
 
 
 
