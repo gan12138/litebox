@@ -45,6 +45,7 @@ import {
   convertConfigFormat,
   convertFullHalfWidth,
   convertStorageBytes,
+  copyTextSafe,
   csvToJson,
   decodeJwtLocal,
   diffJsonSemantic,
@@ -68,7 +69,7 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=11";
+} from "./text-tools.js?v=12";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -1774,12 +1775,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     }
   });
   container.querySelector("#tb-dev-copy").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(devInput.value);
-      showToast("已複製到剪貼簿");
-    } catch {
-      showToast("瀏覽器未允許存取剪貼簿", true);
-    }
+    const ok = await copyTextSafe(devInput.value);
+    showToast(ok ? "已複製到剪貼簿" : "瀏覽器未允許存取剪貼簿", !ok);
   });
 
   // === 工具 7：Squoosh-Lite 畫質與體積即時對比器 ===
@@ -2064,12 +2061,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     container.querySelector(s).addEventListener("change", refreshPassword)
   );
   container.querySelector("#tb-pw-copy").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(container.querySelector("#tb-pw-out").value);
-      showToast("已複製隨機密碼到剪貼簿");
-    } catch {
-      showToast("瀏覽器未允許存取剪貼簿", true);
-    }
+    const ok = await copyTextSafe(container.querySelector("#tb-pw-out").value);
+    showToast(ok ? "已複製隨機密碼到剪貼簿" : "瀏覽器未允許存取剪貼簿", !ok);
   });
   refreshPassword();
 
@@ -2307,12 +2300,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   container.querySelector("#tb-cg-palette").addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-copy-hex]");
     if (!btn) return;
-    try {
-      await navigator.clipboard.writeText(btn.dataset.copyHex);
-      showToast(`已複製色碼 ${btn.dataset.copyHex}`);
-    } catch {
-      showToast(btn.dataset.copyHex);
-    }
+    const ok = await copyTextSafe(btn.dataset.copyHex);
+    showToast(ok ? `已複製色碼 ${btn.dataset.copyHex}` : btn.dataset.copyHex);
   });
 
   ["#tb-cg-ratio", "#tb-cg-ox", "#tb-cg-oy"].forEach((s) =>
@@ -3344,12 +3333,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
 
   container.querySelector("#tb-md-copy-html").addEventListener("click", async () => {
     const html = renderMarkdownSafeHtml(mdInput.value);
-    try {
-      await navigator.clipboard.writeText(html);
-      showToast("已複製安全 HTML 片段");
-    } catch {
-      showToast("無法寫入剪貼簿，請直接下載 HTML 檔案。", true);
-    }
+    const ok = await copyTextSafe(html);
+    showToast(ok ? "已複製安全 HTML 片段" : "無法寫入剪貼簿，請直接下載 HTML 檔案。", !ok);
   });
 
   // === 工具 23：網站 Favicon 全套圖示包 ZIP 生成器（0% VPS CPU） ===
@@ -3760,12 +3745,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   container.querySelector("#tb-pii-run").addEventListener("click", runPiiMask);
   container.querySelector("#tb-pii-copy").addEventListener("click", async () => {
     if (!piiOut.value) runPiiMask();
-    try {
-      await navigator.clipboard.writeText(piiOut.value);
-      showToast("已複製脫敏後的安全文字");
-    } catch {
-      showToast("無法寫入剪貼簿，請手動全選複製。", true);
-    }
+    const ok = await copyTextSafe(piiOut.value);
+    showToast(ok ? "已複製脫敏後的安全文字" : "無法寫入剪貼簿，請手動全選複製。", !ok);
   });
   runPiiMask();
 
@@ -3803,12 +3784,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
 
   container.querySelector("#tb-du-copy").addEventListener("click", async () => {
     if (!duText.value.trim()) return;
-    try {
-      await navigator.clipboard.writeText(duText.value.trim());
-      showToast("已複製 Data-URI 字串");
-    } catch {
-      showToast("無法寫入剪貼簿，請手動全選複製。", true);
-    }
+    const ok = await copyTextSafe(duText.value.trim());
+    showToast(ok ? "已複製 Data-URI 字串" : "無法寫入剪貼簿，請手動全選複製。", !ok);
   });
 
   container.querySelector("#tb-du-decode").addEventListener("click", async () => {
@@ -3859,12 +3836,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     tcStatus.textContent = `已依 Z→A 降冪排序（共 ${r.afterCount} 行）。`;
   });
   container.querySelector("#tb-tc-copy").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(tcText.value);
-      showToast("已複製整理後文字");
-    } catch {
-      showToast("無法寫入剪貼簿", true);
-    }
+    const ok = await copyTextSafe(tcText.value);
+    showToast(ok ? "已複製整理後文字" : "無法寫入剪貼簿", !ok);
   });
 
   // === 工具 29：影音碼率・容量・印刷 DPI 換算機（0% VPS CPU） ===
@@ -4255,8 +4228,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   cfgRunBtn.addEventListener("click", runConfigConv);
   cfgCopyBtn.addEventListener("click", async () => {
     if (!cfgOut.value) return;
-    await navigator.clipboard?.writeText(cfgOut.value);
-    showToast("已複製轉換結果");
+    const ok = await copyTextSafe(cfgOut.value);
+    showToast(ok ? "已複製轉換結果" : "無法寫入剪貼簿", !ok);
   });
 
   // === 工具 35：離線標準條碼產生器（Code 128-B / EAN-13，0% VPS） ===
@@ -4419,7 +4392,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
 
   container.querySelector("#tb-js-copy").addEventListener("click", async () => {
     if (!jsOut.value) return;
-    await navigator.clipboard?.writeText(jsOut.value);
-    showToast("已複製 JSON 工具輸出");
+    const ok = await copyTextSafe(jsOut.value);
+    showToast(ok ? "已複製 JSON 工具輸出" : "無法寫入剪貼簿", !ok);
   });
 }

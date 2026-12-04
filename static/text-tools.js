@@ -1900,3 +1900,37 @@ export function flattenJsonPaths(value, maxLines = 500) {
   walk(value, "", 0);
   return out;
 }
+
+/** 跨 HTTPS 與自架內網純 HTTP 環境的安全文字複製工具（自動降級 textarea + execCommand）。 */
+export async function copyTextSafe(text) {
+  const str = String(text ?? "");
+  if (!str) return false;
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch {
+      // 內網 HTTP 或瀏覽器權限受限時自動降級
+    }
+  }
+  if (typeof document !== "undefined" && document.body) {
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = Boolean(document.execCommand("copy"));
+    } catch {
+      ok = false;
+    } finally {
+      document.body.removeChild(ta);
+    }
+    return ok;
+  }
+  return false;
+}

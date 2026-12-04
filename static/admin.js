@@ -455,14 +455,43 @@ $("#ov-db-opt-btn")?.addEventListener("click", async () => {
   }
 });
 
+async function copyTextSafeAdmin(text) {
+  const str = String(text ?? "");
+  if (!str) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch {
+      // HTTP 內網降級
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = str;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = Boolean(document.execCommand("copy"));
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+  return ok;
+}
+
 $("#ov-diag-copy-btn")?.addEventListener("click", async () => {
   const btn = $("#ov-diag-copy-btn");
   btn.disabled = true;
   try {
     const diag = await apiFetch("/api/admin/diagnostics");
     const text = JSON.stringify(diag, null, 2);
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextSafeAdmin(text)) {
       showToast("已複製脫敏系統診斷報告 JSON（不含任何金鑰或密碼）");
     } else {
       const blob = new Blob([text], { type: "application/json" });
@@ -1019,12 +1048,8 @@ $("#create-invite-form").addEventListener("submit", async (e) => {
 $("#invites-tbody").addEventListener("click", async (e) => {
   const cp = e.target.closest("[data-copy-inv]");
   if (cp) {
-    try {
-      await navigator.clipboard.writeText(cp.dataset.copyInv);
-      showToast(`已複製邀請碼：${cp.dataset.copyInv}`);
-    } catch {
-      showToast(cp.dataset.copyInv);
-    }
+    const ok = await copyTextSafeAdmin(cp.dataset.copyInv);
+    showToast(ok ? `已複製邀請碼：${cp.dataset.copyInv}` : cp.dataset.copyInv);
     return;
   }
 

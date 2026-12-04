@@ -1060,6 +1060,25 @@
   5. **自動化驗證（`tests/test_stage66_pdf_reverse_and_blank.py` + 全套 `tests/`）**：實測 `reverse_pages` 與三種 `insert_blank` 模式（含橫向 842×595 尺寸繼承），並跑完完整測試套件。
 - **驗證結果**：全套 **171/171 測試通過**（37.93s）。
 
+---
+
+## Stage 67：自架內網 HTTP 剪貼簿降級相容層與瀏覽器 Blob URL 自動回收防護
+
+- **時間**：2026-12-05 06:25 (+08:00)
+- **備份分支**：`backup/stage-67-lan-http-clipboard-and-blobs`
+- **目標**：解決自架使用者以內網純 HTTP IP（如 `http://192.168.x.x:8000`）開啟 LiteBox 時，瀏覽器禁用 `navigator.clipboard` 導致全站 11 處複製按鈕失效的問題，並杜絕長時間本地批次轉檔造成瀏覽器 Blob URL 記憶體洩漏。
+- **核心變更**：
+  1. **統一跨協議安全複製層 `copyTextSafe()`（`static/text-tools.js`, `static/toolbox.js`, `static/app.js`, `static/admin.js`）**：
+     - 優先使用 `navigator.clipboard.writeText()`，於非 HTTPS 內網或權限受限環境自動無縫降級為隱藏 `<textarea>`＋`document.execCommand("copy")` 並清理 DOM；
+     - 全數替換 `toolbox.js`（9 處）、`app.js`（錯誤訊息複製）與 `admin.js`（邀請碼與診斷 JSON 複製）共 11 處裸剪貼簿呼叫。
+  2. **本地任務 Blob URL 上限淘汰與離頁釋放（`static/app.js`）**：
+     - 新增 `pushLocalJob()` 限制記憶體內 `state.localJobs` 上限 40 筆，超過時自動 `URL.revokeObjectURL()` 釋放最舊本地產物；
+     - 掛載 `pagehide` 事件於離頁時釋放所有剩餘 `blobUrl`，並為本地多圖合 PDF 補上 `blob` 參照使其可參與本地 ZIP 批次打包。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`）**：升級至 `litebox-shell-v51`（`app.js?v=48`, `admin.js?v=9`, `toolbox.js?v=28`, `text-tools.js?v=12`）。
+  4. **永久回歸守衛（`tests/test_stage67_http_clipboard_and_blob_lifecycle.py`）**：於 JSC 模擬無 `navigator.clipboard` 內網環境實測降級複製，並永久守衛 `app.js` 與 `toolbox.js` 零裸呼叫。
+- **驗證結果**：17/17 測試通過（1.38s）。
+
+
 
 
 

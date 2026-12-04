@@ -16,10 +16,11 @@ import {
 } from "./local-engines.js?v=16";
 import {
   applyQuickScenarioPreset,
+  copyTextSafe,
   getQuickScenarioPresets,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=11";
+} from "./text-tools.js?v=12";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1127,7 +1128,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=27");
+        const mod = await import("./toolbox.js?v=28");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1799,6 +1800,34 @@ $("#clear-staging-btn").addEventListener("click", () => {
   renderStaging();
 });
 
+const MAX_LOCAL_JOBS = 40;
+
+function pushLocalJob(record) {
+  state.localJobs.unshift(record);
+  while (state.localJobs.length > MAX_LOCAL_JOBS) {
+    const evicted = state.localJobs.pop();
+    if (evicted?.blobUrl) {
+      try {
+        URL.revokeObjectURL(evicted.blobUrl);
+      } catch {
+        // ignore revoke error
+      }
+    }
+  }
+}
+
+window.addEventListener("pagehide", () => {
+  for (const lj of state.localJobs) {
+    if (lj?.blobUrl) {
+      try {
+        URL.revokeObjectURL(lj.blobUrl);
+      } catch {
+        // ignore
+      }
+    }
+  }
+});
+
 // === 瀏覽器本地極速處理分派器（圖片 / 純文字文件 / Web Audio / 影片分鏡＆音軌＆WebM，零 VPS 算力） ===
 async function processItemLocally(item) {
   if (item.category === "image") {
@@ -2021,7 +2050,7 @@ $("#start-btn").addEventListener("click", async () => {
       try {
         const localResult = await processItemLocally(item);
         if (localResult) {
-          state.localJobs.unshift(localResult);
+          pushLocalJob(localResult);
           renderJobs();
           continue;
         }
@@ -2481,12 +2510,8 @@ $("#jobs-list").addEventListener("click", async (e) => {
 
   const copyErr = e.target.closest("[data-copy-err]");
   if (copyErr) {
-    try {
-      await navigator.clipboard.writeText(copyErr.dataset.copyErr || "");
-      showToast("已複製錯誤訊息");
-    } catch {
-      showToast("瀏覽器未允許存取剪貼簿", true);
-    }
+    const ok = await copyTextSafe(copyErr.dataset.copyErr || "");
+    showToast(ok ? "已複製錯誤訊息" : "瀏覽器未允許存取剪貼簿", !ok);
     return;
   }
 
@@ -2885,7 +2910,7 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
       const outName = `${state.pdfFiles[0].name.replace(/\.[^.]+$/, "")}_等${state.pdfFiles.length}張.pdf`;
       recordLocalSavings(totalBytes);
       updateLocalSavingsBadge();
-      state.localJobs.unshift({
+      pushLocalJob({
         id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
         isLocal: true,
         status: "done",
@@ -2902,6 +2927,7 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
         note: `已於本地合併 ${state.pdfFiles.length} 張照片為 A4 PDF · 不扣額度`,
         created_at: Date.now() / 1000,
         blobUrl,
+        blob,
       });
       state.pdfFiles = [];
       renderPdfToolFiles();
