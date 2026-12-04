@@ -1245,6 +1245,24 @@
   4. **自動化驗證（`tests/test_stage77_totp_and_wcag.py`）**：於 JSC 以 RFC 6238 Appendix B 全部 6 組官方 SHA-1 測試向量（`t=59` 至 `t=20000000000`）逐筆驗證 100% 一致，並實測 WCAG 淺／深背景自動修色與 74 項工具完整同步。
 - **驗證結果**：20/20 測試通過（1.45s）。
 
+---
+
+## Stage 78：全站前端樣式／列印／無障礙與管理後台審計篩選 100% 一致性守衛
+
+- **時間**：2026-12-05 06:51 (+08:00)
+- **備份分支**：`backup/stage-78-admin-audit-and-css-guards`
+- **目標**：補齊管理後台審計事件篩選器遺漏的 9 種後端事件、加上繁中事件標籤與列印／減少動態無障礙樣式，並建立跨檔 CSS 變數與前後端審計動作 AST 永久守衛。
+- **核心變更**：
+  1. **管理後台 20 種審計事件完整對齊（`static/admin.html`, `static/admin.js?v=10`）**：
+     - `#audit-action-filter` 補齊全部 9 種漏列事件（`user_created`、`user_updated`、`user_password_reset`、`user_deleted`、`invite_created`、`invite_toggled`、`invite_deleted`、`settings_exported`、`settings_reset_defaults`）與無障礙 `aria-label`；
+     - `admin.js` 新增 `AUDIT_ACTION_LABELS` 繁中語意對照表與 `AUDIT_DANGER_ACTIONS` 警示徽章（滑鼠懸停仍可檢視原始事件鍵）。
+  2. **列印樣式、減少動態與雙主題系統控制項同步（`static/styles.css?v=17`）**：
+     - 新增 `@media print` 潔淨列印樣式（自動隱藏導覽列、分頁與按鈕，專注呈現報表與文件內容）；
+     - 擴大 `@media (prefers-reduced-motion: reduce)` 覆蓋所有過渡動畫，並於 `:root` 補齊 `color-scheme: light`。
+  3. **快取版本同步（`static/index.html`, `static/admin.html`, `static/sw.js`）**：升級至 `litebox-shell-v58`。
+  4. **永久靜態守衛（`tests/test_stage78_admin_audit_and_css_guards.py`）**：跨全站所有 `.html`/`.js`/`.css` 掃描 `var(--...)` 零未定義引用，並以 Python AST 自動解析全部 `db.log_audit()` 呼叫，永久強制與 `admin.html` 篩選選單及 `admin.js` 標籤表 100% 一致。
+- **驗證結果**：22/22 測試通過（1.51s）。
+
 
 
 

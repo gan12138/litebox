@@ -1086,6 +1086,37 @@ $("#invites-tbody").addEventListener("click", async (e) => {
 });
 
 // === 安全與操作審計日誌 ===
+const AUDIT_ACTION_LABELS = {
+  login_failed: "登入失敗",
+  admin_login: "管理員登入",
+  admin_login_denied: "越權登入攔截",
+  password_changed: "變更密碼",
+  user_created: "建立帳號",
+  user_updated: "修改帳號",
+  user_password_reset: "重設帳號密碼",
+  user_deleted: "刪除帳號",
+  invite_created: "建立邀請碼",
+  invite_toggled: "切換邀請碼",
+  invite_deleted: "刪除邀請碼",
+  settings_updated: "修改設定",
+  settings_reset_defaults: "重設預設值",
+  settings_exported: "匯出設定",
+  settings_imported: "匯入設定",
+  db_optimized: "壓實資料庫",
+  db_backup_downloaded: "下載熱備份",
+  audit_exported: "匯出日誌 CSV",
+  queue_cancel: "取消佇列任務",
+  storage_purged: "清空暫存",
+};
+
+const AUDIT_DANGER_ACTIONS = new Set([
+  "login_failed",
+  "admin_login_denied",
+  "user_deleted",
+  "invite_deleted",
+  "storage_purged",
+]);
+
 async function loadAuditLogs() {
   const tbody = $("#audit-tbody");
   if (!tbody) return;
@@ -1107,7 +1138,7 @@ async function loadAuditLogs() {
         <tr>
           <td class="mono" style="font-size:12px; white-space:nowrap;">${formatDate(l.created_at)}</td>
           <td><strong>${escapeHtml(l.actor)}</strong></td>
-          <td><span class="badge ${l.action.includes("fail") || l.action.includes("denied") ? "badge-err" : "badge-server"}">${escapeHtml(l.action)}</span></td>
+          <td><span class="badge ${AUDIT_DANGER_ACTIONS.has(l.action) ? "badge-err" : "badge-server"}" title="${escapeHtml(l.action)}">${escapeHtml(AUDIT_ACTION_LABELS[l.action] || l.action)}</span></td>
           <td style="font-size:12px; color:var(--ink-secondary);">${escapeHtml(l.detail)}</td>
           <td class="mono" style="font-size:12px; color:var(--ink-muted);">${escapeHtml(l.ip)}</td>
         </tr>`

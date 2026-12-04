@@ -25,6 +25,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
+  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
@@ -2305,9 +2306,42 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
   .progress-indeterminate {
     animation: none;
     width: 100%;
     opacity: 0.35;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .topbar,
+  .mode-tabs,
+  .tb-filter-bar,
+  .tb-subtabs,
+  .panel-actions,
+  .modal-backdrop,
+  .toast,
+  .site-footer,
+  .btn,
+  .scenario-row {
+    display: none !important;
+  }
+  .panel {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+  }
+  .page {
+    max-width: 100% !important;
+    padding: 0 !important;
   }
 }
