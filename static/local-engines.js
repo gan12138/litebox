@@ -2521,6 +2521,150 @@ export function buildDocxBytesFromCsv(csvText) {
   return _packOoxmlDocxBytes(`<w:tbl>${tblPr}${tblGrid}${trList.join("")}</w:tbl><w:p/>`);
 }
 
+function _decodeHtmlEntitiesPure(str) {
+  const named = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+    ndash: "–",
+    mdash: "—",
+    copy: "©",
+    reg: "®",
+    hellip: "…",
+  };
+  return String(str || "").replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, code) => {
+    if (code[0] === "#") {
+      const cp = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+      if (Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff) {
+        try {
+          return String.fromCodePoint(cp);
+        } catch {
+          return "";
+        }
+      }
+      return "";
+    }
+    return named[code.toLowerCase()] ?? m;
+  });
+}
+
+function _stripInlineHtml(fragment) {
+  const text = String(fragment || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+  return _decodeHtmlEntitiesPure(text)
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .trim();
+}
+
+function _buildOoxmlTableFromRows(rows, firstRowIsHeader = true) {
+  if (!rows.length) return "";
+  const colCount = Math.max(1, Math.min(20, ...rows.map((r) => r.length)));
+  const colWidthDxa = Math.max(800, Math.floor(9026 / colCount));
+  const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colWidthDxa}"/>`.repeat(colCount)}</w:tblGrid>`;
+  const tblPr =
+    '<w:tblPr><w:tblW w:w="5000" w:type="pct"/>' +
+    '<w:tblBorders>' +
+    '<w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    "</w:tblBorders>" +
+    '<w:tblCellMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>' +
+    "</w:tblPr>";
+  const trList = rows.slice(0, 300).map((r, rIdx) => {
+    const isHdr = firstRowIsHeader && rIdx === 0;
+    const cells = [];
+    for (let c = 0; c < colCount; c++) {
+      const val = _xmlEscapeClean(r[c] ?? "");
+      const shd = isHdr ? '<w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/>' : "";
+      const rPr = isHdr ? "<w:rPr><w:b/></w:rPr>" : "";
+      cells.push(`<w:tc><w:tcPr><w:tcW w:w="${colWidthDxa}" w:type="dxa"/>${shd}</w:tcPr><w:p><w:r>${rPr}<w:t xml:space="preserve">${val}</w:t></w:r></w:p></w:tc>`);
+    }
+    return `<w:tr>${isHdr ? "<w:trPr><w:tblHeader/></w:trPr>" : ""}${cells.join("")}</w:tr>`;
+  });
+  return `<w:tbl>${tblPr}${tblGrid}${trList.join("")}</w:tbl><w:p/>`;
+}
+
+/**
+ * 純 JS 零依賴將 HTML 文件轉為標準 ISO/IEC 29500 OOXML .docx 位元組（0% VPS CPU）。
+ * 自動剝除 script/style，保留標題層級（H1–H4）、段落、清單與原生 Word 表格。
+ */
+export function buildDocxBytesFromHtml(htmlText) {
+  let cleaned = String(htmlText || "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+
+  const bodyMatch = cleaned.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch) cleaned = bodyMatch[1];
+
+  const blocksXml = [];
+  const headingSizes = { h1: 36, h2: 30, h3: 26, h4: 24 };
+  // 依原文順序依序提取 table / h1-h4 / li / p / blockquote / pre
+  const blockRe = /<(table|h[1-4]|li|p|blockquote|pre)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let m;
+  while ((m = blockRe.exec(cleaned)) !== null && blocksXml.length < 4000) {
+    const tag = m[1].toLowerCase();
+    const inner = m[2];
+    if (tag === "table") {
+      const rows = [];
+      let hasTh = false;
+      const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+      let trM;
+      while ((trM = trRe.exec(inner)) !== null && rows.length < 300) {
+        const rowCells = [];
+        const cellRe = /<(t[hd])\b[^>]*>([\s\S]*?)<\/\1>/gi;
+        let cM;
+        while ((cM = cellRe.exec(trM[1])) !== null && rowCells.length < 20) {
+          if (cM[1].toLowerCase() === "th") hasTh = true;
+          rowCells.push(_stripInlineHtml(cM[2]).replace(/\n+/g, " "));
+        }
+        if (rowCells.length) rows.push(rowCells);
+      }
+      if (rows.length) {
+        blocksXml.push(_buildOoxmlTableFromRows(rows, hasTh || rows.length > 1));
+      }
+    } else if (headingSizes[tag]) {
+      const txt = _xmlEscapeClean(_stripInlineHtml(inner).replace(/\n+/g, " "));
+      if (!txt) continue;
+      const sz = headingSizes[tag];
+      blocksXml.push(
+        `<w:p><w:pPr><w:spacing w:before="220" w:after="100"/></w:pPr>` +
+          `<w:r><w:rPr><w:b/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/></w:rPr>` +
+          `<w:t xml:space="preserve">${txt}</w:t></w:r></w:p>`
+      );
+    } else if (tag === "li") {
+      const txt = _xmlEscapeClean(_stripInlineHtml(inner).replace(/\n+/g, " "));
+      if (!txt) continue;
+      blocksXml.push(
+        `<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80" w:line="276" w:lineRule="auto"/></w:pPr>` +
+          `<w:r><w:t xml:space="preserve">• ${txt}</w:t></w:r></w:p>`
+      );
+    } else {
+      const lines = _stripInlineHtml(inner).split("\n");
+      for (const ln of lines) {
+        const cleanLn = _xmlEscapeClean(ln);
+        if (!cleanLn) continue;
+        blocksXml.push(
+          `<w:p><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>` +
+            `<w:r><w:t xml:space="preserve">${cleanLn}</w:t></w:r></w:p>`
+        );
+      }
+    }
+  }
+
+  if (blocksXml.length === 0) {
+    return buildDocxBytesFromText(extractPlainTextFromHtml(htmlText));
+  }
+  return _packOoxmlDocxBytes(blocksXml.join(""));
+}
+
 /**
  * 純 JS 零依賴將單張或多張圖片（JPG/PNG 位元組）封裝為標準 ISO/IEC 29500 A4 Word (.docx)，
  * 自動等比適配 A4 可列印範圍（159×232 mm），每圖獨立置中一頁（0% VPS CPU）。
@@ -2720,6 +2864,11 @@ export async function processTextDocumentLocally(item) {
     outBlob = new Blob([docxBytes], { type: DOCX_MIME });
     engineLabel = "瀏覽器純 JS CSV → Word 表格引擎（本地零上傳）";
     note = "已自動辨識編碼並產出帶表頭樣式 Word 表格 (.DOCX) · 零上傳不扣額度";
+  } else if (item.normExt === "html" && targetExt === "docx") {
+    const docxBytes = buildDocxBytesFromHtml(raw);
+    outBlob = new Blob([docxBytes], { type: DOCX_MIME });
+    engineLabel = "瀏覽器純 JS HTML → Word 結構化引擎（本地零上傳）";
+    note = "已於瀏覽器解析標題、段落、清單與表格並封裝為 .DOCX · 零上傳不扣額度";
   } else if (item.normExt === "html" && targetExt === "txt") {
     outBlob = new Blob([extractPlainTextFromHtml(raw)], { type: "text/plain;charset=utf-8" });
     engineLabel = "瀏覽器 HTML → 純文字提取（本地零上傳）";

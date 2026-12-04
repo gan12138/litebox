@@ -37,10 +37,11 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=22";
+} from "./local-engines.js?v=23";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   addBusinessDays,
+  arabicToRoman,
   buildAsciiDirectoryTree,
   buildCssGradient,
   buildFaviconKitMeta,
@@ -53,6 +54,7 @@ import {
   cleanAndSortLines,
   computeBatchRenamePlan,
   computeChmodFromOctal,
+  computeDescriptiveStats,
   computeInvoiceTotals,
   computePrintSize,
   computeTextStats,
@@ -83,20 +85,24 @@ import {
   jsonToCsv,
   jsonToPythonDataclass,
   jsonToTypeScript,
+  numberToEnFinancial,
+  numberToZhFinancial,
   parseDataUriMeta,
   parseDelimitedOrMarkdownTable,
   parseInvoiceItemLines,
+  parseNumericSeries,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
   renderBarcodeSvg,
   renderMarkdownSafeHtml,
+  romanToArabic,
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=19";
+} from "./text-tools.js?v=20";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -211,15 +217,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 48 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 50 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 48 項工具（例：報價單、請款單、目錄樹、批次改名、名片 VCF、CIDR、手寫簽名、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 50 項工具（例：支票大寫、統計直方圖、報價單、目錄樹、批次改名、CIDR、手寫簽名、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (48)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (50)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -263,6 +269,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="date-calc" data-tb-cat="doc" data-tb-kw="日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機">日期・工作天・時區・工時</button>
       <button type="button" class="tb-tab" data-tb="card-ics" data-tb-cat="doc" data-tb-kw="名片 vcard vcf 聯絡人 行事曆 行程 會議 邀請 ics ical 日曆">電子名片 VCF・行事曆 ICS</button>
       <button type="button" class="tb-tab" data-tb="invoice-gen" data-tb-cat="doc" data-tb-kw="報價單 請款單 收據 發票 營業稅 5% 列印 pdf html quotation invoice">離線報價／請款單列印</button>
+      <button type="button" class="tb-tab" data-tb="zh-money" data-tb-cat="doc" data-tb-kw="支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman">金融大寫金額・羅馬數字</button>
+      <button type="button" class="tb-tab" data-tb="data-stats" data-tb-cat="doc" data-tb-kw="統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析">離線統計分析・直方圖</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -1733,6 +1741,60 @@ README.md</textarea>
         <button type="button" id="tb-rn-zip" class="btn btn-primary btn-sm" disabled>批次改名並打包 ZIP（0% VPS）</button>
       </div>
       <div id="tb-rn-preview" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; max-height:170px; overflow:auto; line-height:1.7;"></div>
+    </div>
+
+    <!-- 49. 支票合約繁中／英文金融大寫金額＋羅馬數字雙向換算 -->
+    <div class="tb-pane hidden" data-tb-pane="zh-money">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">支票／合約金融大寫金額</strong>
+        <input type="text" id="tb-mon-in" class="text-input mono" style="flex:1; min-width:190px;" value="123456.78" placeholder="輸入金額（例 10050 或 123,456.78）" aria-label="金融金額數字輸入" />
+        <select id="tb-mon-en-cur" class="select-input select-sm" aria-label="英文幣別單位">
+          <option value="DOLLARS" selected>DOLLARS（美元／新臺幣通用）</option>
+          <option value="NEW TAIWAN DOLLARS">NEW TAIWAN DOLLARS</option>
+          <option value="HONG KONG DOLLARS">HONG KONG DOLLARS</option>
+        </select>
+      </div>
+      <div style="margin-top:8px; padding:12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); display:grid; gap:8px;">
+        <div>
+          <div style="font-size:11px; color:var(--ink-muted);">繁體中文金融大寫（銀行支票／合約標準）</div>
+          <div id="tb-mon-zh-out" style="font-size:18px; font-weight:700; color:var(--ink-primary); margin-top:2px;"></div>
+        </div>
+        <div>
+          <div style="font-size:11px; color:var(--ink-muted);">英文合約／支票大寫</div>
+          <div id="tb-mon-en-out" class="mono" style="font-size:12px; color:var(--ink-primary); margin-top:2px; word-break:break-word;"></div>
+        </div>
+        <div class="tb-controls-row" style="flex-wrap:wrap;">
+          <button type="button" id="tb-mon-copy-zh" class="btn btn-primary btn-sm">複製繁中大寫</button>
+          <button type="button" id="tb-mon-copy-en" class="btn btn-subtle btn-sm">複製英文大寫</button>
+        </div>
+      </div>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">羅馬數字雙向換算（1–3999）</strong>
+        <input type="number" id="tb-rom-num" class="text-input mono" style="width:120px;" min="1" max="3999" value="2026" aria-label="阿拉伯數字" />
+        <span class="mono" style="color:var(--ink-muted);">⇄</span>
+        <input type="text" id="tb-rom-str" class="text-input mono" style="width:160px;" value="MMXXVI" placeholder="例：MMXXVI" aria-label="羅馬數字" />
+        <span id="tb-rom-status" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+      </div>
+    </div>
+
+    <!-- 50. 離線資料統計分析（Mean/Median/Std/P95/P99/IQR）＋高清直方圖 PNG -->
+    <div class="tb-pane hidden" data-tb-pane="data-stats">
+      <div class="form-field">
+        <label class="field-label" for="tb-st-input">貼入數值清單（支援 Excel 欄位換行、逗號、空格、$ 與 %，資料絕不上傳）</label>
+        <textarea id="tb-st-input" class="text-input mono" rows="4" style="font-size:12px;">42, 48, 51, 53, 55, 57, 58, 60, 61, 63, 64, 65, 68, 72, 75, 81, 128</textarea>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <label class="field-label" for="tb-st-bins" style="margin:0;">分箱數（0＝自動）</label>
+        <input id="tb-st-bins" type="number" class="text-input mono" style="width:74px;" min="0" max="20" value="0" />
+        <button type="button" id="tb-st-copy" class="btn btn-subtle btn-sm">複製統計摘要</button>
+        <button type="button" id="tb-st-dl-png" class="btn btn-primary btn-sm">下載直方圖 (.PNG)</button>
+      </div>
+      <div id="tb-st-metrics" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+      <div class="tb-preview-box" style="margin-top:8px; background:var(--bg-recessed);">
+        <canvas id="tb-st-canvas" width="720" height="280" style="max-width:100%; height:auto; display:block;"></canvas>
+      </div>
     </div>
   `;
 
@@ -5991,6 +6053,171 @@ README.md</textarea>
     }
   });
   renderTreeAndRename();
+
+  // === 工具 49：支票合約繁中／英文大寫金額＋羅馬數字雙向換算（0% VPS） ===
+  const monIn = container.querySelector("#tb-mon-in");
+  const monCur = container.querySelector("#tb-mon-en-cur");
+  const monZhOut = container.querySelector("#tb-mon-zh-out");
+  const monEnOut = container.querySelector("#tb-mon-en-out");
+  let lastZhMoney = "";
+  let lastEnMoney = "";
+  const renderMoney = () => {
+    try {
+      lastZhMoney = numberToZhFinancial(monIn.value);
+      lastEnMoney = numberToEnFinancial(monIn.value, monCur.value);
+      monZhOut.textContent = lastZhMoney;
+      monEnOut.textContent = lastEnMoney;
+    } catch (err) {
+      lastZhMoney = "";
+      lastEnMoney = "";
+      monZhOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+      monEnOut.textContent = "";
+    }
+  };
+  monIn.addEventListener("input", renderMoney);
+  monCur.addEventListener("change", renderMoney);
+  container.querySelector("#tb-mon-copy-zh").addEventListener("click", async () => {
+    if (!lastZhMoney) return;
+    const ok = await copyTextSafe(lastZhMoney);
+    showToast(ok ? "已複製繁中金融大寫金額" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-mon-copy-en").addEventListener("click", async () => {
+    if (!lastEnMoney) return;
+    const ok = await copyTextSafe(lastEnMoney);
+    showToast(ok ? "已複製英文合約大寫金額" : "無法寫入剪貼簿", !ok);
+  });
+  renderMoney();
+
+  const romNum = container.querySelector("#tb-rom-num");
+  const romStr = container.querySelector("#tb-rom-str");
+  const romStatus = container.querySelector("#tb-rom-status");
+  romNum.addEventListener("input", () => {
+    try {
+      romStr.value = arabicToRoman(romNum.value);
+      romStatus.textContent = "已轉換為標準羅馬數字";
+    } catch (err) {
+      romStatus.textContent = err.message || "無效整數";
+    }
+  });
+  romStr.addEventListener("input", () => {
+    try {
+      romNum.value = String(romanToArabic(romStr.value));
+      romStatus.textContent = "已轉換為阿拉伯數字";
+    } catch (err) {
+      romStatus.textContent = err.message || "無效羅馬數字";
+    }
+  });
+
+  // === 工具 50：離線資料統計分析＋直方圖 PNG 匯出（0% VPS） ===
+  const stInput = container.querySelector("#tb-st-input");
+  const stBins = container.querySelector("#tb-st-bins");
+  const stMetrics = container.querySelector("#tb-st-metrics");
+  const stCanvas = container.querySelector("#tb-st-canvas");
+  let lastStatsSummary = "";
+  const fmtStat = (v) => (Number.isInteger(v) ? String(v) : Number(v).toFixed(4).replace(/\.?0+$/, ""));
+
+  const drawHistogram = (stats) => {
+    const ctx = stCanvas.getContext("2d");
+    const W = stCanvas.width;
+    const H = stCanvas.height;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, H);
+
+    const padL = 48;
+    const padR = 20;
+    const padT = 26;
+    const padB = 46;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxCnt = Math.max(1, ...stats.bins.map((b) => b.count));
+
+    // 水平參考網格
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.font = "11px monospace";
+    ctx.fillStyle = "#475569";
+    for (let g = 0; g <= 4; g++) {
+      const y = padT + plotH - (plotH * g) / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(W - padR, y);
+      ctx.stroke();
+      const val = Math.round((maxCnt * g) / 4);
+      ctx.textAlign = "right";
+      ctx.fillText(String(val), padL - 6, y + 4);
+    }
+
+    // 柱狀體
+    const gap = 4;
+    const barW = Math.max(8, (plotW - gap * (stats.bins.length - 1)) / stats.bins.length);
+    stats.bins.forEach((b, i) => {
+      const x = padL + i * (barW + gap);
+      const bh = (b.count / maxCnt) * plotH;
+      const y = padT + plotH - bh;
+      ctx.fillStyle = "#2563eb";
+      ctx.fillRect(x, y, barW, bh);
+      if (b.count > 0) {
+        ctx.fillStyle = "#0f172a";
+        ctx.textAlign = "center";
+        ctx.fillText(String(b.count), x + barW / 2, Math.max(14, y - 5));
+      }
+      ctx.fillStyle = "#475569";
+      ctx.textAlign = "center";
+      if (stats.bins.length <= 10 || i % 2 === 0 || i === stats.bins.length - 1) {
+        ctx.fillText(fmtStat(b.start), x + barW / 2, H - 16);
+      }
+    });
+
+    // 標題註記
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "left";
+    ctx.font = "bold 12px sans-serif";
+    ctx.fillText(
+      `頻率分布直方圖 (N=${stats.count}, Mean=${fmtStat(stats.mean)}, Median=${fmtStat(stats.median)}, P95=${fmtStat(stats.p95)})`,
+      padL,
+      16
+    );
+  };
+
+  const renderStats = () => {
+    try {
+      const { values, skipped } = parseNumericSeries(stInput.value);
+      const s = computeDescriptiveStats(values, Number(stBins.value || 0));
+      const modeStr = s.modes.length ? `${s.modes.map(fmtStat).join(", ")}（各 ${s.modeFreq} 次）` : "無重複眾數";
+      const outStr = s.outliers.length ? s.outliers.map(fmtStat).join(", ") : "無（1.5×IQR 內）";
+      lastStatsSummary =
+        `樣本數 N=${s.count} | 總和=${fmtStat(s.sum)} | 平均 Mean=${fmtStat(s.mean)} | 中位數 Median=${fmtStat(s.median)}\n` +
+        `樣本標準差 s=${fmtStat(s.stdSample)} | 母體標準差 σ=${fmtStat(s.stdPop)} | 最小=${fmtStat(s.min)} | 最大=${fmtStat(s.max)}\n` +
+        `Q1=${fmtStat(s.q1)} | Q3=${fmtStat(s.q3)} | IQR=${fmtStat(s.iqr)} | P90=${fmtStat(s.p90)} | P95=${fmtStat(s.p95)} | P99=${fmtStat(s.p99)}\n` +
+        `眾數=${modeStr} | 離群值=${outStr}`;
+      stMetrics.innerHTML =
+        `<div><strong>N = ${s.count}</strong>${skipped ? `（已略過 ${skipped} 筆非數值）` : ""} · 總和 <strong>${fmtStat(s.sum)}</strong> · 平均 <strong>${fmtStat(s.mean)}</strong> · 中位數 <strong>${fmtStat(s.median)}</strong></div>` +
+        `<div>最小 ${fmtStat(s.min)} · 最大 ${fmtStat(s.max)} · 全距 ${fmtStat(s.range)} · 樣本標準差 s=${fmtStat(s.stdSample)} · 母體 σ=${fmtStat(s.stdPop)}</div>` +
+        `<div>Q1=${fmtStat(s.q1)} · Q3=${fmtStat(s.q3)} · IQR=${fmtStat(s.iqr)} · <strong>P90=${fmtStat(s.p90)} · P95=${fmtStat(s.p95)} · P99=${fmtStat(s.p99)}</strong></div>` +
+        `<div>眾數：${esc(modeStr)} · 離群值（1.5×IQR）：${esc(outStr)}</div>`;
+      drawHistogram(s);
+    } catch (err) {
+      lastStatsSummary = "";
+      stMetrics.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  stInput.addEventListener("input", renderStats);
+  stBins.addEventListener("input", renderStats);
+  container.querySelector("#tb-st-copy").addEventListener("click", async () => {
+    if (!lastStatsSummary) return;
+    const ok = await copyTextSafe(lastStatsSummary);
+    showToast(ok ? "已複製統計分析摘要" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-st-dl-png").addEventListener("click", () => {
+    stCanvas.toBlob((blob) => {
+      if (!blob) return;
+      downloadBlob(blob, "LiteBox_統計直方圖.png");
+      recordLocalSavings(blob.size);
+      onSavingsUpdate?.();
+      showToast("已於本地下載高清統計直方圖 (.PNG)");
+    }, "image/png");
+  });
+  renderStats();
 
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {

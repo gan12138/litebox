@@ -1552,6 +1552,25 @@
   4. **自動化驗證（`tests/test_stage94_offline_and_deploy_hardening.py`）**：實測 `bash -n` 語法與強密碼 `P@ss|w0rd&123\test/ok$99` 寫入 `.env` 且鎖定 `0o600`，驗證反代範本、容器 CLI 與前端離線模式，同步通過 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：18/18 測試通過（0.69s）。
 
+---
+
+## Stage 95：純 JS `HTML → .DOCX` 零上傳分流＋本地百寶箱 50 項里程碑（#49 金融大寫金額／羅馬數字＋#50 離線統計分析與直方圖）
+
+- **時間**：2026-12-05 07:39 (+08:00)
+- **備份分支**：`backup/stage-95-html-docx-and-50-local-tools`
+- **目標**：再把 `.html`/`.htm`（≤ 4 MB）轉 Word `.docx` 徹底下放至瀏覽器零算力執行，並正式把本地零算力百寶箱推進至 **50 項里程碑**（全站累積 **38 項 PDF 瑞士刀＋50 項零算力百寶箱＝88 項專精工具**）。
+- **核心變更**：
+  1. **瀏覽器純 JS `HTML → .DOCX` 結構化 OOXML 引擎（`static/local-engines.js`, `static/app.js`）**：
+     - 新增 `buildDocxBytesFromHtml()`，免 DOM 即可剝除 `<script>/<style>/<noscript>`，依原文順序保留 `<h1>`–`<h4>` 字級、`<p>`、HTML 實體解碼、`<li>` 項目符號與原生 `<table>` 表格（含 `<w:tblGrid>`、`<w:tblHeader/>` 與表頭底色），接軌 `processTextDocumentLocally()`，使 `TXT`/`CSV`/`HTML` → `.DOCX` 全部 0% VPS 算力零上傳完成。
+  2. **#49 金融大寫金額與羅馬數字雙向換算（`zh-money`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作字串級高精度 `numberToZhFinancial()`（臺灣銀行支票／合約標準「壹貳參…元整／角分」，最高千億級、精準處理跨萬億節連續零）、`numberToEnFinancial()` 英文合約大寫與正規 `arabicToRoman()` / `romanToArabic()`（1–3999，拒收 `IIII` 等非正規寫法）。
+  3. **#50 離線資料統計分析與直方圖 PNG（`data-stats`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `parseNumericSeries()` 與 `computeDescriptiveStats()`，即時算出樣本數、總和、平均、中位數、眾數、樣本／母體標準差、Q1/Q3/IQR、`P90/P95/P99`、Tukey `1.5×IQR` 離群值與 Sturges 自動分箱，並於 Canvas 繪製高清頻率直方圖供一鍵下載 `.PNG`（0% VPS）。
+  4. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 50 項，升級至 `litebox-shell-v69`（`app.js?v=65`, `local-engines.js?v=23`, `toolbox.js?v=40`, `text-tools.js?v=20`）。
+  5. **跨語言自動化驗證（`tests/test_stage95_html_docx_and_50_tools_milestone.py`）**：以 Python `python-docx` 真正解析 JSC 產出的 HTML→DOCX 位元組驗證標題、實體、清單、表格與零腳本殘留，並驗證全部金融大寫邊界、離群值統計與 `50 + 38 = 88` 工具對齊。
+- **驗證結果**：19/19 測試通過（0.76s）。
+
+
 
 
 

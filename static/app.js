@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=22";
+} from "./local-engines.js?v=23";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=19";
+} from "./text-tools.js?v=20";
 
 const FORMAT_CATALOG = {
   document: {
@@ -332,7 +332,7 @@ function canRunInBrowser(item) {
     const tgt = item.action === "compress" ? item.normExt : item.target;
     if (item.normExt === "html" && tgt === "txt") return true;
     if (item.normExt === "csv" && tgt === "txt") return true;
-    if ((item.normExt === "txt" || item.normExt === "csv") && tgt === "docx" && item.file.size <= 4 * 1024 * 1024) {
+    if ((item.normExt === "txt" || item.normExt === "csv" || item.normExt === "html") && tgt === "docx" && item.file.size <= 4 * 1024 * 1024) {
       return true;
     }
     if (item.action === "compress" && ["txt", "csv", "html"].includes(item.normExt)) return true;
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=39");
+        const mod = await import("./toolbox.js?v=40");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3240,6 +3240,8 @@ const CMDK_LOCAL_TOOLS = [
   { id: "date-calc", title: "日期・工作天・時區・工時", desc: "自然日／工作天推算、全球時區對照與多段工時／片長加總", kw: "日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機" },
   { id: "card-ics", title: "電子名片 VCF・行事曆 ICS", desc: "離線產出 iPhone/Outlook 聯絡人名片 .VCF 與會議行程邀請 .ICS", kw: "名片 vcard vcf 聯絡人 行事曆 行程 會議 邀請 ics ical 日曆" },
   { id: "invoice-gen", title: "離線報價／請款單列印", desc: "含 5% 營業稅自動計算與純淨 A4 列印 PDF／獨立 HTML 報價單", kw: "報價單 請款單 收據 發票 營業稅 5% 列印 pdf html quotation invoice" },
+  { id: "zh-money", title: "金融大寫金額・羅馬數字", desc: "臺灣支票合約繁中壹貳參大寫、英文合約金額與羅馬數字雙向換算", kw: "支票 大寫 金額 財務 國字 壹貳參 英文 合約 羅馬數字 roman" },
+  { id: "data-stats", title: "離線統計分析・直方圖", desc: "即時計算 Mean/Median/Std/IQR/P95/P99、離群值並匯出直方圖 PNG", kw: "統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },

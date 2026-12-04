@@ -3375,3 +3375,318 @@ export function computeBatchRenamePlan(filenames, opts = {}) {
 
   return { plan, changedCount, collisionCount };
 }
+
+// === 工具 #49：支票／合約繁中＆英文金融大寫金額與羅馬數字雙向換算（0% VPS） ===
+const _ZH_DIGITS = ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"];
+const _ZH_SMALL_UNITS = ["", "拾", "佰", "仟"];
+const _ZH_BIG_UNITS = ["", "萬", "億"];
+
+function _parseDecimalAmountStr(rawInput) {
+  const clean = String(rawInput ?? "")
+    .trim()
+    .replace(/^(?:NT\$|US\$|HK\$|\$|￥|¥)/i, "")
+    .replace(/[,\s_]+/g, "");
+  if (!clean) throw new Error("請輸入金額數字（例如 123456.78）。");
+  const m = clean.match(/^(-)?(\d+)(?:\.(\d+))?$/);
+  if (!m) throw new Error("金額格式無效，請輸入純數字（可含千分位逗號與最多兩位小數）。");
+  const neg = Boolean(m[1]);
+  const intPart = m[2].replace(/^0+(?=\d)/, "");
+  const rawDec = m[3] || "";
+  if (intPart.length > 12) throw new Error("金額上限為 999,999,999,999.99（千億級）。");
+  // 若超過 2 位小數，安全四捨五入至 2 位
+  let decPadded = rawDec.slice(0, 2).padEnd(2, "0");
+  let intBig = BigInt(intPart);
+  if (rawDec.length > 2 && Number(rawDec[2]) >= 5) {
+    let cents = Number(decPadded) + 1;
+    if (cents >= 100) {
+      intBig += 1n;
+      cents = 0;
+    }
+    decPadded = String(cents).padStart(2, "0");
+  }
+  const finalIntStr = intBig.toString();
+  if (finalIntStr.length > 12) throw new Error("四捨五入後金額超過千億上限。");
+  return {
+    neg: neg && (intBig > 0n || decPadded !== "00"),
+    intStr: finalIntStr,
+    jiao: Number(decPadded[0]),
+    fen: Number(decPadded[1]),
+  };
+}
+
+export function numberToZhFinancial(rawInput) {
+  const { neg, intStr, jiao, fen } = _parseDecimalAmountStr(rawInput);
+  const prefix = neg ? "負" : "";
+
+  if (intStr === "0" && jiao === 0 && fen === 0) {
+    return "零元整";
+  }
+
+  let zhInt = "";
+  if (intStr !== "0") {
+    // 由右至左每 4 位分節（個、萬、億）
+    const groups = [];
+    for (let end = intStr.length; end > 0; end -= 4) {
+      groups.push(intStr.slice(Math.max(0, end - 4), end));
+    }
+    let needZeroAcrossGroup = false;
+    for (let gIdx = groups.length - 1; gIdx >= 0; gIdx--) {
+      const grp = groups[gIdx];
+      const grpNum = Number(grp);
+      if (grpNum === 0) {
+        if (zhInt) needZeroAcrossGroup = true;
+        continue;
+      }
+      // 若前一個較高節有非零值，且本節千位為 0 或跨過全零節，補一個「零」
+      if (zhInt && (needZeroAcrossGroup || (grp.length === 4 && grp[0] === "0"))) {
+        zhInt += "零";
+      }
+      needZeroAcrossGroup = false;
+      let seg = "";
+      let zeroPending = false;
+      for (let i = 0; i < grp.length; i++) {
+        const d = Number(grp[i]);
+        const pos = grp.length - 1 - i;
+        if (d === 0) {
+          if (seg) zeroPending = true;
+        } else {
+          if (zeroPending) {
+            seg += "零";
+            zeroPending = false;
+          }
+          seg += _ZH_DIGITS[d] + _ZH_SMALL_UNITS[pos];
+        }
+      }
+      zhInt += seg + _ZH_BIG_UNITS[gIdx];
+    }
+  }
+
+  let out = prefix;
+  if (zhInt) out += `${zhInt}元`;
+  if (jiao === 0 && fen === 0) {
+    out += "整";
+  } else {
+    if (jiao === 0) {
+      if (zhInt) out += "零";
+      out += `${_ZH_DIGITS[fen]}分`;
+    } else if (fen === 0) {
+      out += `${_ZH_DIGITS[jiao]}角整`;
+    } else {
+      out += `${_ZH_DIGITS[jiao]}角${_ZH_DIGITS[fen]}分`;
+    }
+  }
+  return out;
+}
+
+const _EN_ONES = ["", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"];
+const _EN_TENS = ["", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY"];
+const _EN_SCALES = ["", "THOUSAND", "MILLION", "BILLION"];
+
+function _enUnderThousand(n) {
+  const parts = [];
+  const h = Math.floor(n / 100);
+  const rem = n % 100;
+  if (h > 0) parts.push(`${_EN_ONES[h]} HUNDRED`);
+  if (rem >= 20) {
+    const t = Math.floor(rem / 10);
+    const o = rem % 10;
+    parts.push(o > 0 ? `${_EN_TENS[t]}-${_EN_ONES[o]}` : _EN_TENS[t]);
+  } else if (rem > 0) {
+    parts.push(_EN_ONES[rem]);
+  }
+  return parts.join(" ");
+}
+
+export function numberToEnFinancial(rawInput, currencyWord = "DOLLARS") {
+  const { neg, intStr, jiao, fen } = _parseDecimalAmountStr(rawInput);
+  const cents = jiao * 10 + fen;
+  const cur = String(currencyWord || "DOLLARS").trim().toUpperCase() || "DOLLARS";
+  const prefix = neg ? "MINUS " : "";
+
+  let words = "";
+  if (intStr === "0") {
+    words = "ZERO";
+  } else {
+    const chunks = [];
+    for (let end = intStr.length; end > 0; end -= 3) {
+      chunks.push(Number(intStr.slice(Math.max(0, end - 3), end)));
+    }
+    const parts = [];
+    for (let i = chunks.length - 1; i >= 0; i--) {
+      if (chunks[i] === 0) continue;
+      const chunkWords = _enUnderThousand(chunks[i]);
+      parts.push(_EN_SCALES[i] ? `${chunkWords} ${_EN_SCALES[i]}` : chunkWords);
+    }
+    words = parts.join(" ");
+  }
+
+  if (cents === 0) {
+    return `${prefix}${words} ${cur} ONLY`;
+  }
+  const centsWords = _enUnderThousand(cents);
+  return `${prefix}${words} ${cur} AND ${centsWords} ${cents === 1 ? "CENT" : "CENTS"} ONLY`;
+}
+
+const _ROMAN_TABLE = [
+  [1000, "M"], [900, "CM"], [500, "D"], [400, "CD"],
+  [100, "C"], [90, "XC"], [50, "L"], [40, "XL"],
+  [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"],
+];
+
+export function arabicToRoman(rawNum) {
+  const n = Number(String(rawNum ?? "").trim());
+  if (!Number.isInteger(n) || n < 1 || n > 3999) {
+    throw new Error("羅馬數字轉換僅支援 1 至 3999 的整數。");
+  }
+  let rem = n;
+  let out = "";
+  for (const [val, sym] of _ROMAN_TABLE) {
+    while (rem >= val) {
+      out += sym;
+      rem -= val;
+    }
+  }
+  return out;
+}
+
+export function romanToArabic(rawStr) {
+  const s = String(rawStr ?? "").trim().toUpperCase();
+  if (!s || !/^[MDCLXVI]+$/.test(s)) {
+    throw new Error("請輸入合法的羅馬數字（僅限 I, V, X, L, C, D, M）。");
+  }
+  const map = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+  let total = 0;
+  for (let i = 0; i < s.length; i++) {
+    const cur = map[s[i]];
+    const nxt = i + 1 < s.length ? map[s[i + 1]] : 0;
+    total += cur < nxt ? -cur : cur;
+  }
+  if (total < 1 || total > 3999 || arabicToRoman(total) !== s) {
+    throw new Error(`「${s}」不是標準格式的羅馬數字（例：IV、XLII、MMXXVI）。`);
+  }
+  return total;
+}
+
+// === 工具 #50：離線資料統計分析與直方圖分箱引擎（0% VPS） ===
+export function parseNumericSeries(rawText) {
+  const tokens = String(rawText || "")
+    .split(/[\s,;\t|\r\n]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const values = [];
+  let skipped = 0;
+  for (const tok of tokens) {
+    const cleaned = tok.replace(/^(?:NT\$|US\$|HK\$|\$|￥|¥)/i, "").replace(/%$/, "").replace(/,/g, "");
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) {
+      skipped++;
+      continue;
+    }
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) values.push(n);
+    else skipped++;
+  }
+  return { values, skipped };
+}
+
+function _percentileSorted(sorted, p) {
+  if (!sorted.length) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (p / 100) * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+export function computeDescriptiveStats(rawValues, desiredBins = 0) {
+  const values = (Array.isArray(rawValues) ? rawValues : []).map(Number).filter(Number.isFinite);
+  if (values.length === 0) {
+    throw new Error("未偵測到任何有效數值，請貼入至少 1 筆數字（支援空白、逗號或換行分隔）。");
+  }
+  const n = values.length;
+  const sorted = [...values].sort((a, b) => a - b);
+  const sum = values.reduce((a, b) => a + b, 0);
+  const mean = sum / n;
+  const sqDiffSum = values.reduce((acc, v) => acc + (v - mean) ** 2, 0);
+  const variancePop = sqDiffSum / n;
+  const stdPop = Math.sqrt(variancePop);
+  const varianceSample = n > 1 ? sqDiffSum / (n - 1) : 0;
+  const stdSample = Math.sqrt(varianceSample);
+
+  const min = sorted[0];
+  const max = sorted[n - 1];
+  const range = max - min;
+  const q1 = _percentileSorted(sorted, 25);
+  const median = _percentileSorted(sorted, 50);
+  const q3 = _percentileSorted(sorted, 75);
+  const iqr = q3 - q1;
+  const p90 = _percentileSorted(sorted, 90);
+  const p95 = _percentileSorted(sorted, 95);
+  const p99 = _percentileSorted(sorted, 99);
+
+  // 計算眾數（僅出現次數 >= 2 時列出，最多回傳 5 個）
+  const freq = new Map();
+  let maxFreq = 0;
+  for (const v of sorted) {
+    const c = (freq.get(v) || 0) + 1;
+    freq.set(v, c);
+    if (c > maxFreq) maxFreq = c;
+  }
+  const modes =
+    maxFreq >= 2
+      ? [...freq.entries()]
+          .filter(([, c]) => c === maxFreq)
+          .map(([v]) => v)
+          .slice(0, 5)
+      : [];
+
+  // Tukey 1.5x IQR 離群值偵測
+  const lowerFence = q1 - 1.5 * iqr;
+  const upperFence = q3 + 1.5 * iqr;
+  const outliers = iqr > 0 ? sorted.filter((v) => v < lowerFence || v > upperFence) : [];
+
+  // 直方圖分箱（Sturges 公式自動決定 4–14 組）
+  const binCount =
+    desiredBins >= 2 && desiredBins <= 24
+      ? Math.trunc(desiredBins)
+      : Math.max(4, Math.min(14, Math.ceil(Math.log2(n) + 1)));
+  const bins = [];
+  if (range === 0) {
+    bins.push({ start: min, end: max, count: n });
+  } else {
+    const step = range / binCount;
+    for (let i = 0; i < binCount; i++) {
+      bins.push({ start: min + i * step, end: i === binCount - 1 ? max : min + (i + 1) * step, count: 0 });
+    }
+    for (const v of sorted) {
+      let bIdx = Math.floor((v - min) / step);
+      if (bIdx >= binCount) bIdx = binCount - 1;
+      if (bIdx < 0) bIdx = 0;
+      bins[bIdx].count++;
+    }
+  }
+
+  return {
+    count: n,
+    sum,
+    mean,
+    median,
+    modes,
+    modeFreq: maxFreq >= 2 ? maxFreq : 0,
+    min,
+    max,
+    range,
+    variancePop,
+    stdPop,
+    varianceSample,
+    stdSample,
+    q1,
+    q3,
+    iqr,
+    p90,
+    p95,
+    p99,
+    outliers,
+    bins,
+  };
+}
