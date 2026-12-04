@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
   <script src="/static/theme.js?v=1"></script>
 </head>
 <body>
@@ -274,6 +274,9 @@
           </div>
         </div>
         <span id="ttl-chip" class="ttl-chip mono" title="未下載檔案的自動清除時限">TTL 20m</span>
+        <button type="button" id="cmdk-btn" class="btn btn-subtle btn-sm" title="全站快速搜尋並直達 60+ 工具（快捷鍵 ⌘K / Ctrl+K）">
+          搜尋工具 <span class="mono" style="opacity:0.8;">⌘K</span>
+        </button>
         <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="切換淺色／深色／跟隨系統外觀（快捷鍵 D）">
           外觀：自動
         </button>
@@ -683,6 +686,7 @@
         <button type="button" id="kbd-close-btn" class="btn btn-ghost btn-icon" title="關閉">✕</button>
       </div>
       <div class="file-list" style="font-size:13px;">
+        <div class="tb-mini-row"><span>開啟全站 60+ 工具快速搜尋面板</span><span class="mono badge badge-local" style="margin-left:auto;">Ctrl / ⌘ + K</span></div>
         <div class="tb-mini-row"><span>切換 7 個工作台分頁</span><span class="mono badge badge-server" style="margin-left:auto;">1 – 7</span></div>
         <div class="tb-mini-row"><span>立即開啟檔案選取視窗</span><span class="mono badge badge-server" style="margin-left:auto;">O</span></div>
         <div class="tb-mini-row"><span>從剪貼簿直接貼上截圖轉檔</span><span class="mono badge badge-server" style="margin-left:auto;">Ctrl / ⌘ + V</span></div>
@@ -694,8 +698,31 @@
     </div>
   </div>
 
+  <!-- 全站 ⌘K / Ctrl+K 快速指令面板（0% VPS 算力） -->
+  <div id="cmdk-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cmdk-title">
+    <div class="auth-card cmdk-card">
+      <div class="cmdk-input-row">
+        <span id="cmdk-title" class="sr-only hidden">全站工具快速搜尋</span>
+        <input
+          id="cmdk-input"
+          type="search"
+          class="text-input cmdk-input"
+          placeholder="搜尋全站 60+ 工具（例：去背、雙面掃描、AES 加密、錄屏、小冊子、簽名、GIF）…"
+          autocomplete="off"
+          aria-label="搜尋全站工具"
+        />
+        <button type="button" id="cmdk-close-btn" class="btn btn-ghost btn-icon" title="關閉 (Esc)">✕</button>
+      </div>
+      <div id="cmdk-list" class="cmdk-list" role="listbox" aria-label="搜尋結果"></div>
+      <div class="cmdk-foot">
+        <span>↑↓ 切換 · Enter 立即開啟 · Esc 關閉</span>
+        <span id="cmdk-count" class="mono">0 項結果</span>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=41"></script>
+  <script type="module" src="/static/app.js?v=42"></script>
 </body>
 </html>

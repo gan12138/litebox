@@ -841,6 +841,24 @@
   4. **自動化驗證（`tests/test_stage53_media_pipeline_hardening.py`）**：以真實 FFmpeg 實測超長起點攔截、超長終點夾緊、1:1 正方形分鏡、奇數寬高 `321×241` WebM 自動轉為偶數 `320×240` H.264 MP4，以及損毀 MP4/WAV 繁中報錯。
 - **驗證結果**：3/3 測試通過（0.69s）。
 
+---
+
+## Stage 54：零算力全站快速指令面板（`⌘K` / `Ctrl+K` Command Palette，秒搜直達 60+ 功能）
+
+- **時間**：2026-12-05 05:33 (+08:00)
+- **備份分支**：`backup/stage-54-command-palette`
+- **目標**：在全站累積主工作台 5 模式＋26 項 PDF 瑞士刀＋32 項本地百寶箱後，提供極速全鍵盤模糊搜尋入口，讓使用者 2 秒直達任意工具，消耗 0% VPS 算力。
+- **核心變更**：
+  1. **純函式多關鍵字評分引擎（`static/text-tools.js`）**：新增零 DOM `searchCommandItems()`，支援中英文混合多詞查詢（如 `pdf 簽名`、`aes 加密`），依標題精確命中＞前綴命中＞標題包含＞關鍵字包含排序。
+  2. **全站 `⌘K` / `Ctrl+K` 面板與直達跳轉（`static/index.html`, `static/styles.css`, `static/app.js`）**：
+     - 頂部導覽列新增「搜尋工具 ⌘K」快捷鈕，並於快捷鍵彈窗補齊說明；
+     - 自動收錄 5 大工作台模式、從 DOM 動態掃描全部 26 項 PDF 工具、全部 32 項本地零算力百寶箱工具（首次點選即自動延遲載入 `toolbox.js` 並切換至該子工具）、以及外觀／AI 引擎／快捷鍵指令；
+     - 完整支援 `⌘K` / `Ctrl+K` 任意位置喚起、`↑`/`↓` 循環高亮、`Enter` 直達執行、`Esc` 關閉與亮／暗雙主題高對比樣式。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`, `static/app.js`, `static/toolbox.js`）**：同步升級至 `litebox-shell-v44`（`styles.css?v=15`, `app.js?v=42`, `toolbox.js?v=24`, `text-tools.js?v=8`）。
+  4. **自動化驗證（`tests/test_stage54_command_palette.py`）**：於 JSC 實測多詞搜尋與前綴權重排序，並永久守衛 `CMDK_LOCAL_TOOLS` 與 32 項百寶箱工具 100% 同步。
+- **驗證結果**：19/19 測試通過（1.34s）。
+
+
 
 
 

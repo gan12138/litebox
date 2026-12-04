@@ -14,6 +14,7 @@ import {
   recordLocalSavings,
   resetLocalSavings,
 } from "./local-engines.js?v=15";
+import { searchCommandItems } from "./text-tools.js?v=8";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1121,7 +1122,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=23");
+        const mod = await import("./toolbox.js?v=24");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3018,6 +3019,196 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   });
 })();
 
+// === 全站 ⌘K / Ctrl+K 快速指令面板（0% VPS 算力，自動收錄主工作台＋26 PDF＋32 百寶箱） ===
+const CMDK_LOCAL_TOOLS = [
+  { id: "img-bundle", title: "多圖合 PDF / 長圖", desc: "多張照片於本地合併為 PDF 或垂直長圖", kw: "pdf 長圖 拼接 合併 照片" },
+  { id: "batch-zip", title: "批次壓縮／浮水印 ZIP", desc: "多圖一鍵縮放壓縮、加浮水印並打包 ZIP", kw: "批次 壓縮 浮水印 縮放 zip" },
+  { id: "mockup", title: "截圖美化框", desc: "漸層背景、圓角陰影與視窗外框美化截圖", kw: "截圖 美化 漸層 陰影 macos mockup" },
+  { id: "collage", title: "多圖拼圖合成", desc: "2–4 張照片 2×2 / 並排無變形拼圖", kw: "拼圖 四宮格 2x2 並排 合照 collage" },
+  { id: "id-photo", title: "證件照 4×6 排版", desc: "1 吋／2 吋／護照大頭照自動排滿 4×6 沖印紙", kw: "證件照 護照 大頭照 4x6 沖印 2吋 1吋" },
+  { id: "gif-maker", title: "動態 GIF 製作", desc: "多圖或短片純瀏覽器 LZW 製作循環 GIF", kw: "gif 動圖 動畫 lzw 影格" },
+  { id: "squoosh", title: "畫質即時對比", desc: "滑桿即時比對原圖與 WebP/JPG 壓縮畫質與體積", kw: "畫質 對比 壓縮 squoosh webp jpg" },
+  { id: "photo-studio", title: "調色濾鏡・改尺寸", desc: "亮度對比飽和復古濾鏡與精準寬高縮放", kw: "調色 濾鏡 亮度 對比 飽和度 尺寸 resize" },
+  { id: "bg-remove", title: "智慧去背透明化", desc: "魔術棒 Flood-Fill 去背，白紙簽名／印章秒轉透明 PNG", kw: "去背 透明 png 簽名 印章 白底 floodfill" },
+  { id: "mosaic", title: "隱私馬賽克打碼", desc: "手繪框選局部像素馬賽克或黑條遮蔽個資", kw: "馬賽克 打碼 遮蔽 隱私 黑條" },
+  { id: "crop-grid", title: "裁切・九宮格・色卡", desc: "比例裁切、IG 九宮格切圖與照片主色調色盤提取", kw: "裁切 九宮格 ig 色卡 配色 調色盤" },
+  { id: "svg-lab", title: "SVG 精簡／轉圖", desc: "清除 SVG 冗餘標記並匯出高解析 PNG", kw: "svg 精簡 向量 png 轉圖" },
+  { id: "favicon-kit", title: "Favicon 全套圖示包", desc: "一鍵產出 8 檔網站 Favicon + Apple Touch + Manifest ZIP", kw: "favicon ico icon 網站 圖示 apple manifest" },
+  { id: "watermark", title: "證件防盜浮水印", desc: "身分證／文件影本全圖斜向平鋪防盜字樣", kw: "證件 浮水印 防盜 身分證 影本" },
+  { id: "mic-rec", title: "本地語音錄音機", desc: "瀏覽器麥克風即時錄音匯出 WAV", kw: "錄音 麥克風 語音 wav" },
+  { id: "audio-trim", title: "音訊波形剪輯", desc: "視覺化波形剪輯與自動切除頭尾靜音", kw: "音訊 波形 剪輯 靜音 wav mp3" },
+  { id: "audio-merge", title: "多段音訊合併", desc: "多段語音／Podcast 串接合成單一 WAV", kw: "音訊 合併 串接 拼接 podcast wav" },
+  { id: "video-frame", title: "影片封面截圖", desc: "免上傳探測影片規格並精準擷取高清封面", kw: "影片 封面 截圖 mp4 探測" },
+  { id: "screen-rec", title: "本地螢幕錄影機", desc: "免裝 OBS 直接錄製螢幕／視窗／分頁並下載 WebM", kw: "螢幕 錄影 錄屏 教學 畫面 webm" },
+  { id: "subtitle", title: "字幕轉檔與調軸", desc: "SRT / VTT / LRC 互轉與整批時間軸平移", kw: "字幕 srt vtt lrc 歌詞 時間軸 調軸" },
+  { id: "zip-lab", title: "ZIP 檢視與打包", desc: "免上傳瀏覽 ZIP 內容、單檔抽出或打包多檔", kw: "zip 壓縮 解壓 檢視 打包" },
+  { id: "csv-diff", title: "CSV / 文字比對", desc: "CSV ↔ JSON 互轉、雙文本逐行 Diff 與字數統計", kw: "csv json 文字 比對 diff 字數 統計" },
+  { id: "md-viewer", title: "Markdown 預覽匯出", desc: "離線安全即時預覽並匯出可列印獨立 HTML", kw: "markdown md 預覽 html 列印" },
+  { id: "text-clean", title: "斷行修復・去重排序", desc: "修復 PDF 複製斷行、全半形轉換與行去重排序", kw: "pdf 斷行 修復 全形 半形 去重 排序" },
+  { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
+  { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
+  { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },
+  { id: "file-vault", title: "AES 檔案加密保險箱", desc: "端對端 PBKDF2 + AES-256-GCM 任意檔案加密／解密", kw: "aes 加密 解密 檔案 保險箱 密碼 lbxenc gcm" },
+  { id: "quick-util", title: "密碼・時間・色碼", desc: "高熵隨機密碼、Unix 時間戳與 HEX/RGB/HSL 色碼轉換", kw: "密碼 產生器 時間戳 timestamp 色碼 hex rgb hsl" },
+  { id: "unit-calc", title: "碼率・容量・DPI 換算", desc: "影片目標 MB 碼率、印刷 DPI 毫米與頻寬傳輸時間換算", kw: "碼率 bitrate 容量 mb gb dpi 印刷 換算" },
+  { id: "dev-kit", title: "JWT・URL・Cron・Regex", desc: "JWT 解碼、URL 參數拆解、Cron 繁中翻譯與正規測試", kw: "jwt token url cron 排程 regex 正規" },
+  { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
+];
+
+const cmdkState = { open: false, matches: [], activeIdx: 0 };
+
+function buildCommandCatalog() {
+  const items = [
+    { kind: "mode", target: "all", title: "全能轉檔工作台", desc: "自動辨識文件、照片、語音與影片", cat: "主工作台", kw: "全部 轉檔 壓縮 拖放 all" },
+    { kind: "mode", target: "document", title: "文件轉檔與壓縮", desc: "PDF / Word / PPT / TXT / CSV / HTML 互轉與瘦身", cat: "主工作台", kw: "pdf word docx ppt pptx ocr ai 文件" },
+    { kind: "mode", target: "image", title: "照片轉檔與控量", desc: "HEIC / AVIF / WebP / PNG / JPG / ICO 轉檔與精準控量 KB", cat: "主工作台", kw: "照片 圖片 heic webp avif jpg png kb 壓縮" },
+    { kind: "mode", target: "audio", title: "語音轉檔與剪輯", desc: "M4A / CAF / MP3 / WAV / Opus 互轉、剪輯、淡入淡出與響度均衡", cat: "主工作台", kw: "語音 音訊 mp3 m4a wav caf opus 剪輯" },
+    { kind: "mode", target: "video", title: "影片壓縮與編輯", desc: "MP4 / MOV / MKV / WebM / GIF / 抽音軌 / 3×3 分鏡 / 翻轉裁切", cat: "主工作台", kw: "影片 mp4 mov webm gif 壓縮 抽音軌 鏡像 裁切 9:16" },
+  ];
+
+  document.querySelectorAll("#pdf-tool-grid [data-pdf-tool]").forEach((btn) => {
+    const id = btn.dataset.pdfTool;
+    const title = btn.querySelector("strong")?.textContent?.trim() || id;
+    const desc = btn.querySelector("span")?.textContent?.trim() || "";
+    items.push({
+      kind: "pdf",
+      target: id,
+      title: `PDF：${title}`,
+      desc,
+      cat: "PDF 瑞士刀",
+      kw: `pdf ${id} ${title} ${desc}`,
+    });
+  });
+
+  for (const t of CMDK_LOCAL_TOOLS) {
+    items.push({
+      kind: "toolbox",
+      target: t.id,
+      title: t.title,
+      desc: t.desc,
+      cat: "本地零算力",
+      kw: `本地 離線 零算力 ${t.id} ${t.kw}`,
+    });
+  }
+
+  items.push(
+    { kind: "action", target: "theme", title: "切換外觀主題（自動／深色／淺色）", desc: "循環切換深淺色護眼介面", cat: "系統", kw: "深色 淺色 主題 dark light theme" },
+    { kind: "action", target: "llm", title: "AI 視覺引擎設定", desc: "檢視預設模型或填寫個人 Vision LLM API Key", cat: "系統", kw: "ai llm vision ocr key 設定" },
+    { kind: "action", target: "kbd", title: "檢視鍵盤快捷鍵一覽", desc: "查看 1–7 分頁、O 選檔、⌘V 貼圖與 ⌘Enter 送出", cat: "系統", kw: "快捷鍵 鍵盤 keyboard help" }
+  );
+  return items;
+}
+
+function renderCmdkResults() {
+  const listEl = $("#cmdk-list");
+  const countEl = $("#cmdk-count");
+  if (!listEl) return;
+  const q = $("#cmdk-input")?.value || "";
+  cmdkState.matches = searchCommandItems(buildCommandCatalog(), q, 18);
+  if (cmdkState.activeIdx >= cmdkState.matches.length) cmdkState.activeIdx = 0;
+  if (countEl) countEl.textContent = `${cmdkState.matches.length} 項結果`;
+  if (cmdkState.matches.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:18px;">找不到符合「${escapeHtml(q)}」的工具，試試看「去背」、「簽名」、「壓縮」或「AES」。</div>`;
+    return;
+  }
+  listEl.innerHTML = cmdkState.matches
+    .map(
+      (it, idx) => `
+      <button type="button" class="cmdk-item ${idx === cmdkState.activeIdx ? "active" : ""}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkState.activeIdx}">
+        <span class="cmdk-item-main">
+          <span class="cmdk-item-title">${escapeHtml(it.title)}</span>
+          <span class="cmdk-item-desc">${escapeHtml(it.desc)}</span>
+        </span>
+        <span class="cmdk-item-cat">${escapeHtml(it.cat)}</span>
+      </button>`
+    )
+    .join("");
+}
+
+function toggleCmdkModal(open) {
+  const ov = $("#cmdk-overlay");
+  if (!ov) return;
+  const shouldOpen = open === undefined ? ov.classList.contains("hidden") : Boolean(open);
+  cmdkState.open = shouldOpen;
+  ov.classList.toggle("hidden", !shouldOpen);
+  if (shouldOpen) {
+    cmdkState.activeIdx = 0;
+    const inp = $("#cmdk-input");
+    if (inp) {
+      inp.value = "";
+      renderCmdkResults();
+      setTimeout(() => inp.focus(), 10);
+    }
+  }
+}
+
+async function executeCmdkItem(it) {
+  if (!it) return;
+  toggleCmdkModal(false);
+  if (it.kind === "mode") {
+    document.querySelector(`.mode-tab[data-mode="${it.target}"]`)?.click();
+  } else if (it.kind === "pdf") {
+    document.querySelector('.mode-tab[data-mode="pdf-tools"]')?.click();
+    document.querySelector('[data-pdf-filter="all"]')?.click();
+    const btn = document.querySelector(`#pdf-tool-grid [data-pdf-tool="${it.target}"]`);
+    if (btn) {
+      btn.click();
+      btn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  } else if (it.kind === "toolbox") {
+    document.querySelector('.mode-tab[data-mode="toolbox"]')?.click();
+    await syncActivePanelVisibility();
+    const searchEl = document.querySelector("#toolbox-root input[type='search']");
+    if (searchEl) searchEl.value = "";
+    document.querySelector('#toolbox-root [data-tb-filter="all"]')?.click();
+    const tbBtn = document.querySelector(`#toolbox-root [data-tb="${it.target}"]`);
+    if (tbBtn) {
+      tbBtn.click();
+      tbBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  } else if (it.kind === "action") {
+    if (it.target === "theme") window.LiteBoxTheme?.cycle();
+    else if (it.target === "llm") openLLMModal();
+    else if (it.target === "kbd") toggleKbdModal(true);
+  }
+}
+
+$("#cmdk-btn")?.addEventListener("click", () => toggleCmdkModal(true));
+$("#cmdk-close-btn")?.addEventListener("click", () => toggleCmdkModal(false));
+$("#cmdk-overlay")?.addEventListener("click", (e) => {
+  if (e.target === $("#cmdk-overlay")) toggleCmdkModal(false);
+});
+$("#cmdk-input")?.addEventListener("input", () => {
+  cmdkState.activeIdx = 0;
+  renderCmdkResults();
+});
+$("#cmdk-input")?.addEventListener("keydown", (e) => {
+  if (!cmdkState.open) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (cmdkState.matches.length) {
+      cmdkState.activeIdx = (cmdkState.activeIdx + 1) % cmdkState.matches.length;
+      renderCmdkResults();
+      $("#cmdk-list .cmdk-item.active")?.scrollIntoView({ block: "nearest" });
+    }
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    if (cmdkState.matches.length) {
+      cmdkState.activeIdx = (cmdkState.activeIdx - 1 + cmdkState.matches.length) % cmdkState.matches.length;
+      renderCmdkResults();
+      $("#cmdk-list .cmdk-item.active")?.scrollIntoView({ block: "nearest" });
+    }
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    executeCmdkItem(cmdkState.matches[cmdkState.activeIdx]);
+  }
+});
+$("#cmdk-list")?.addEventListener("click", (e) => {
+  const row = e.target.closest("[data-cmdk-idx]");
+  if (!row) return;
+  executeCmdkItem(cmdkState.matches[Number(row.dataset.cmdkIdx)]);
+});
+
 // === 全域鍵盤快捷鍵與 PWA ?tab= 深度連結 ===
 function toggleKbdModal(open) {
   const ov = $("#kbd-overlay");
@@ -3032,11 +3223,17 @@ $("#kbd-overlay")?.addEventListener("click", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    toggleCmdkModal();
+    return;
+  }
   if (e.key === "Escape") {
     closeAuthModal();
     closeAccountModal();
     closeLLMModal();
     toggleKbdModal(false);
+    toggleCmdkModal(false);
     $("#engine-popover")?.classList.add("hidden");
     return;
   }

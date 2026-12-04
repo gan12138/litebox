@@ -1154,3 +1154,39 @@ export function convertStorageBytes(bytes) {
     secAt1Gbps: Number((bits / 1e9).toFixed(3)),
   };
 }
+
+/** 全站 ⌘K / Ctrl+K 指令面板純函式多關鍵字評分搜尋（零 DOM、支援中英文混合查詢）。 */
+export function searchCommandItems(items, query, limit = 16) {
+  const list = Array.isArray(items) ? items : [];
+  const cap = Math.max(1, Math.min(60, Number(limit) || 16));
+  const raw = String(query || "").trim().toLowerCase();
+  if (!raw) {
+    return list.slice(0, cap);
+  }
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    const title = String(it.title || "").toLowerCase();
+    const desc = String(it.desc || "").toLowerCase();
+    const kw = String(it.kw || "").toLowerCase();
+    const cat = String(it.cat || "").toLowerCase();
+    const hay = `${title} ${desc} ${kw} ${cat}`;
+    let ok = true;
+    let score = 0;
+    for (const tok of tokens) {
+      if (!hay.includes(tok)) {
+        ok = false;
+        break;
+      }
+      if (title === tok) score += 120;
+      else if (title.startsWith(tok)) score += 60;
+      else if (title.includes(tok)) score += 35;
+      else if (kw.includes(tok)) score += 18;
+      else score += 10;
+    }
+    if (ok) scored.push({ item: it, score, idx: i });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.slice(0, cap).map((s) => s.item);
+}
