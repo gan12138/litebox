@@ -346,11 +346,17 @@ def process_image(job: JobRecord) -> dict[str, Any]:
         work_dir = job.job_dir / "_img_ocr"
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with Image.open(job.input_path) as src_img:
-                transposed = _flatten_to_rgb(ImageOps.exif_transpose(src_img))
-                buf = io.BytesIO()
-                transposed.save(buf, format="PNG")
-                w, h = transposed.size
+            try:
+                with Image.open(job.input_path) as src_img:
+                    src_img.load()
+                    transposed = _flatten_to_rgb(ImageOps.exif_transpose(src_img))
+                    buf = io.BytesIO()
+                    transposed.save(buf, format="PNG")
+                    w, h = transposed.size
+            except Image.DecompressionBombError:
+                raise ValueError("圖片總像素超過安全上限（8,000 萬像素），為保護伺服器記憶體已中止處理。")
+            except (UnidentifiedImageError, OSError):
+                raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
             tmp_pdf = work_dir / "img_page.pdf"
             pdoc = pymupdf.open()
             page = pdoc.new_page(width=max(200.0, w * 72.0 / 150.0), height=max(200.0, h * 72.0 / 150.0))
@@ -371,6 +377,8 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
     try:
         src_ctx = Image.open(job.input_path)
+    except Image.DecompressionBombError:
+        raise ValueError("圖片總像素超過安全上限（8,000 萬像素），為保護伺服器記憶體已中止處理。")
     except (UnidentifiedImageError, OSError):
         raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
 
@@ -407,6 +415,8 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             transposed = ImageOps.exif_transpose(src_img)
             exif_bytes = None if strip_exif else transposed.info.get("exif")
             img = transposed.copy()
+    except Image.DecompressionBombError:
+        raise ValueError("圖片總像素超過安全上限（8,000 萬像素），為保護伺服器記憶體已中止處理。")
     except (UnidentifiedImageError, OSError):
         raise ValueError("圖片檔案可能已損毀、截斷或格式不正確，無法解碼處理。")
 
@@ -451,6 +461,11 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
         elif target_ext == "webp":
             ready = _preserve_alpha_mode(img)
+            # WebP 規範硬上限為 16383×16383 px，超長拼接圖先安全等比縮放避免 libwebp 拋錯
+            if max(ready.size) > 16383:
+                ready = ready.copy()
+                ready.thumbnail((16383, 16383), Image.Resampling.LANCZOS)
+                note_parts.append(f"已配合 WebP 格式上限縮放為 {ready.width}×{ready.height}")
             if target_kb > 0:
                 sz, used_q, rsz = _save_to_target_kb(ready, output_path, "WEBP", target_kb, exif_bytes=exif_bytes)
                 note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
@@ -523,6 +538,11 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             try:
                 page_w = max(72.0, rgb.width * 72.0 / 96.0)
                 page_h = max(72.0, rgb.height * 72.0 / 96.0)
+                # 遵守 PDF 1.7 MediaBox 14400pt 安全規範上限，避免超長截圖於 Acrobat 無法顯示
+                if max(page_w, page_h) > 14400.0:
+                    scale = 14400.0 / max(page_w, page_h)
+                    page_w = max(72.0, page_w * scale)
+                    page_h = max(72.0, page_h * scale)
                 page = pdf_doc.new_page(width=page_w, height=page_h)
                 page.insert_image(page.rect, stream=jbuf.getvalue())
                 pdf_doc.save(str(output_path), deflate=True)

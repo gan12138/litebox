@@ -1025,6 +1025,27 @@
   4. **多執行緒併發壓測（`tests/test_stage64_stress_and_soak.py`）**：實測多身分（`admin > user > guest`）插隊排序與跨身分匿名隱私隔離、臨界取消與排隊取消零殘留、8 執行緒 45 次併發搶 30 筆配額精準放行 30 筆零鎖死錯誤，以及 `PRAGMA quick_check`。
 - **驗證結果**：17/17 測試通過（2.48s）。
 
+---
+
+## Stage 65：Service Worker 版號資產 Cache-First、圖片解壓炸彈／長圖上限防護與容器安全加固
+
+- **時間**：2026-12-05 06:19 (+08:00)
+- **備份分支**：`backup/stage-65-image-sw-container`
+- **目標**：進一步降低 1C1G VPS 靜態檔重驗證負載並完善 PWA 捷徑離線啟動、補齊圖片解壓炸彈與超長截圖規範上限防護，並收緊 Docker 容器權限與行程上限。
+- **核心變更**：
+  1. **Service Worker Cache-First 與 PWA 離線捷徑回退（`static/sw.js`）**：
+     - 升級至 `litebox-shell-v49`，帶 `?v=` 版號的不可變靜態資產全面改採 **Cache-First**（0 ms 秒開、每次重新整理免去 10+ 次 VPS HTTP 請求）；
+     - 導覽請求（含 PWA 捷徑 `/?tab=toolbox` 等）離線自動回退快取主殼 `/`，並直接放行跨網域請求。
+  2. **圖片解壓炸彈繁中防護與長圖格式上限夾緊（`app/converters/image_conv.py`）**：
+     - 全路徑捕獲 `Image.DecompressionBombError`（含 OCR 轉 Word 路徑）轉譯為友善繁中錯誤提示，不外洩 Pillow 英文訊息；
+     - 超過 `16383 px` 的超長拼接圖轉 `.webp` 時自動等比縮放符合 WebP 硬上限；轉 `.pdf` 時自動符合 PDF 1.7 MediaBox `14400 pt` 上限。
+  3. **Docker / Compose 安全隔離與極輕量探針（`Dockerfile`, `docker-compose.yml`）**：
+     - 健康檢查改用 Stage 60 新增的零序列化 `HEAD /api/health`；
+     - `docker-compose.yml` 加上 `cap_drop: [ALL]` 與 `pids_limit: 128` 防止容器內任何失控分支。
+  4. **自動化驗證（`tests/test_stage65_image_sw_and_container.py`）**：實測解壓炸彈繁中攔截、`8×20000` 超長圖轉 WebP / PDF 自動合規夾緊，以及 SW 與容器安全組態守衛。
+- **驗證結果**：16/16 測試通過（1.37s）。
+
+
 
 
 

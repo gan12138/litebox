@@ -18,6 +18,9 @@ services:
     mem_limit: 850m
     memswap_limit: 1700m
     cpus: 0.90
+    pids_limit: 128
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     # 限制容器日誌大小，避免長時間運行塞爆低階 VPS 硬碟
@@ -27,7 +30,7 @@ services:
         max-size: "5m"
         max-file: "2"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/api/health', method='HEAD'), timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
