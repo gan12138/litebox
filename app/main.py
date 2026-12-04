@@ -5,7 +5,7 @@ import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import pymupdf
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -32,7 +32,9 @@ from app.storage import (
     StorageFullError,
     sanitize_filename,
     storage_manager,
+    validate_file_magic,
 )
+from app.system_health import get_system_health
 
 STATIC_DIR = BASE_DIR / "static"
 if not STATIC_DIR.is_dir():
@@ -50,6 +52,8 @@ async def _background_sweeper() -> None:
                 on_expired=job_queue.mark_expired,
             )
             ticks += 1
+            if ticks % 60 == 0:
+                db.checkpoint_wal()
             if ticks % 360 == 0:
                 db.prune_old_usage(keep_days=30)
         except asyncio.CancelledError:
@@ -103,6 +107,50 @@ app = FastAPI(
 
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+@app.middleware("http")
+async def security_and_csrf_middleware(request: Request, call_next):
+    # 1. 對跨站偽造的可變 API 請求進行 Origin 同源檢驗（補充 SameSite=Lax Cookie 防護）
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            parsed_origin = urlparse(origin)
+            origin_host = (parsed_origin.netloc or "").lower()
+            expected_host = (
+                request.headers.get("x-forwarded-host")
+                or request.headers.get("host")
+                or request.url.netloc
+                or ""
+            ).split(",")[0].strip().lower()
+            if origin_host and expected_host and origin_host != expected_host:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "拒絕跨站來源請求（Origin 與主機位址不相符）。"},
+                )
+
+    resp = await call_next(request)
+    # 2. 附加標準安全防護標頭
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    return resp
 
 
 # ------------------------------------------------------------------
@@ -272,6 +320,7 @@ async def health(request: Request) -> dict[str, Any]:
             "status": "ok",
             "storage": storage_manager.get_disk_stats(),
             "queue": job_queue.get_queue_stats(include_job_id=True),
+            "system_health": get_system_health(),
         }
     return {"status": "ok"}
 
@@ -448,10 +497,12 @@ async def system_info(actor: Actor = Depends(require_portal_access)) -> dict[str
 @app.post("/api/llm/test")
 async def test_llm_endpoint(
     payload: LLMTestPayload,
+    request: Request,
     actor: Actor = Depends(require_portal_access),
 ) -> dict[str, Any]:
     from app.converters.llm_vision import test_llm_connection
 
+    auth_manager.check_llm_test_rate_limit(request)
     rt = runtime_config.get()
     policy = rt.policy_for_actor(actor.user)
 
@@ -470,6 +521,7 @@ async def test_llm_endpoint(
             "base_url": ov_url,
             "api_key": ov_key,
             "model": ov_model,
+            "_allow_private_url": bool(actor.is_admin or auth_manager.cfg.allow_local_byok_llm),
         }
         allow_fallback = False
     else:
@@ -556,6 +608,7 @@ async def get_job(job_id: str, actor: Actor = Depends(require_portal_access)) ->
 
 @app.post("/api/jobs", status_code=202)
 async def create_job(
+    request: Request,
     response: Response,
     file: UploadFile = File(...),
     action: str = Form("convert"),
@@ -654,6 +707,7 @@ async def create_job(
                 "base_url": ov_url,
                 "api_key": ov_key,
                 "model": llm_model.strip(),
+                "_allow_private_url": bool(actor.is_admin or auth_manager.cfg.allow_local_byok_llm),
             }
             use_server_llm = False
         else:
@@ -699,7 +753,18 @@ async def create_job(
             detail=f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候片刻再提交。",
         )
 
-    # 4. 上傳前檢查磁碟與暫存空間安全水位
+    # 4. 上傳前檢查 Content-Length 預估大小與磁碟安全水位（超大檔案直接 413 拒收，避免白費磁碟 I/O）
+    max_bytes = policy["max_file_size_mb"] * 1024 * 1024
+    raw_cl = (request.headers.get("content-length") or "").strip()
+    if raw_cl.isdigit():
+        # multipart 封裝額外保留 256 KB 標頭餘量
+        if int(raw_cl) > max_bytes + 262_144:
+            await file.close()
+            detail = f"檔案大小超過目前身分的單檔上限（{policy['max_file_size_mb']} MB）。"
+            if actor.role == "guest":
+                detail = f"{detail} 登入或註冊帳號可提升單檔上限至 {rt.user_max_file_size_mb} MB。"
+            raise HTTPException(status_code=413, detail=detail)
+
     try:
         storage_manager.check_capacity(
             incoming_bytes=0,
@@ -717,8 +782,8 @@ async def create_job(
     llm_pages_charged = 0
 
     try:
-        max_bytes = policy["max_file_size_mb"] * 1024 * 1024
         written = await storage_manager.save_upload_streaming(file, input_path, max_bytes=max_bytes)
+        validate_file_magic(input_path, source_ext)
         storage_manager.check_capacity(
             incoming_bytes=0,
             active_job_ids=job_queue.active_job_ids(),
@@ -905,6 +970,33 @@ async def download_job(
     )
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job_endpoint(
+    job_id: str,
+    actor: Actor = Depends(require_portal_access),
+) -> dict[str, Any]:
+    """取消排隊中任務（退額），或立即中止正在執行中的子行程釋放 1C1G 算力。"""
+    job = job_queue.get_job(job_id)
+    if not job or (job.owner_id != actor.owner_id and not actor.is_admin):
+        raise HTTPException(status_code=404, detail="找不到該筆任務紀錄。")
+    ok, state_label = job_queue.cancel_job(job_id, allow_running=True)
+    if not ok:
+        raise HTTPException(status_code=409, detail="該任務已完成或無法取消。")
+    rt = runtime_config.get()
+    policy = rt.policy_for_actor(actor.user)
+    return {
+        "ok": True,
+        "result": state_label,
+        "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
+        "shared_queue": job_queue.get_shared_queue_snapshot(
+            viewer_owner_id=actor.owner_id,
+            viewer_role=actor.role,
+            include_private=actor.is_admin,
+            max_owner_pending=policy["max_pending_jobs"],
+        ),
+    }
+
+
 @app.delete("/api/jobs/{job_id}")
 async def delete_job(
     job_id: str,
@@ -961,6 +1053,7 @@ async def admin_overview(actor: Actor = Depends(require_admin)) -> dict[str, Any
             max_owner_pending=0,
         ),
         "capabilities": detect_capabilities(),
+        "system_health": get_system_health(),
         "admin_meta": {
             "admin_path": auth_manager.cfg.admin_path,
             "db_size_bytes": db_size,
@@ -978,6 +1071,7 @@ async def admin_queue_status(actor: Actor = Depends(require_admin)) -> dict[str,
             max_owner_pending=0,
         ),
         "queue": job_queue.get_queue_stats(include_job_id=True),
+        "system_health": get_system_health(),
     }
 
 
@@ -986,13 +1080,14 @@ async def admin_cancel_queued_job(job_id: str, actor: Actor = Depends(require_ad
     job = job_queue.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="找不到指定的排隊任務。")
-    if job.status != "queued":
-        raise HTTPException(status_code=409, detail="僅能取消尚未開始執行的排隊任務。")
-    ok = job_queue.delete_job(job_id)
+    if job.status not in ("queued", "processing"):
+        raise HTTPException(status_code=409, detail="僅能取消排隊中或正在執行的任務。")
+    ok, state_label = job_queue.cancel_job(job_id, allow_running=True)
     if not ok:
-        raise HTTPException(status_code=409, detail="任務已開始執行或不存在，無法取消。")
+        raise HTTPException(status_code=409, detail="任務已結束或不存在，無法取消。")
     return {
         "ok": True,
+        "result": state_label,
         "shared_queue": job_queue.get_shared_queue_snapshot(
             viewer_owner_id=actor.owner_id,
             viewer_role="admin",
@@ -1198,6 +1293,7 @@ async def admin_delete_invite(
 async def admin_purge_storage(_: Actor = Depends(require_admin)) -> dict[str, Any]:
     removed = job_queue.purge_all_idle()
     pruned = db.prune_old_usage(keep_days=30)
+    db.checkpoint_wal()
     return {
         "ok": True,
         "purged_count": removed,

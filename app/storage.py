@@ -25,6 +25,53 @@ class FileTooLargeError(ValueError):
     """單一檔案超出允許大小上限。"""
 
 
+_EXEC_OR_HTML_PREFIXES = (
+    b"MZ",
+    b"\x7fELF",
+    b"#!",
+    b"<!doctype html",
+    b"<html",
+    b"<script",
+    b"<?php",
+)
+
+
+def validate_file_magic(path: Path, normalized_ext: str) -> None:
+    """輕量級檔案標頭檢驗（僅讀前 1 KB），攔截明顯偽造副檔名的可執行檔／腳本／損毀檔。"""
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(1024)
+    except OSError:
+        raise ValueError("無法讀取上傳的檔案內容。")
+    if not head:
+        raise ValueError("上傳的檔案內容為空。")
+
+    stripped_low = head.lstrip().lower()
+    for bad in _EXEC_OR_HTML_PREFIXES:
+        if bad in (b"MZ", b"\x7fELF", b"#!"):
+            if head.startswith(bad):
+                raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{normalized_ext.upper()} 格式處理。")
+        elif stripped_low.startswith(bad):
+            raise ValueError(f"檔案內容為網頁／腳本而非有效的 .{normalized_ext.upper()} 檔案，已攔截。")
+
+    ext = normalized_ext.lower().lstrip(".")
+    if ext == "pdf":
+        if b"%PDF-" not in head:
+            raise ValueError("此檔案缺少有效的 PDF 檔頭（%PDF-），可能已損毀或副檔名不符。")
+    elif ext in ("docx", "pptx"):
+        if not head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+            raise ValueError(f"此檔案不是有效的 .{ext.upper()}（OOXML）封裝格式，可能已損毀或副檔名不符。")
+    elif ext == "png":
+        if not head.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("此檔案不是有效的 PNG 影像檔頭。")
+    elif ext == "jpg":
+        if not head.startswith(b"\xff\xd8\xff"):
+            raise ValueError("此檔案不是有效的 JPEG 影像檔頭。")
+    elif ext == "gif":
+        if not head.startswith((b"GIF87a", b"GIF89a")):
+            raise ValueError("此檔案不是有效的 GIF 影像檔頭。")
+
+
 def sanitize_filename(filename: str, fallback: str = "file") -> str:
     """保留 Unicode（含繁體中文）檔名，清除路徑穿越與不安全字元。"""
     base = Path(filename or fallback).name

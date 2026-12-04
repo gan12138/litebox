@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import pymupdf
@@ -28,6 +31,71 @@ DEFAULT_BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "anthropic": "https://api.anthropic.com",
 }
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+})
+
+_LOCAL_HOST_NAMES = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "host.docker.internal",
+    "gateway.docker.internal",
+})
+
+
+def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool) -> bool:
+    if addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+        return True
+    if str(addr) in _BLOCKED_METADATA_HOSTS:
+        return True
+    if not allow_private and (addr.is_loopback or addr.is_private or addr.is_reserved):
+        return True
+    return False
+
+
+def validate_llm_base_url(url: str, *, allow_private_hosts: bool = False) -> None:
+    """SSRF 防護：永遠封鎖雲端中繼資料位址，並限制非管理員 BYOK 存取內網／本機服務。"""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("無效的 LLM Base URL（缺少主機名稱）。")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("基於安全原則，禁止連線至雲端中繼資料位址。")
+    if not allow_private_hosts and (host in _LOCAL_HOST_NAMES or host.endswith(".local") or host.endswith(".internal")):
+        raise ValueError("基於 SSRF 安全原則，非管理員自訂外部 AI 引擎禁止指向本機或內網位址。")
+
+    # 若主機本身為 IP 字面值，直接驗證網段
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _is_forbidden_ip(ip_obj, allow_private=allow_private_hosts):
+            raise ValueError("基於 SSRF 安全原則，禁止連線至此受保護或內網 IP 位址。")
+        return
+    except ValueError as exc:
+        if "SSRF" in str(exc):
+            raise
+
+    # 若為網域名稱，嘗試檢查 DNS 解析結果（若離線測試無法解析則放行給後續 httpx 處理）
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        for info in infos:
+            ip_str = info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                continue
+            if _is_forbidden_ip(ip_obj, allow_private=allow_private_hosts):
+                raise ValueError("基於 SSRF 安全原則，目標網域解析至受保護或內網位址，已拒絕連線。")
+    except OSError:
+        pass
 
 VISION_SYSTEM_PROMPT = r"""You are a precision document-to-HTML layout & OCR reconstruction engine.
 Your job is to faithfully convert the provided document page image into clean, self-contained semantic HTML so our backend can rebuild it into an editable Microsoft Word (.docx) document with native Word tables and native Word math equations.
@@ -101,12 +169,17 @@ def resolve_llm_config(
         raise ValueError(f"不支援的外部 LLM 協議：{provider}（支援 openai、gemini、anthropic）。")
     if not base_url:
         base_url = DEFAULT_BASE_URLS[provider]
-    if not base_url.startswith(("http://", "https://")):
-        raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
+    allow_private = bool(
+        using_server_key
+        or ov.get("_admin_override_url")
+        or ov.get("_allow_private_url")
+    )
+    validate_llm_base_url(base_url, allow_private_hosts=allow_private)
     if not model:
         raise ValueError("尚未設定外部 LLM 模型名稱，請先點選右上角「AI 引擎」完成設定。")
     # 允許本機 Ollama / LM Studio 不填 API Key；雲端端點則必須填寫 Key
-    is_local_host = any(h in base_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal"))
+    parsed_host = (urlparse(base_url).hostname or "").lower()
+    is_local_host = parsed_host in ("127.0.0.1", "localhost", "::1", "host.docker.internal")
     if not api_key and not is_local_host:
         if using_server_key:
             raise ValueError("伺服器尚未配置預設 AI 視覺模型金鑰，請聯繫管理員或改由「AI 引擎」填入自己的 API Key。")
@@ -160,7 +233,7 @@ def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = 
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
-    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(_format_http_error("OpenAI 相容", resp.status_code, resp.text))
@@ -199,7 +272,7 @@ def _call_gemini_native(cfg: LLMConfig, user_text: str, image_b64: str | None = 
         "Content-Type": "application/json",
         "x-goog-api-key": cfg.api_key,
     }
-    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(_format_http_error("Gemini", resp.status_code, resp.text))
@@ -240,7 +313,7 @@ def _call_anthropic_native(cfg: LLMConfig, user_text: str, image_b64: str | None
         "x-api-key": cfg.api_key,
         "anthropic-version": "2023-06-01",
     }
-    with httpx.Client(timeout=cfg.timeout_seconds) as client:
+    with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(_format_http_error("Anthropic Claude", resp.status_code, resp.text))

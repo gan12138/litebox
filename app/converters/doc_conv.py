@@ -4,8 +4,10 @@ import html
 import io
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -23,8 +25,11 @@ from app.converters import (
     find_textutil,
     normalize_ext,
 )
-from app.queue_manager import JobRecord
+from app.queue_manager import JobCancelledError, JobRecord
 from app.runtime_config import runtime_config
+
+MAX_OOXML_ENTRIES = 5000
+MAX_OOXML_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB 解壓上限，杜絕 ZIP 炸彈癱瘓 1C1G 記憶體
 
 
 def _effective_doc_timeout() -> int:
@@ -45,21 +50,76 @@ def _lower_priority() -> None:
         pass
 
 
-def _run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-    eff_timeout = _effective_doc_timeout() if timeout is None else max(30, int(timeout))
+def _kill_proc_group(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
     try:
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=eff_timeout,
-            preexec_fn=_lower_priority if os.name == "posix" else None,
-        )
-    except subprocess.TimeoutExpired:
-        raise TimeoutError(
-            f"文件轉檔超過 {eff_timeout} 秒逾時中止，可請管理員在後台調高「單筆任務逾時秒數」後重試。"
-        )
+        if os.name == "posix" and proc.pid:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _run_cmd(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    timeout: int | None = None,
+    job: JobRecord | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if job and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
+    eff_timeout = _effective_doc_timeout() if timeout is None else max(30, int(timeout))
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "env": env,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        popen_kwargs["preexec_fn"] = _lower_priority
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if job is not None:
+        job.register_process(proc)
+    deadline = time.monotonic() + eff_timeout
+    try:
+        while True:
+            if job and job.is_cancelled():
+                _kill_proc_group(proc)
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+                raise JobCancelledError("任務已手動中止。")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_proc_group(proc)
+                try:
+                    proc.communicate(timeout=3)
+                except Exception:
+                    pass
+                raise TimeoutError(
+                    f"文件轉檔超過 {eff_timeout} 秒逾時中止，可請管理員在後台調高「單筆任務逾時秒數」後重試。"
+                )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(timeout=min(0.5, remaining))
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout_txt, stderr_txt)
+            except subprocess.TimeoutExpired:
+                continue
+    except Exception:
+        _kill_proc_group(proc)
+        raise
+    finally:
+        if job is not None:
+            job.unregister_process(proc)
 
 
 def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
@@ -199,52 +259,68 @@ def _compress_pdf(src: Path, dst: Path, preset_key: str) -> tuple[str, str | Non
 
 
 def _compress_ooxml(src: Path, dst: Path, preset_key: str) -> tuple[str, str | None]:
-    """無損結構壓縮 DOCX/PPTX：保持原始檔名與 XML 關聯不變，僅瘦身 word/media 或 ppt/media 內嵌圖片並高壓縮重新封裝。"""
+    """無損結構壓縮 DOCX/PPTX：內建 ZIP 炸彈與路徑穿越防禦，僅瘦身 word/media 或 ppt/media 內嵌圖片並高壓縮重新封裝。"""
     cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
     max_dim = cfg["ooxml_dim"]
     jpeg_q = cfg["ooxml_q"]
     media_compressed = 0
+    total_uncompressed = 0
 
-    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(
-        dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-    ) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            lower_name = item.filename.lower()
-            is_media = lower_name.startswith(("word/media/", "ppt/media/"))
-            ext = Path(lower_name).suffix.lstrip(".")
-            if is_media and ext in ("jpg", "jpeg", "png", "webp", "bmp") and len(data) > 16 * 1024:
-                try:
-                    with Image.open(io.BytesIO(data)) as img:
-                        out_buf = io.BytesIO()
-                        work = img.copy()
-                        if max(work.size) > max_dim:
-                            work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-                        if ext in ("jpg", "jpeg"):
-                            if work.mode != "RGB":
-                                work = work.convert("RGB")
-                            work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
-                        elif ext == "png":
-                            if work.mode in ("RGB", "RGBA") and preset_key != "high":
-                                colors = 128 if preset_key == "small" else 256
-                                method = (
-                                    Image.Quantize.FASTOCTREE
-                                    if work.mode == "RGBA"
-                                    else Image.Quantize.MEDIANCUT
-                                )
-                                work = work.quantize(colors=colors, method=method)
-                            work.save(out_buf, format="PNG", optimize=True, compress_level=9)
-                        elif ext == "webp":
-                            work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
-                        elif ext == "bmp":
-                            work.save(out_buf, format="BMP")
-                        candidate = out_buf.getvalue()
-                        if 0 < len(candidate) < len(data):
-                            data = candidate
-                            media_compressed += 1
-                except Exception:
-                    pass
-            zout.writestr(item, data)
+    with zipfile.ZipFile(src, "r") as zin:
+        infos = zin.infolist()
+        if len(infos) > MAX_OOXML_ENTRIES:
+            raise ValueError(f"檔案內部結構項目過多（超過 {MAX_OOXML_ENTRIES} 個），為保護伺服器安全已拒絕處理。")
+
+        with zipfile.ZipFile(
+            dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as zout:
+            for item in infos:
+                norm_member = item.filename.replace("\\", "/")
+                if norm_member.startswith("/") or ".." in norm_member.split("/"):
+                    raise ValueError("檔案封裝內含非法路徑（路徑穿越），已攔截處理。")
+                if item.file_size > MAX_OOXML_UNCOMPRESSED_BYTES or (total_uncompressed + item.file_size) > MAX_OOXML_UNCOMPRESSED_BYTES:
+                    raise ValueError("檔案解壓後體積過大（疑似壓縮炸彈），為保護 1C1G 記憶體已中止處理。")
+
+                data = zin.read(item.filename)
+                total_uncompressed += len(data)
+                if total_uncompressed > MAX_OOXML_UNCOMPRESSED_BYTES:
+                    raise ValueError("檔案解壓後實際體積超過安全上限（256 MB），已中止處理。")
+
+                lower_name = norm_member.lower()
+                is_media = lower_name.startswith(("word/media/", "ppt/media/"))
+                ext = Path(lower_name).suffix.lstrip(".")
+                if is_media and ext in ("jpg", "jpeg", "png", "webp", "bmp") and len(data) > 16 * 1024:
+                    try:
+                        with Image.open(io.BytesIO(data)) as img:
+                            out_buf = io.BytesIO()
+                            work = img.copy()
+                            if max(work.size) > max_dim:
+                                work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                            if ext in ("jpg", "jpeg"):
+                                if work.mode != "RGB":
+                                    work = work.convert("RGB")
+                                work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
+                            elif ext == "png":
+                                if work.mode in ("RGB", "RGBA") and preset_key != "high":
+                                    colors = 128 if preset_key == "small" else 256
+                                    method = (
+                                        Image.Quantize.FASTOCTREE
+                                        if work.mode == "RGBA"
+                                        else Image.Quantize.MEDIANCUT
+                                    )
+                                    work = work.quantize(colors=colors, method=method)
+                                work.save(out_buf, format="PNG", optimize=True, compress_level=9)
+                            elif ext == "webp":
+                                work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
+                            elif ext == "bmp":
+                                work.save(out_buf, format="BMP")
+                            candidate = out_buf.getvalue()
+                            if 0 < len(candidate) < len(data):
+                                data = candidate
+                                media_compressed += 1
+                    except Exception:
+                        pass
+                zout.writestr(item, data)
 
     if dst.stat().st_size >= src.stat().st_size:
         shutil.copy2(src, dst)

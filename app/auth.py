@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import time
 from collections import defaultdict
@@ -21,6 +22,20 @@ RATE_LIMIT_WINDOW_SECONDS = 300
 RATE_LIMIT_MAX_FAILURES = 8
 REGISTER_WINDOW_SECONDS = 900
 REGISTER_MAX_PER_IP = 6
+LLM_TEST_WINDOW_SECONDS = 300
+LLM_TEST_MAX_PER_IP = 20
+_MAX_RATE_BUCKETS = 512
+
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
 
 
 @dataclass
@@ -55,6 +70,7 @@ class AuthManager:
         self.rt = rt_cfg or default_runtime
         self._failures: dict[str, list[float]] = defaultdict(list)
         self._registrations: dict[str, list[float]] = defaultdict(list)
+        self._llm_tests: dict[str, list[float]] = defaultdict(list)
 
     @property
     def enabled(self) -> bool:
@@ -169,16 +185,49 @@ class AuthManager:
         return gid
 
     # ------------------------------------------------------------------
-    # IP 解析與防爆破 / 防刷註冊限流
+    # IP 解析（防公網偽造 X-Forwarded-For 繞過限流與訪客配額）與限流防爆破
     # ------------------------------------------------------------------
+    @staticmethod
+    def _is_trusted_proxy_peer(peer_host: str) -> bool:
+        """auto 模式下僅信任來自本機、私網（Docker / 本機反向代理）或測試客戶端的轉發標頭。"""
+        host = (peer_host or "").strip()
+        if not host:
+            return False
+        if host in ("testclient", "localhost", "127.0.0.1", "::1"):
+            return True
+        try:
+            addr = ipaddress.ip_address(host)
+            return any(addr in net for net in _TRUSTED_PROXY_NETS)
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _clean_ip_str(raw: str) -> str:
+        val = (raw or "").strip().strip("[]")
+        # 去除 IPv4:port 後綴（不破壞 IPv6）
+        if val.count(":") == 1 and "." in val:
+            val = val.split(":", 1)[0]
+        return val[:64]
+
     def client_ip(self, request: Request) -> str:
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if forwarded:
-            return forwarded
-        real_ip = request.headers.get("x-real-ip", "").strip()
-        if real_ip:
-            return real_ip
-        return request.client.host if request.client else "unknown"
+        peer = request.client.host if request.client and request.client.host else "unknown"
+        mode = getattr(self.cfg, "trust_proxy_headers", "auto")
+        trust = (
+            mode == "always"
+            or (mode == "auto" and self._is_trusted_proxy_peer(peer))
+        )
+        if trust:
+            forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            if forwarded:
+                cleaned = self._clean_ip_str(forwarded)
+                if cleaned:
+                    return cleaned
+            real_ip = request.headers.get("x-real-ip", "").strip()
+            if real_ip:
+                cleaned = self._clean_ip_str(real_ip)
+                if cleaned:
+                    return cleaned
+        return self._clean_ip_str(peer) or "unknown"
 
     def _guest_quota_key(self, ip: str) -> str:
         digest = hashlib.sha256(f"{self.cfg.app_secret_key}:{ip}".encode("utf-8")).hexdigest()[:16]
@@ -186,9 +235,23 @@ class AuthManager:
 
     def _prune_window(self, bucket: dict[str, list[float]], ip: str, now: float, window: int) -> None:
         cutoff = now - window
-        bucket[ip] = [ts for ts in bucket[ip] if ts > cutoff]
-        if not bucket[ip]:
-            bucket.pop(ip, None)
+        if ip in bucket:
+            bucket[ip] = [ts for ts in bucket[ip] if ts > cutoff]
+            if not bucket[ip]:
+                bucket.pop(ip, None)
+        # 防止惡意大量隨機 IP 探測造成限流表無限膨脹吃光 1C1G 記憶體
+        if len(bucket) > _MAX_RATE_BUCKETS:
+            for k in list(bucket.keys()):
+                kept = [ts for ts in bucket[k] if ts > cutoff]
+                if kept:
+                    bucket[k] = kept
+                else:
+                    bucket.pop(k, None)
+            if len(bucket) > _MAX_RATE_BUCKETS:
+                # 仍超標時淘汰最舊的一半鍵值
+                oldest = sorted(bucket.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+                for k, _ in oldest[: len(bucket) // 2]:
+                    bucket.pop(k, None)
 
     def check_login_rate_limit(self, request: Request) -> str:
         ip = self.client_ip(request)
@@ -220,6 +283,17 @@ class AuthManager:
 
     def record_registration(self, ip: str) -> None:
         self._registrations[ip].append(time.time())
+
+    def check_llm_test_rate_limit(self, request: Request) -> None:
+        ip = self.client_ip(request)
+        now = time.time()
+        self._prune_window(self._llm_tests, ip, now, LLM_TEST_WINDOW_SECONDS)
+        if len(self._llm_tests.get(ip, [])) >= LLM_TEST_MAX_PER_IP:
+            raise HTTPException(
+                status_code=429,
+                detail="AI 連線測試頻率過高，請稍後再試。",
+            )
+        self._llm_tests[ip].append(now)
 
     # ------------------------------------------------------------------
     # Cookie 寫入與清除

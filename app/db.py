@@ -1022,3 +1022,14 @@ class Database:
                 return cur.rowcount
             finally:
                 conn.close()
+
+    def checkpoint_wal(self) -> None:
+        """定期將 SQLite WAL 紀錄收斂回主檔案，防止低容量 VPS 硬碟上的 -wal 檔無限增長。"""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()

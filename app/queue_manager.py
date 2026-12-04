@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import os
+import signal
+import threading
 import time
 import uuid
 from collections import deque
@@ -60,6 +63,48 @@ class JobRecord:
     started_at: float | None = None
     finished_at: float | None = None
     expires_at: float = 0.0
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _active_proc: Any = field(default=None, repr=False)
+    _proc_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def register_process(self, proc: Any) -> None:
+        with self._proc_lock:
+            self._active_proc = proc
+        if self.cancel_event.is_set():
+            self.kill_active_process()
+
+    def unregister_process(self, proc: Any | None = None) -> None:
+        with self._proc_lock:
+            if proc is None or self._active_proc is proc:
+                self._active_proc = None
+
+    def kill_active_process(self) -> bool:
+        with self._proc_lock:
+            proc = self._active_proc
+        if proc is None:
+            return False
+        try:
+            if proc.poll() is not None:
+                return False
+            if os.name == "posix" and getattr(proc, "pid", None):
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    return True
+                except ProcessLookupError:
+                    return False
+                except Exception:
+                    pass
+            proc.kill()
+            return True
+        except Exception:
+            return False
+
+    def request_cancel(self) -> None:
+        self.cancel_event.set()
+        self.kill_active_process()
+
+    def is_cancelled(self) -> bool:
+        return self.cancel_event.is_set()
 
     def to_dict(
         self,
@@ -107,6 +152,10 @@ class JobRecord:
 
 class QueueFullError(RuntimeError):
     """全站共用佇列已滿，或該使用者同時排隊任務數已達上限。"""
+
+
+class JobCancelledError(RuntimeError):
+    """任務在執行期間被使用者或管理員主動中止。"""
 
 
 class SerialJobQueue:
@@ -461,6 +510,22 @@ class SerialJobQueue:
                 pass
         return True
 
+    def cancel_job(self, job_id: str, *, allow_running: bool = True) -> tuple[bool, str]:
+        """取消排隊中任務（退額並刪除），或在 allow_running=True 時立即中止執行中的子行程釋放 1C1G 算力。"""
+        job = self.jobs.get(job_id)
+        if not job:
+            return False, "not_found"
+        if job.status == "queued":
+            ok = self.delete_job(job_id)
+            return ok, ("queued_cancelled" if ok else "conflict")
+        if job_id == self._current_job_id and job.status == "processing":
+            if not allow_running:
+                return False, "running"
+            job.progress_detail = "正在中止處理並釋放伺服器資源…"
+            job.request_cancel()
+            return True, "running_cancelling"
+        return False, "not_cancellable"
+
     def purge_for_owner(self, owner_id: str) -> int:
         """僅清除指定擁有者名下所有非執行中、非排隊中的暫存任務，不影響其他使用者。"""
         active = self.active_job_ids()
@@ -470,7 +535,7 @@ class SerialJobQueue:
                 continue
             if self.storage.delete_job_dir(jid):
                 removed += 1
-            if job.status in ("done", "error", "expired"):
+            if job.status in ("done", "error", "expired", "cancelled"):
                 job.status = "deleted"
                 job.output_path = None
         self._prune_old_metadata()
@@ -495,7 +560,7 @@ class SerialJobQueue:
         for job in ordered:
             if len(self.jobs) <= keep_max:
                 break
-            if job.id not in active and job.status in ("deleted", "expired", "error"):
+            if job.id not in active and job.status in ("deleted", "expired", "error", "cancelled"):
                 self.jobs.pop(job.id, None)
 
     def _pop_next_job_id(self) -> str | None:
@@ -554,15 +619,27 @@ class SerialJobQueue:
                 dur = max(0.5, time.time() - job.started_at)
                 if job.category in self._recent_durations:
                     self._recent_durations[job.category].append(dur)
+            except JobCancelledError:
+                job.status = "cancelled"
+                job.error = "任務已手動中止並釋放伺服器資源。"
+                job.progress_detail = None
+                self.storage.delete_job_dir(job_id)
             except asyncio.TimeoutError:
+                job.request_cancel()
                 job.status = "error"
                 job.error = f"處理超過 {rt.job_timeout_seconds} 秒逾時已中止，請縮小檔案或分批處理。"
                 self.storage.delete_job_dir(job_id)
             except Exception as exc:
-                job.status = "error"
-                job.error = str(exc) or "處理檔案時發生未知錯誤。"
+                if job.is_cancelled():
+                    job.status = "cancelled"
+                    job.error = "任務已手動中止並釋放伺服器資源。"
+                    job.progress_detail = None
+                else:
+                    job.status = "error"
+                    job.error = str(exc) or "處理檔案時發生未知錯誤。"
                 self.storage.delete_job_dir(job_id)
             finally:
+                job.unregister_process()
                 # 任務結束立刻抹除記憶體中的外部 API Key，絕不殘留
                 if job.options:
                     job.options.pop("llm_config", None)

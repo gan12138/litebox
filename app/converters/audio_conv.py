@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 from app.converters import AUDIO_OUTPUT_EXTS, find_ffmpeg, normalize_ext
-from app.queue_manager import JobRecord
+from app.queue_manager import JobCancelledError, JobRecord
 from app.runtime_config import runtime_config
 
 AUDIO_PRESETS: dict[str, dict[str, Any]] = {
@@ -200,6 +202,23 @@ def _build_ffmpeg_args(
     return cmd, note
 
 
+def _kill_proc_group(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix" and proc.pid:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        proc.kill()
+    except Exception:
+        pass
+
+
 def _run_ffmpeg_with_progress(
     cmd: list[str],
     *,
@@ -207,29 +226,65 @@ def _run_ffmpeg_with_progress(
     total_duration: float | None = None,
     timeout: int | None = None,
 ) -> tuple[int, str]:
-    """執行 FFmpeg 並即時讀取 `-progress pipe:1` 更新任務進度百分比；逾時立即終止子行程防孤兒進程。"""
+    """執行 FFmpeg 並以非阻塞 select 即時讀取 `-progress pipe:1`；逾時或取消立即終止整組子行程防孤兒進程。"""
+    if job and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
+
     limit = _effective_audio_timeout() if timeout is None else max(30, int(timeout))
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        preexec_fn=_lower_priority if os.name == "posix" else None,
-    )
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "bufsize": 1,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        popen_kwargs["preexec_fn"] = _lower_priority
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if job is not None:
+        job.register_process(proc)
+
     deadline = time.monotonic() + limit
     stderr_text = ""
 
     try:
         assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            if time.monotonic() > deadline:
-                proc.kill()
-                proc.wait(timeout=5)
+        stdout_fd = proc.stdout.fileno()
+        while True:
+            if job and job.is_cancelled():
+                _kill_proc_group(proc)
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+                raise JobCancelledError("任務已手動中止。")
+
+            now = time.monotonic()
+            if now > deadline:
+                _kill_proc_group(proc)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
                 raise TimeoutError(
                     f"語音轉檔超過 {limit} 秒仍未完成（超長音檔在低配單核 CPU 耗時較長），"
                     "可請管理員在後台調高「單筆任務逾時秒數」，或選用「語音壓縮 64k 單聲道」加速轉檔。"
                 )
+
+            if os.name == "posix":
+                ready, _, _ = select.select([stdout_fd], [], [], min(0.5, max(0.05, deadline - now)))
+                if not ready:
+                    if proc.poll() is not None:
+                        break
+                    continue
+
+            raw_line = proc.stdout.readline()
+            if not raw_line:
+                if proc.poll() is not None:
+                    break
+                continue
+
             line = raw_line.strip()
             if not line or "=" not in line:
                 continue
@@ -253,11 +308,15 @@ def _run_ffmpeg_with_progress(
             elif key == "progress" and val == "end" and total_duration:
                 job.progress_pct = 99
 
+        if job and job.is_cancelled():
+            _kill_proc_group(proc)
+            raise JobCancelledError("任務已手動中止。")
+
         remaining = max(1.0, deadline - time.monotonic())
         _, stderr_text = proc.communicate(timeout=remaining)
         return proc.returncode, stderr_text or ""
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill_proc_group(proc)
         try:
             proc.communicate(timeout=5)
         except Exception:
@@ -266,13 +325,15 @@ def _run_ffmpeg_with_progress(
             f"語音轉檔超過 {limit} 秒仍未完成，可請管理員在後台調高「單筆任務逾時秒數」（最高可設 1800 秒）。"
         )
     except Exception:
-        if proc.poll() is None:
-            proc.kill()
-            try:
-                proc.wait(timeout=3)
-            except Exception:
-                pass
+        _kill_proc_group(proc)
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
         raise
+    finally:
+        if job is not None:
+            job.unregister_process(proc)
 
 
 def process_audio(job: JobRecord) -> dict[str, Any]:

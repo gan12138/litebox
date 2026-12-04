@@ -113,6 +113,9 @@ class Settings:
     admin_path: str = "/admin"
     admin_username: str = "admin"
     admin_password: str = ""
+    # 安全強化設定：代理標頭信任模式（auto | always | never）與非管理員本機 BYOK 開關
+    trust_proxy_headers: str = "auto"
+    allow_local_byok_llm: bool = False
 
     @property
     def auth_enabled(self) -> bool:
@@ -159,6 +162,11 @@ def load_settings() -> Settings:
     admin_enabled = admin_enabled_env if admin_enabled_env is not None else bool(admin_password)
     admin_path = _normalize_admin_path(os.environ.get("ADMIN_PATH", "/admin"))
 
+    trust_proxy = (os.environ.get("TRUST_PROXY_HEADERS", "auto").strip().lower() or "auto")
+    if trust_proxy not in ("auto", "always", "never"):
+        trust_proxy = "auto"
+    allow_local_byok = bool(_env_bool_optional("ALLOW_LOCAL_BYOK_LLM") or False)
+
     return Settings(
         app_password=os.environ.get("APP_PASSWORD", "").strip(),
         app_secret_key=secret,
@@ -183,6 +191,8 @@ def load_settings() -> Settings:
         admin_path=admin_path,
         admin_username=admin_username,
         admin_password=admin_password,
+        trust_proxy_headers=trust_proxy,
+        allow_local_byok_llm=allow_local_byok,
     )
 
 
