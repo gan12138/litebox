@@ -75,6 +75,90 @@ def _save_png_smart(img: Image.Image, dest: Path, preset: str, quality: int, is_
     return note
 
 
+def _save_to_target_kb(
+    img: Image.Image,
+    output_path: Path,
+    pil_format: str,
+    target_kb: int,
+    *,
+    exif_bytes: bytes | None = None,
+) -> tuple[int, int, tuple[int, int] | None]:
+    """二分搜尋品質（必要時溫和縮圖）將 JPG/WebP/AVIF 精準壓縮至目標 KB 上限內。"""
+    target_bytes = max(8, int(target_kb)) * 1024
+
+    def _encode(cand: Image.Image, q: int) -> bytes:
+        buf = io.BytesIO()
+        kw: dict[str, Any] = {"format": pil_format, "quality": q}
+        if pil_format == "JPEG":
+            kw["optimize"] = True
+            kw["progressive"] = True
+        elif pil_format == "WEBP":
+            kw["method"] = 4
+        elif pil_format == "AVIF":
+            kw["speed"] = 6
+        if exif_bytes:
+            kw["exif"] = exif_bytes
+        cand.save(buf, **kw)
+        return buf.getvalue()
+
+    work = img
+    resized: tuple[int, int] | None = None
+    best_data: bytes | None = None
+    best_q = 75
+
+    # 1. 先測高品質是否已符合目標
+    hi_data = _encode(work, 90)
+    if len(hi_data) <= target_bytes:
+        output_path.write_bytes(hi_data)
+        return len(hi_data), 90, None
+
+    # 2. 二分搜尋品質 [22, 88]（最多 6 輪，低 CPU 快速收斂）
+    lo, hi = 22, 88
+    best_data = hi_data
+    best_q = 90
+    fit_data: bytes | None = None
+    fit_q = lo
+    for _ in range(6):
+        mid = (lo + hi) // 2
+        data = _encode(work, mid)
+        if len(data) < len(best_data):
+            best_data = data
+            best_q = mid
+        if len(data) <= target_bytes:
+            fit_data = data
+            fit_q = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+        if lo > hi:
+            break
+
+    if fit_data is not None:
+        output_path.write_bytes(fit_data)
+        return len(fit_data), fit_q, None
+
+    # 3. 若最低品質仍超標，進行最多 4 次 0.78x 溫和等比縮圖
+    cur = work
+    for _ in range(4):
+        nw = max(240, int(cur.width * 0.78))
+        nh = max(240, int(cur.height * 0.78))
+        if nw >= cur.width and nh >= cur.height:
+            break
+        cur = cur.resize((nw, nh), Image.Resampling.LANCZOS)
+        resized = (nw, nh)
+        for q_try in (64, 42, 24):
+            data = _encode(cur, q_try)
+            if len(data) < len(best_data):
+                best_data = data
+                best_q = q_try
+            if len(data) <= target_bytes:
+                output_path.write_bytes(data)
+                return len(data), q_try, resized
+
+    output_path.write_bytes(best_data)
+    return len(best_data), best_q, resized
+
+
 def _save_ico(img: Image.Image, dest: Path) -> None:
     """自動置中縮放為標準多尺寸透明正方形 ICO 圖示。"""
     rgba = _preserve_alpha_mode(img)
@@ -202,6 +286,7 @@ def process_image(job: JobRecord) -> dict[str, Any]:
         quality = QUALITY_PRESETS.get(preset, 75)
 
     max_dim = max(0, int(opts.get("max_dimension") or 0))
+    target_kb = max(0, min(20_480, int(opts.get("target_kb") or 0)))
     rotate_deg = int(opts.get("rotate_deg") or 0) % 360
     auto_trim = bool(opts.get("auto_trim", False))
     doc_enhance = bool(opts.get("doc_enhance", False))
@@ -321,37 +406,55 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
         if target_ext == "jpg":
             rgb = _flatten_to_rgb(img)
-            save_kwargs: dict[str, Any] = {
-                "format": "JPEG",
-                "quality": quality,
-                "optimize": True,
-                "progressive": True,
-            }
-            if exif_bytes:
-                save_kwargs["exif"] = exif_bytes
-            rgb.save(output_path, **save_kwargs)
+            if target_kb > 0:
+                sz, used_q, rsz = _save_to_target_kb(rgb, output_path, "JPEG", target_kb, exif_bytes=exif_bytes)
+                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                if rsz:
+                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+            else:
+                save_kwargs: dict[str, Any] = {
+                    "format": "JPEG",
+                    "quality": quality,
+                    "optimize": True,
+                    "progressive": True,
+                }
+                if exif_bytes:
+                    save_kwargs["exif"] = exif_bytes
+                rgb.save(output_path, **save_kwargs)
 
         elif target_ext == "webp":
             ready = _preserve_alpha_mode(img)
-            save_kwargs = {
-                "format": "WEBP",
-                "quality": quality,
-                "method": 4,
-            }
-            if exif_bytes:
-                save_kwargs["exif"] = exif_bytes
-            ready.save(output_path, **save_kwargs)
+            if target_kb > 0:
+                sz, used_q, rsz = _save_to_target_kb(ready, output_path, "WEBP", target_kb, exif_bytes=exif_bytes)
+                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                if rsz:
+                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+            else:
+                save_kwargs = {
+                    "format": "WEBP",
+                    "quality": quality,
+                    "method": 4,
+                }
+                if exif_bytes:
+                    save_kwargs["exif"] = exif_bytes
+                ready.save(output_path, **save_kwargs)
 
         elif target_ext == "avif":
             ready = _preserve_alpha_mode(img)
-            save_kwargs = {
-                "format": "AVIF",
-                "quality": quality,
-                "speed": 6,  # 1C1G 友善速度設定，兼具高壓縮率與低 CPU 耗時
-            }
-            if exif_bytes:
-                save_kwargs["exif"] = exif_bytes
-            ready.save(output_path, **save_kwargs)
+            if target_kb > 0:
+                sz, used_q, rsz = _save_to_target_kb(ready, output_path, "AVIF", target_kb, exif_bytes=exif_bytes)
+                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                if rsz:
+                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+            else:
+                save_kwargs = {
+                    "format": "AVIF",
+                    "quality": quality,
+                    "speed": 6,  # 1C1G 友善速度設定，兼具高壓縮率與低 CPU 耗時
+                }
+                if exif_bytes:
+                    save_kwargs["exif"] = exif_bytes
+                ready.save(output_path, **save_kwargs)
 
         elif target_ext == "heic":
             ready = _preserve_alpha_mode(img)

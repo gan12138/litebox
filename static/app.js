@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=7";
+} from "./local-engines.js?v=8";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1084,7 +1084,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=8");
+        const mod = await import("./toolbox.js?v=9");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1266,6 +1266,7 @@ function addFilesToStaging(files) {
       preset: defaultPreset,
       pdfMode: "auto",
       maxDim: 0,
+      targetKb: 0,
       rotateDeg: 0,
       autoTrim: false,
       docEnhance: false,
@@ -1404,6 +1405,18 @@ function renderStaging() {
               <option value="1280" ${item.maxDim === 1280 ? "selected" : ""}>長邊 ≤ 1280px</option>
               <option value="800" ${item.maxDim === 800 ? "selected" : ""}>長邊 ≤ 800px</option>
             </select>
+            ${
+              ["jpg", "webp", "avif"].includes(item.action === "compress" ? item.normExt : item.target)
+                ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="targetKb" aria-label="目標體積上限" title="自動二分搜尋畫質壓至指定容量以下（專治證件／表單上傳上限）">
+                    <option value="0" ${!item.targetKb ? "selected" : ""}>體積不限</option>
+                    <option value="100" ${item.targetKb === 100 ? "selected" : ""}>壓至 ≤ 100 KB</option>
+                    <option value="200" ${item.targetKb === 200 ? "selected" : ""}>壓至 ≤ 200 KB</option>
+                    <option value="500" ${item.targetKb === 500 ? "selected" : ""}>壓至 ≤ 500 KB</option>
+                    <option value="1024" ${item.targetKb === 1024 ? "selected" : ""}>壓至 ≤ 1 MB</option>
+                    <option value="2048" ${item.targetKb === 2048 ? "selected" : ""}>壓至 ≤ 2 MB</option>
+                  </select>`
+                : ""
+            }
             <select class="select-input select-sm" data-uid="${item.uid}" data-field="rotateDeg" aria-label="旋轉角度">
               <option value="0" ${item.rotateDeg === 0 ? "selected" : ""}>不旋轉</option>
               <option value="90" ${item.rotateDeg === 90 ? "selected" : ""}>順時針 90°</option>
@@ -1598,7 +1611,7 @@ $("#staging-list").addEventListener("change", (e) => {
     item.audioNormalize = el.checked;
   } else if (field === "localVideoWebm") {
     item.localVideoWebm = el.checked;
-  } else if (field === "maxDim" || field === "rotateDeg" || field === "maxHeight" || field === "videoRotate") {
+  } else if (field === "maxDim" || field === "targetKb" || field === "rotateDeg" || field === "maxHeight" || field === "videoRotate") {
     item[field] = Number(el.value) || 0;
   } else if (field === "audioSpeed" || field === "videoSpeed" || field === "targetSizeMb") {
     item[field] = Number(el.value) || (field === "targetSizeMb" ? 0 : 1);
@@ -1882,6 +1895,7 @@ $("#start-btn").addEventListener("click", async () => {
     formData.append("target_format", item.action === "compress" ? "same" : item.target);
     formData.append("preset", item.preset);
     formData.append("max_dimension", String(item.maxDim || 0));
+    formData.append("target_kb", String(item.targetKb || 0));
     formData.append("rotate_deg", String(item.rotateDeg || 0));
     formData.append("auto_trim", item.autoTrim ? "true" : "false");
     formData.append("doc_enhance", item.docEnhance ? "true" : "false");

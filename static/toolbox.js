@@ -5,7 +5,9 @@ import {
   buildZipStoredBlob,
   captureVideoFrameLocally,
   computeAspectCropRect,
+  computeCollageLayout,
   computeIdPhotoSheetLayout,
+  computeMockupFrameLayout,
   decodeImageBitmapSafe,
   drawWatermarkOnCanvas,
   encodeAudioBufferToWav,
@@ -18,7 +20,7 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=7";
+} from "./local-engines.js?v=8";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
@@ -145,7 +147,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 18 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 20 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
@@ -153,6 +155,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
       <button type="button" class="tb-tab" data-tb="batch-zip">批次壓縮／浮水印 ZIP</button>
+      <button type="button" class="tb-tab" data-tb="mockup">截圖美化框</button>
+      <button type="button" class="tb-tab" data-tb="collage">多圖拼圖合成</button>
       <button type="button" class="tb-tab" data-tb="id-photo">證件照 4×6 排版</button>
       <button type="button" class="tb-tab" data-tb="gif-maker">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
@@ -711,6 +715,88 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
             <button type="button" id="tb-dev-copy" class="btn btn-ghost btn-sm">複製結果</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 19. 截圖美化框（Mockup Framer，0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="mockup">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇截圖（PNG / JPG / WebP）
+          <input type="file" id="tb-mockup-input" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
+        </label>
+        <select id="tb-mockup-bg" class="select-input select-sm" aria-label="背景風格">
+          <option value="cobalt">湛藍科技漸層</option>
+          <option value="sunset">日落紫霞漸層</option>
+          <option value="aurora">極光翡翠漸層</option>
+          <option value="warm">暖陽蜜桃漸層</option>
+          <option value="minimal">極簡淺灰白</option>
+          <option value="midnight">深邃暗夜灰</option>
+        </select>
+        <label class="inline-check">
+          <input type="checkbox" id="tb-mockup-winbar" checked />
+          <span>macOS 視窗列</span>
+        </label>
+        <label class="inline-check">
+          <input type="checkbox" id="tb-mockup-shadow" checked />
+          <span>柔化陰影</span>
+        </label>
+        <select id="tb-mockup-fmt" class="select-input select-sm" aria-label="輸出格式">
+          <option value="png">無損 PNG</option>
+          <option value="webp">高壓縮 WebP</option>
+          <option value="jpg">相容 JPG</option>
+        </select>
+        <button type="button" id="tb-mockup-dl" class="btn btn-primary btn-sm" disabled>下載美化圖</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px;">
+        <label style="font-size:12px; color:var(--text-muted);">
+          外距 <span id="tb-mockup-pad-val" class="mono">64</span>px
+          <input type="range" id="tb-mockup-pad" min="16" max="160" value="64" step="8" style="vertical-align:middle;" />
+        </label>
+        <label style="font-size:12px; color:var(--text-muted);">
+          圓角 <span id="tb-mockup-rad-val" class="mono">16</span>px
+          <input type="range" id="tb-mockup-rad" min="0" max="40" value="16" step="2" style="vertical-align:middle;" />
+        </label>
+        <span id="tb-mockup-status" class="tb-hint" style="margin:0;">選擇截圖後即時預覽，適合技術文章、簡報與社群分享（0% VPS）。</span>
+      </div>
+      <div class="tb-canvas-wrap" style="margin-top:10px; text-align:center;">
+        <canvas id="tb-mockup-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px;"></canvas>
+      </div>
+    </div>
+
+    <!-- 20. 多圖拼圖合成器（Photo Collage，0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="collage">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇 2–4 張照片
+          <input type="file" id="tb-collage-input" accept="image/jpeg,image/png,image/webp,image/bmp" multiple hidden />
+        </label>
+        <select id="tb-collage-layout" class="select-input select-sm" aria-label="拼圖版型">
+          <option value="2x2">2×2 四宮格（1600×1600）</option>
+          <option value="2x1">2×1 左右並排（1600×900）</option>
+          <option value="1x2">1×2 上下拼接（1080×1440）</option>
+          <option value="3x1">3×1 三聯橫幅（1800×800）</option>
+          <option value="1x3">1×3 三格長貼（1080×1920）</option>
+        </select>
+        <label style="font-size:12px; color:var(--text-muted);">
+          間距 <span id="tb-collage-gap-val" class="mono">16</span>px
+          <input type="range" id="tb-collage-gap" min="0" max="48" value="16" step="4" style="vertical-align:middle;" />
+        </label>
+        <label style="font-size:12px; color:var(--text-muted);">
+          圓角 <span id="tb-collage-rad-val" class="mono">12</span>px
+          <input type="range" id="tb-collage-rad" min="0" max="36" value="12" step="2" style="vertical-align:middle;" />
+        </label>
+        <label style="font-size:12px; color:var(--text-muted);">
+          底色
+          <input type="color" id="tb-collage-bg" value="#ffffff" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
+        </label>
+        <button type="button" id="tb-collage-dl-jpg" class="btn btn-primary btn-sm" disabled>下載 JPG</button>
+        <button type="button" id="tb-collage-dl-png" class="btn btn-subtle btn-sm" disabled>下載 PNG</button>
+        <button type="button" id="tb-collage-clear" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <div id="tb-collage-status" class="tb-hint">請選取 2–4 張照片，自動置中裁切無變形合成，全程不離開瀏覽器。</div>
+      <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
+        <canvas id="tb-collage-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border);"></canvas>
       </div>
     </div>
   `;
@@ -2352,4 +2438,262 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
     downloadBlob(micResultBlob, `LiteBox_錄音_${stamp}.${micResultExt}`);
   });
+
+  // === 工具 19：截圖美化框（Screenshot Mockup Framer，0% VPS CPU） ===
+  const MOCKUP_THEMES = {
+    cobalt: ["#1e3a8a", "#2563eb", "#06b6d4"],
+    sunset: ["#4c1d95", "#be185d", "#f97316"],
+    aurora: ["#064e3b", "#059669", "#14b8a6"],
+    warm: ["#ea580c", "#f59e0b", "#fde68a"],
+    minimal: ["#f1f5f9", "#e2e8f0", "#cbd5e1"],
+    midnight: ["#0f172a", "#1e293b", "#334155"],
+  };
+  let mockupBitmap = null;
+  let mockupSourceName = "screenshot";
+  let mockupSourceBytes = 0;
+
+  const mockupInput = container.querySelector("#tb-mockup-input");
+  const mockupBgSel = container.querySelector("#tb-mockup-bg");
+  const mockupWinbarChk = container.querySelector("#tb-mockup-winbar");
+  const mockupShadowChk = container.querySelector("#tb-mockup-shadow");
+  const mockupFmtSel = container.querySelector("#tb-mockup-fmt");
+  const mockupPadInput = container.querySelector("#tb-mockup-pad");
+  const mockupPadVal = container.querySelector("#tb-mockup-pad-val");
+  const mockupRadInput = container.querySelector("#tb-mockup-rad");
+  const mockupRadVal = container.querySelector("#tb-mockup-rad-val");
+  const mockupDlBtn = container.querySelector("#tb-mockup-dl");
+  const mockupStatusEl = container.querySelector("#tb-mockup-status");
+  const mockupCanvas = container.querySelector("#tb-mockup-canvas");
+
+  function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function renderMockupPreview() {
+    mockupPadVal.textContent = mockupPadInput.value;
+    mockupRadVal.textContent = mockupRadInput.value;
+    if (!mockupBitmap) return;
+
+    const layout = computeMockupFrameLayout(mockupBitmap.width, mockupBitmap.height, {
+      padding: Number(mockupPadInput.value),
+      radius: Number(mockupRadInput.value),
+      windowBar: mockupWinbarChk.checked,
+    });
+
+    mockupCanvas.width = layout.canvasW;
+    mockupCanvas.height = layout.canvasH;
+    const ctx = mockupCanvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    // 背景漸層
+    const stops = MOCKUP_THEMES[mockupBgSel.value] || MOCKUP_THEMES.cobalt;
+    const grad = ctx.createLinearGradient(0, 0, layout.canvasW, layout.canvasH);
+    grad.addColorStop(0, stops[0]);
+    grad.addColorStop(0.55, stops[1]);
+    grad.addColorStop(1, stops[2]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, layout.canvasW, layout.canvasH);
+
+    // 卡片外陰影
+    if (mockupShadowChk.checked) {
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.36)";
+      ctx.shadowBlur = Math.max(18, Math.round(layout.pad * 0.65));
+      ctx.shadowOffsetY = Math.max(8, Math.round(layout.pad * 0.28));
+      drawRoundedRectPath(ctx, layout.cardX, layout.cardY, layout.cardW, layout.cardH, layout.radius);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 圓角裁切卡片主體
+    ctx.save();
+    drawRoundedRectPath(ctx, layout.cardX, layout.cardY, layout.cardW, layout.cardH, layout.radius);
+    ctx.clip();
+
+    // 選配 macOS 視窗標題列
+    if (layout.showWindowBar) {
+      const darkBar = mockupBgSel.value === "midnight";
+      ctx.fillStyle = darkBar ? "#1e293b" : "#f1f5f9";
+      ctx.fillRect(layout.cardX, layout.cardY, layout.cardW, layout.titleBarH);
+      const dotR = Math.max(4, Math.round(layout.titleBarH * 0.17));
+      const cy = layout.cardY + layout.titleBarH / 2;
+      const startX = layout.cardX + Math.round(layout.titleBarH * 0.55);
+      const dotGap = Math.round(dotR * 3.1);
+      ["#ef4444", "#f59e0b", "#22c55e"].forEach((color, idx) => {
+        ctx.beginPath();
+        ctx.arc(startX + idx * dotGap, cy, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      });
+    }
+
+    // 繪製截圖本體
+    ctx.drawImage(mockupBitmap, layout.imgX, layout.imgY, layout.imgW, layout.imgH);
+    ctx.restore();
+
+    // 細緻玻璃邊框線
+    ctx.save();
+    drawRoundedRectPath(ctx, layout.cardX, layout.cardY, layout.cardW, layout.cardH, layout.radius);
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
+    mockupCanvas.classList.remove("hidden");
+    mockupDlBtn.disabled = false;
+    mockupStatusEl.textContent = `輸出尺寸 ${layout.canvasW}×${layout.canvasH} px（本機即時合成 · 0% VPS）`;
+  }
+
+  mockupInput.addEventListener("change", async () => {
+    const file = mockupInput.files?.[0];
+    if (!file) return;
+    try {
+      if (mockupBitmap) mockupBitmap.close();
+      mockupBitmap = await decodeImageBitmapSafe(file);
+      mockupSourceName = file.name.replace(/\.[^.]+$/, "");
+      mockupSourceBytes = file.size;
+      renderMockupPreview();
+    } catch (err) {
+      showToast(err.message || "無法讀取此圖片檔案", true);
+    }
+    mockupInput.value = "";
+  });
+
+  [mockupBgSel, mockupWinbarChk, mockupShadowChk, mockupPadInput, mockupRadInput].forEach((el) => {
+    el.addEventListener("input", renderMockupPreview);
+    el.addEventListener("change", renderMockupPreview);
+  });
+
+  mockupDlBtn.addEventListener("click", async () => {
+    if (!mockupBitmap) return;
+    const fmt = mockupFmtSel.value;
+    const mime = fmt === "jpg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
+    const blob = await new Promise((resolve) => mockupCanvas.toBlob(resolve, mime, 0.92));
+    if (!blob) {
+      showToast("產生圖片失敗，請改選 PNG 或 JPG 格式。", true);
+      return;
+    }
+    recordLocalSavings(mockupSourceBytes);
+    onSavingsUpdate?.();
+    downloadBlob(blob, `${mockupSourceName}_mockup.${fmt}`);
+    showToast(`已於本地匯出截圖美化圖（${fmtBytes(blob.size)}）`);
+  });
+
+  // === 工具 20：多圖拼圖合成器（Photo Collage，0% VPS CPU） ===
+  let collageEntries = []; // Array<{ bitmap, name, size }>
+  const collageInput = container.querySelector("#tb-collage-input");
+  const collageLayoutSel = container.querySelector("#tb-collage-layout");
+  const collageGapInput = container.querySelector("#tb-collage-gap");
+  const collageGapVal = container.querySelector("#tb-collage-gap-val");
+  const collageRadInput = container.querySelector("#tb-collage-rad");
+  const collageRadVal = container.querySelector("#tb-collage-rad-val");
+  const collageBgInput = container.querySelector("#tb-collage-bg");
+  const collageDlJpgBtn = container.querySelector("#tb-collage-dl-jpg");
+  const collageDlPngBtn = container.querySelector("#tb-collage-dl-png");
+  const collageClearBtn = container.querySelector("#tb-collage-clear");
+  const collageStatusEl = container.querySelector("#tb-collage-status");
+  const collageCanvas = container.querySelector("#tb-collage-canvas");
+
+  function renderCollagePreview() {
+    collageGapVal.textContent = collageGapInput.value;
+    collageRadVal.textContent = collageRadInput.value;
+    if (!collageEntries.length) {
+      collageCanvas.classList.add("hidden");
+      collageDlJpgBtn.disabled = true;
+      collageDlPngBtn.disabled = true;
+      return;
+    }
+    const layout = computeCollageLayout(collageLayoutSel.value, {
+      gap: Number(collageGapInput.value),
+      radius: Number(collageRadInput.value),
+    });
+    collageCanvas.width = layout.canvasW;
+    collageCanvas.height = layout.canvasH;
+    const ctx = collageCanvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.fillStyle = collageBgInput.value || "#ffffff";
+    ctx.fillRect(0, 0, layout.canvasW, layout.canvasH);
+
+    layout.cells.forEach((cell, idx) => {
+      const entry = collageEntries[idx];
+      ctx.save();
+      drawRoundedRectPath(ctx, cell.x, cell.y, cell.w, cell.h, layout.radius);
+      ctx.clip();
+      if (entry && entry.bitmap) {
+        const bmp = entry.bitmap;
+        // 置中 cover 裁切避免圖片被拉扯變形
+        const crop = computeAspectCropRect(bmp.width, bmp.height, cell.w / cell.h);
+        ctx.drawImage(bmp, crop.sx, crop.sy, crop.sw, crop.sh, cell.x, cell.y, cell.w, cell.h);
+      } else {
+        ctx.fillStyle = "rgba(148, 163, 184, 0.18)";
+        ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
+      }
+      ctx.restore();
+    });
+
+    collageCanvas.classList.remove("hidden");
+    collageDlJpgBtn.disabled = false;
+    collageDlPngBtn.disabled = false;
+    collageStatusEl.textContent = `已載入 ${collageEntries.length} 張照片 · ${layout.label}（${layout.canvasW}×${layout.canvasH} px · 0% VPS）`;
+  }
+
+  collageInput.addEventListener("change", async () => {
+    const files = [...(collageInput.files || [])].slice(0, 4);
+    if (!files.length) return;
+    try {
+      collageEntries.forEach((e) => e.bitmap?.close?.());
+      collageEntries = [];
+      for (const f of files) {
+        const bitmap = await decodeImageBitmapSafe(f);
+        collageEntries.push({ bitmap, name: f.name, size: f.size });
+      }
+      // 依照片張數智慧預選最適版型
+      if (collageEntries.length === 2 && collageLayoutSel.value === "2x2") collageLayoutSel.value = "2x1";
+      else if (collageEntries.length === 3 && collageLayoutSel.value === "2x2") collageLayoutSel.value = "3x1";
+      renderCollagePreview();
+    } catch (err) {
+      showToast(err.message || "讀取照片失敗", true);
+    }
+    collageInput.value = "";
+  });
+
+  [collageLayoutSel, collageGapInput, collageRadInput, collageBgInput].forEach((el) => {
+    el.addEventListener("input", renderCollagePreview);
+    el.addEventListener("change", renderCollagePreview);
+  });
+
+  collageClearBtn.addEventListener("click", () => {
+    collageEntries.forEach((e) => e.bitmap?.close?.());
+    collageEntries = [];
+    collageStatusEl.textContent = "請選取 2–4 張照片，自動置中裁切無變形合成，全程不離開瀏覽器。";
+    renderCollagePreview();
+  });
+
+  const exportCollage = async (ext) => {
+    if (!collageEntries.length) return;
+    const mime = ext === "png" ? "image/png" : "image/jpeg";
+    const blob = await new Promise((resolve) => collageCanvas.toBlob(resolve, mime, 0.9));
+    if (!blob) return;
+    const totalIn = collageEntries.reduce((acc, e) => acc + (e.size || 0), 0);
+    recordLocalSavings(totalIn);
+    onSavingsUpdate?.();
+    downloadBlob(blob, `LiteBox_拼圖_${collageLayoutSel.value}.${ext}`);
+    showToast(`已於本地合成拼圖（${fmtBytes(blob.size)}）`);
+  };
+  collageDlJpgBtn.addEventListener("click", () => exportCollage("jpg"));
+  collageDlPngBtn.addEventListener("click", () => exportCollage("png"));
 }

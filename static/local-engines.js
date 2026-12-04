@@ -934,17 +934,43 @@ export async function processImageLocally(item, caps, helpers = {}) {
   let engineLabel = "瀏覽器 Canvas（本地零上傳）";
   const notes = [];
 
+  const targetKb = Math.max(0, Math.min(20480, Number(item.targetKb) || 0));
+
   if (targetExt === "jpg") {
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-    if (!blob || blob.type !== "image/jpeg") return null;
+    if (targetKb > 0) {
+      const res = await encodeCanvasToTargetKb(canvas, "image/jpeg", targetKb);
+      if (!res) return null;
+      blob = res.blob;
+      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+    } else {
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!blob || blob.type !== "image/jpeg") return null;
+    }
   } else if (targetExt === "webp") {
     if (!caps?.canvasWebp) return null;
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
-    if (!blob || blob.type !== "image/webp") return null;
+    if (targetKb > 0) {
+      const res = await encodeCanvasToTargetKb(canvas, "image/webp", targetKb);
+      if (!res) return null;
+      blob = res.blob;
+      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+    } else {
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+      if (!blob || blob.type !== "image/webp") return null;
+    }
   } else if (targetExt === "avif") {
     if (!caps?.canvasAvif) return null;
-    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/avif", quality));
-    if (!blob || blob.type !== "image/avif") return null;
+    if (targetKb > 0) {
+      const res = await encodeCanvasToTargetKb(canvas, "image/avif", targetKb);
+      if (!res) return null;
+      blob = res.blob;
+      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+    } else {
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/avif", quality));
+      if (!blob || blob.type !== "image/avif") return null;
+    }
     engineLabel = "瀏覽器原生 AVIF（本地零上傳）";
   } else if (targetExt === "png") {
     const losslessBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -986,13 +1012,14 @@ export async function processImageLocally(item, caps, helpers = {}) {
     return null;
   }
 
-  // 若為單純壓縮且無旋轉／縮放／浮水印，結果反而大於原檔則直接保留原檔
+  // 若為單純壓縮且無旋轉／縮放／浮水印／目標 KB 限制，結果反而大於原檔則直接保留原檔
   if (
     item.action === "compress" &&
     targetExt === item.normExt &&
     !item.maxDim &&
     !item.rotateDeg &&
     !item.watermarkText &&
+    !targetKb &&
     blob.size >= item.file.size
   ) {
     blob = item.file;
@@ -1565,5 +1592,170 @@ export function computeIdPhotoSheetLayout(specKey = "tw_2inch_id", dpi = 300) {
     rows,
     count: tiles.length,
     tiles,
+  };
+}
+
+// === 純 JS 瀏覽器端指定體積上限壓縮（二分搜尋畫質＋溫和縮圖，0% VPS CPU） ===
+export async function encodeCanvasToTargetKb(canvas, mime, targetKb) {
+  const targetBytes = Math.max(8, Number(targetKb) || 0) * 1024;
+  const encode = (cvs, q) =>
+    new Promise((resolve) => {
+      try {
+        cvs.toBlob((b) => resolve(b && b.type === mime ? b : null), mime, q);
+      } catch {
+        resolve(null);
+      }
+    });
+
+  const hiBlob = await encode(canvas, 0.9);
+  if (!hiBlob) return null;
+  if (hiBlob.size <= targetBytes) {
+    return { blob: hiBlob, quality: 0.9, resized: null };
+  }
+
+  let lo = 0.22;
+  let hi = 0.88;
+  let bestBlob = hiBlob;
+  let bestQ = 0.9;
+  let fitBlob = null;
+  let fitQ = lo;
+
+  for (let i = 0; i < 6; i++) {
+    const mid = Number(((lo + hi) / 2).toFixed(3));
+    const b = await encode(canvas, mid);
+    if (!b) break;
+    if (b.size < bestBlob.size) {
+      bestBlob = b;
+      bestQ = mid;
+    }
+    if (b.size <= targetBytes) {
+      fitBlob = b;
+      fitQ = mid;
+      lo = mid + 0.015;
+    } else {
+      hi = mid - 0.015;
+    }
+    if (lo > hi) break;
+  }
+
+  if (fitBlob) {
+    return { blob: fitBlob, quality: fitQ, resized: null };
+  }
+
+  // 若最低畫質仍超標，進行最多 4 次 0.78x 溫和縮圖
+  let cur = canvas;
+  let resized = null;
+  for (let step = 0; step < 4; step++) {
+    const nw = Math.max(240, Math.round(cur.width * 0.78));
+    const nh = Math.max(240, Math.round(cur.height * 0.78));
+    if (nw >= cur.width && nh >= cur.height) break;
+    const next = document.createElement("canvas");
+    next.width = nw;
+    next.height = nh;
+    const ctx = next.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(cur, 0, 0, nw, nh);
+    cur = next;
+    resized = { w: nw, h: nh };
+
+    for (const qTry of [0.64, 0.42, 0.24]) {
+      const b = await encode(cur, qTry);
+      if (!b) continue;
+      if (b.size < bestBlob.size) {
+        bestBlob = b;
+        bestQ = qTry;
+      }
+      if (b.size <= targetBytes) {
+        return { blob: b, quality: qTry, resized };
+      }
+    }
+  }
+
+  return { blob: bestBlob, quality: bestQ, resized };
+}
+
+// === 純 JS 截圖美化框（Screenshot Mockup Framer）幾何計算（零 DOM，可測試） ===
+export function computeMockupFrameLayout(imgW, imgH, opts = {}) {
+  const sw = Math.max(16, Math.round(Number(imgW) || 800));
+  const sh = Math.max(16, Math.round(Number(imgH) || 500));
+  const maxContent = Math.max(320, Math.min(2800, Number(opts.maxContentDim) || 1800));
+  const scale = Math.max(sw, sh) > maxContent ? maxContent / Math.max(sw, sh) : 1;
+  const contentW = Math.max(16, Math.round(sw * scale));
+  const contentH = Math.max(16, Math.round(sh * scale));
+
+  const pad = Math.max(0, Math.min(240, Math.round(Number(opts.padding ?? 64))));
+  const showWindowBar = Boolean(opts.windowBar);
+  const titleBarH = showWindowBar ? Math.max(28, Math.min(48, Math.round(Math.min(contentW, contentH) * 0.055))) : 0;
+  const radius = Math.max(0, Math.min(64, Math.round(Number(opts.radius ?? 16))));
+
+  const cardW = contentW;
+  const cardH = contentH + titleBarH;
+  const canvasW = cardW + pad * 2;
+  const canvasH = cardH + pad * 2;
+
+  return {
+    canvasW,
+    canvasH,
+    pad,
+    radius,
+    showWindowBar,
+    titleBarH,
+    cardX: pad,
+    cardY: pad,
+    cardW,
+    cardH,
+    imgX: pad,
+    imgY: pad + titleBarH,
+    imgW: contentW,
+    imgH: contentH,
+  };
+}
+
+// === 純 JS 多圖拼圖合成器（Photo Collage）幾何網格計算（零 DOM，可測試） ===
+export const COLLAGE_LAYOUTS = {
+  "2x1": { cols: 2, rows: 1, maxPhotos: 2, defaultW: 1600, defaultH: 900, label: "2×1 左右並排" },
+  "1x2": { cols: 1, rows: 2, maxPhotos: 2, defaultW: 1080, defaultH: 1440, label: "1×2 上下拼接" },
+  "2x2": { cols: 2, rows: 2, maxPhotos: 4, defaultW: 1600, defaultH: 1600, label: "2×2 四宮格" },
+  "3x1": { cols: 3, rows: 1, maxPhotos: 3, defaultW: 1800, defaultH: 800, label: "3×1 三聯橫幅" },
+  "1x3": { cols: 1, rows: 3, maxPhotos: 3, defaultW: 1080, defaultH: 1920, label: "1×3 三格長貼" },
+};
+
+export function computeCollageLayout(layoutKey = "2x2", opts = {}) {
+  const spec = COLLAGE_LAYOUTS[layoutKey] || COLLAGE_LAYOUTS["2x2"];
+  const canvasW = Math.max(300, Math.min(3600, Math.round(Number(opts.width) || spec.defaultW)));
+  const canvasH = Math.max(300, Math.min(3600, Math.round(Number(opts.height) || spec.defaultH)));
+  const gap = Math.max(0, Math.min(80, Math.round(Number(opts.gap ?? 16))));
+  const outerPad = Math.max(0, Math.min(100, Math.round(Number(opts.padding ?? gap))));
+  const radius = Math.max(0, Math.min(60, Math.round(Number(opts.radius ?? 12))));
+
+  const cellW = Math.max(16, Math.floor((canvasW - outerPad * 2 - gap * (spec.cols - 1)) / spec.cols));
+  const cellH = Math.max(16, Math.floor((canvasH - outerPad * 2 - gap * (spec.rows - 1)) / spec.rows));
+
+  const cells = [];
+  for (let r = 0; r < spec.rows; r++) {
+    for (let c = 0; c < spec.cols; c++) {
+      cells.push({
+        x: outerPad + c * (cellW + gap),
+        y: outerPad + r * (cellH + gap),
+        w: cellW,
+        h: cellH,
+        row: r,
+        col: c,
+      });
+    }
+  }
+  return {
+    layoutKey,
+    label: spec.label,
+    cols: spec.cols,
+    rows: spec.rows,
+    maxPhotos: spec.maxPhotos,
+    canvasW,
+    canvasH,
+    gap,
+    outerPad,
+    radius,
+    cells,
   };
 }

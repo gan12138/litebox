@@ -442,6 +442,25 @@
      - 驗證 320 筆任務衝擊下記憶體硬頂收斂，並連發 12 筆真實混合轉檔＋一鍵清空確認零目錄殘留。
 - **驗證結果**：全套 62/62 測試通過（28.42s）。
 
+---
+
+## Stage 28：圖片指定體積上限壓縮（前後端雙引擎）＋零算力百寶箱擴充至 20 項（截圖美化框、多圖拼圖合成）
+
+- **時間**：2026-12-05 04:18 (+08:00)
+- **備份分支**：`backup/stage-28-target-kb-mockup-collage`
+- **目標**：解決政府報稅／證件照／表單常見的「單檔須小於 200 KB／500 KB／1 MB」痛點（優先於瀏覽器端零耗能完成），並擴充本地視覺創作工具至 20 項。
+- **核心變更**：
+  1. **圖片指定體積上限壓縮 `target_kb`（`app/converters/image_conv.py`, `app/main.py`, `static/local-engines.js`, `static/app.js`）**：
+     - 實作前後端雙引擎二分搜尋畫質壓縮（最多 6 輪收斂，若最低品質仍超標自動溫和 `0.78×` 等比微縮），支援 `JPG / WebP / AVIF`；
+     - 瀏覽器可直解格式（PNG/JPG/WebP/BMP）直接在用戶端 `encodeCanvasToTargetKb` 完成（0% VPS CPU），HEIC／伺服器模式則由後端 `_save_to_target_kb` 處理。
+  2. **本地零算力百寶箱升級 20 項（`static/toolbox.js`, `static/local-engines.js`, `static/manifest.json`）**：
+     - **#19 截圖美化框（Mockup Framer）**：6 款精選漸層／極簡／暗夜背景、可調外距與圓角、柔化陰影、選配 macOS 視窗列，即時 Canvas 預覽匯出 PNG/WebP/JPG；
+     - **#20 多圖拼圖合成器（Photo Collage）**：支援 2–4 張照片自動智慧套用 `2×1`、`1×2`、`2×2`、`3×1`、`1×3` 版型、置中無變形裁切、可調間距／圓角／底色並匯出 JPG/PNG。
+  3. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v27`（`app.js?v=25`, `local-engines.js?v=8`, `toolbox.js?v=9`）。
+  4. **自動化驗證（`tests/test_stage28_target_kb_and_visual_tools.py`）**：實測高頻雜訊照片壓縮嚴格達標 `≤ 60 KB` / `≤ 50 KB`，並於 JSC 驗證美化框、5 種拼圖零重疊與本地二分收斂。
+- **驗證結果**：13/13 測試通過（2.33s），快取守衛與全體 JS 語法全數通過。
+
+
 
 
 
