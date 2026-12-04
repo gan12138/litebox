@@ -825,6 +825,23 @@
   4. **自動化驗證（`tests/test_stage52_pdf_interleave_and_normalize.py`）**：端對端透過 `TestClient` 驗證 5 頁奇偶交錯反轉精確排序 `PAGE_1..PAGE_5`、單檔 400 攔截、以及寬投影片＋長收據統一為 `a4-auto` 與 `a4-portrait` 且向量文字零失真。
 - **驗證結果**：15/15 測試通過（1.52s）。
 
+---
+
+## Stage 53：FFmpeg 影音管線邊界強化（剪輯區間夾緊、分鏡比例裁切、奇數寬高偶數化與損毀檔友善轉譯）
+
+- **時間**：2026-12-05 05:31 (+08:00)
+- **備份分支**：`backup/stage-53-media-pipeline-hardening`
+- **目標**：杜絕影音剪輯超時造成 0 位元組空檔、目標大小碼率誤算或淡出失效，並補齊分鏡比例裁切與損毀影音友善繁中錯誤提示。
+- **核心變更**：
+  1. **影片／音訊剪輯區間防呆與夾緊（`app/converters/video_conv.py`, `app/converters/audio_conv.py`）**：
+     - 當 `trim_start >= duration - 0.05s` 時於啟動 FFmpeg 前即回傳明確繁中 `ValueError`（顯示起點與檔案總長），避免浪費 CPU 產出 0 影格空檔；
+     - 當 `trim_end > duration` 時自動夾緊至實際片長，確保 `target_size_mb` 碼率預算、進度條與 `afade=t=out` 淡出起點 100% 準確。
+  2. **分鏡海報比例裁切同步（`app/converters/video_conv.py`）**：補上 `if crop_filter: vf_chain.append(crop_filter)`，讓 3×3 分鏡縮圖海報同樣支援 1:1／9:16／16:9 比例裁切。
+  3. **零位元組產物防護與損毀影音繁中轉譯（`app/converters/video_conv.py`, `app/converters/audio_conv.py`）**：補上音訊輸出 `st_size == 0` 檢查，並攔截 FFmpeg `moov atom not found`／`Invalid data found` 轉譯為友善繁中提示，不再透漏原始英文與暫存路徑。
+  4. **自動化驗證（`tests/test_stage53_media_pipeline_hardening.py`）**：以真實 FFmpeg 實測超長起點攔截、超長終點夾緊、1:1 正方形分鏡、奇數寬高 `321×241` WebM 自動轉為偶數 `320×240` H.264 MP4，以及損毀 MP4/WAV 繁中報錯。
+- **驗證結果**：3/3 測試通過（0.69s）。
+
+
 
 
 

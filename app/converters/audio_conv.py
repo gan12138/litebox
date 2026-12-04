@@ -465,6 +465,13 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
     eff_duration = total_duration
     if trim_start is not None or trim_end is not None:
         s0 = trim_start or 0.0
+        if total_duration is not None and total_duration > 0:
+            if s0 >= total_duration - 0.05:
+                raise ValueError(
+                    f"剪輯開始時間（{s0:.1f}s）已超出音檔總長度（{total_duration:.1f}s），請調整起始時間。"
+                )
+            if trim_end is not None and trim_end > total_duration:
+                trim_end = total_duration
         e0 = trim_end if trim_end is not None else (total_duration or 0.0)
         if e0 > s0:
             eff_duration = e0 - s0
@@ -560,7 +567,10 @@ def process_audio(job: JobRecord) -> dict[str, Any]:
             )
             intermediate_wav.unlink(missing_ok=True)
 
-    if returncode != 0 or not output_path.is_file():
+    if returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
+        low = (stderr_text or "").lower()
+        if "invalid data found" in low or "moov atom not found" in low:
+            raise ValueError("音訊檔案可能已損毀或格式不完整，無法解碼處理。")
         err_tail = (stderr_text or "").strip().splitlines()
         reason = err_tail[-1] if err_tail else "FFmpeg 轉檔失敗"
         raise RuntimeError(f"語音處理失敗：{reason}")

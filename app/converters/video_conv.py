@@ -545,6 +545,8 @@ def build_video_ffmpeg_cmd(
             vf_chain.append(rot_filter)
         if flip_filter:
             vf_chain.append(flip_filter)
+        if crop_filter:
+            vf_chain.append(crop_filter)
         if dur >= 1.8:
             # 均勻抽取約 9 張畫面並拼成 3x3 分鏡海報（每格寬 400px，總寬 1200px）
             sample_fps = max(0.02, min(5.0, 9.0 / dur))
@@ -794,9 +796,16 @@ def process_video(job: JobRecord) -> dict[str, Any]:
     eff_duration = probe.duration
     if trim_start is not None or trim_end is not None:
         start_s = trim_start or 0.0
-        end_s = trim_end if trim_end is not None else (probe.duration or 0.0)
         if trim_end is not None and trim_end <= start_s:
             raise ValueError("剪輯結束時間必須大於開始時間。")
+        if probe.duration is not None and probe.duration > 0:
+            if start_s >= probe.duration - 0.05:
+                raise ValueError(
+                    f"剪輯開始時間（{start_s:.1f}s）已超出影片總長度（{probe.duration:.1f}s），請調整起始時間。"
+                )
+            if trim_end is not None and trim_end > probe.duration:
+                trim_end = probe.duration
+        end_s = trim_end if trim_end is not None else (probe.duration or 0.0)
         if end_s > start_s:
             eff_duration = end_s - start_s
     out_duration = (eff_duration / video_speed) if (eff_duration and abs(video_speed - 1.0) >= 0.01) else eff_duration
@@ -900,6 +909,9 @@ def process_video(job: JobRecord) -> dict[str, Any]:
         returncode, stderr_text = _run_ffmpeg_video(cmd2, job=job, expected_duration=out_duration or eff_duration)
 
     if returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
+        low = (stderr_text or "").lower()
+        if "moov atom not found" in low or "invalid data found" in low:
+            raise ValueError("影片檔案可能已損毀、未完成錄製或格式不完整，無法解碼處理。")
         err_tail = (stderr_text or "").strip().splitlines()
         reason = err_tail[-1] if err_tail else "FFmpeg 影片處理失敗"
         raise RuntimeError(f"影片處理失敗：{reason}")
