@@ -953,6 +953,25 @@
   5. **自動化驗證（`tests/test_stage60_http_perf_and_health.py`）**：實測 `HEAD`/`GET /api/health`、`no-store`、`display-capture=(self)`、`SmartGZipMiddleware` 文字壓縮＋二進位免壓縮與 `Content-Length` 保留、超大標頭前置 413，以及記憶體守衛單次呼叫回歸。
 - **驗證結果**：17/17 測試通過（1.87s），冷啟動 RSS 與靜態完整度零退化。
 
+---
+
+## Stage 61：主工作台智慧拖放導流、重複檔略過與一鍵實戰情境預設（0% VPS 算力）
+
+- **時間**：2026-12-05 05:51 (+08:00)
+- **備份分支**：`backup/stage-61-smart-drop-and-presets`
+- **目標**：讓日常最頻繁的轉檔情境一鍵到位、把原本拖入主工作台被拒收的純本地格式直接轉化為零上傳本地工具直達體驗，並杜絕重複拖入同一檔案浪費頻寬與配額。
+- **核心變更**：
+  1. **智慧拖放零算力導流 `resolveLocalDropRoute()`（`static/text-tools.js`, `static/app.js`）**：
+     - 拖入 `.zip`、`.md`/`.markdown`、`.lbxenc`（輕匣 AES 加密檔）、`.srt`/`.vtt`/`.lrc`（字幕）、`.json`/`.env`/`.yaml`/`.yml` 至主拖放區時，不再只跳紅字錯誤，而是自動跳轉開啟對應的本地零算力百寶箱工具（`zip-lab` / `md-viewer` / `file-vault` / `subtitle` / `config-conv`）；
+     - 同時 100% 維持後端 `POST /api/jobs` 對 `.zip` 與 `.md` 嚴格回傳 HTTP `400` 的產品不變量。
+  2. **待處理區重複檔案略過（`static/app.js`）**：依檔名＋位元組大小＋最後修改時間比對，避免重複拖放同一檔案白費 VPS 頻寬與每日次數。
+  3. **一鍵實戰情境預設列（`static/text-tools.js`, `static/app.js`, `static/styles.css`）**：
+     - 照片（證件 ≤200KB／網頁 WebP／文件白底掃描／轉單頁 PDF）、影片（LINE/Discord ≤10MB／9:16 社群直片／純抽 MP3／轉動圖 GIF）、語音（會議語音極小／標準響度 MP3／免上傳轉 WAV）、PDF（Email 極致瘦身／轉可編輯 Word／抽純文字 TXT）共 14 組一鍵情境按鈕，主動引導走瀏覽器零算力路線並支援亮／暗雙主題。
+  4. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`, `static/app.js`, `static/toolbox.js`）**：升級至 `litebox-shell-v47`（`styles.css?v=16`, `app.js?v=45`, `toolbox.js?v=26`, `text-tools.js?v=10`）。
+  5. **自動化驗證（`tests/test_stage61_smart_drop_and_presets.py`）**：於 JSC 實測全部 11 種本地格式導流與 14 組情境參數套用（含 `MOV → MP4` 切換與音訊本地 WAV 濾鏡歸零），並驗證後端 `.zip`/`.md` 仍回 400。
+- **驗證結果**：22/22 測試通過（1.39s）。
+
+
 
 
 

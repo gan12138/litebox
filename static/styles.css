@@ -2266,6 +2266,44 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--ink-muted);
 }
 
+/* === 一鍵情境預設列（Staging Card Quick Scenario Chips） === */
+.scenario-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.scenario-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.scenario-chip {
+  appearance: none;
+  border: 1px solid var(--border-crisp);
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-family: inherit;
+  line-height: 1.2;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.scenario-chip:hover,
+.scenario-chip:focus-visible {
+  background: var(--accent-cobalt-soft);
+  border-color: var(--accent-cobalt);
+  color: var(--ink-primary);
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .progress-indeterminate {
     animation: none;

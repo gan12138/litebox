@@ -1314,3 +1314,203 @@ export function convertConfigFormat(rawText, fromFmt, toFmt, opts = {}) {
   }
   return { output, count: finalKeys.length };
 }
+
+/** 偵測主工作台不需上傳 VPS 的本地專屬格式（ZIP / Markdown / .lbxenc / 字幕 / 設定檔），智慧導流至零算力百寶箱。 */
+const LOCAL_DROP_ROUTES = {
+  zip: {
+    tool: "zip-lab",
+    note: "ZIP 免上傳至伺服器！已為你開啟本地「ZIP 檢視與打包」零算力工具",
+  },
+  md: {
+    tool: "md-viewer",
+    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」零算力工具",
+  },
+  markdown: {
+    tool: "md-viewer",
+    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」零算力工具",
+  },
+  lbxenc: {
+    tool: "file-vault",
+    note: "偵測到輕匣加密檔 (.lbxenc)！已開啟本地「AES 檔案加密保險箱」解密",
+  },
+  srt: {
+    tool: "subtitle",
+    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+  },
+  vtt: {
+    tool: "subtitle",
+    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+  },
+  lrc: {
+    tool: "subtitle",
+    note: "歌詞字幕免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+  },
+  json: {
+    tool: "config-conv",
+    note: "JSON 免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+  },
+  env: {
+    tool: "config-conv",
+    note: "機密設定檔絕不離機！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+  },
+  yaml: {
+    tool: "config-conv",
+    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+  },
+  yml: {
+    tool: "config-conv",
+    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+  },
+};
+
+export function resolveLocalDropRoute(ext) {
+  const clean = String(ext || "").trim().toLowerCase().replace(/^\./, "");
+  return LOCAL_DROP_ROUTES[clean] || null;
+}
+
+/** 依檔案分類回傳一鍵實戰情境快捷預設（全於瀏覽器端套用參數，零 VPS 負擔）。 */
+const SCENARIO_PRESETS = {
+  image: [
+    { id: "img-id-200kb", label: "證件 ≤200KB" },
+    { id: "img-web-webp", label: "網頁 WebP" },
+    { id: "img-doc-scan", label: "文件白底掃描" },
+    { id: "img-to-pdf", label: "轉單頁 PDF" },
+  ],
+  video: [
+    { id: "vid-line-10mb", label: "LINE/Discord ≤10MB" },
+    { id: "vid-reels-916", label: "9:16 社群直片" },
+    { id: "vid-mp3-audio", label: "純抽 MP3" },
+    { id: "vid-gif-clip", label: "轉動圖 GIF" },
+  ],
+  audio: [
+    { id: "aud-voice-tiny", label: "會議語音極小" },
+    { id: "aud-podcast-mp3", label: "標準響度 MP3" },
+    { id: "aud-wav-local", label: "免上傳轉 WAV" },
+  ],
+  document_pdf: [
+    { id: "doc-pdf-small", label: "Email 極致瘦身" },
+    { id: "doc-pdf-word", label: "轉可編輯 Word" },
+    { id: "doc-pdf-txt", label: "抽純文字 TXT" },
+  ],
+};
+
+export function getQuickScenarioPresets(category, normExt = "") {
+  if (category === "document") {
+    return String(normExt || "").toLowerCase() === "pdf" ? SCENARIO_PRESETS.document_pdf : [];
+  }
+  return SCENARIO_PRESETS[category] || [];
+}
+
+export function applyQuickScenarioPreset(item, presetId) {
+  if (!item || typeof item !== "object") return null;
+  switch (presetId) {
+    case "img-id-200kb":
+      item.action = "convert";
+      item.target = "jpg";
+      item.preset = "balanced";
+      item.targetKb = 200;
+      item.maxDim = 1600;
+      item.stripExif = true;
+      item.docEnhance = false;
+      item.autoTrim = false;
+      return "證件上傳 ≤200KB";
+    case "img-web-webp":
+      item.action = "convert";
+      item.target = "webp";
+      item.preset = "balanced";
+      item.maxDim = 1920;
+      item.targetKb = 0;
+      item.stripExif = true;
+      return "網頁極速 WebP";
+    case "img-doc-scan":
+      item.action = "convert";
+      item.target = "jpg";
+      item.preset = "high";
+      item.docEnhance = true;
+      item.autoTrim = true;
+      item.stripExif = true;
+      item.targetKb = 0;
+      return "文件白底掃描";
+    case "img-to-pdf":
+      item.action = "convert";
+      item.target = "pdf";
+      item.preset = "high";
+      item.stripExif = true;
+      item.targetKb = 0;
+      return "轉單頁 PDF";
+    case "vid-line-10mb":
+      item.action = item.normExt === "mp4" ? "compress" : "convert";
+      item.target = "mp4";
+      item.preset = "balanced";
+      item.targetSizeMb = 10;
+      item.maxHeight = 720;
+      item.videoAspect = "";
+      item.localVideoWebm = false;
+      return "LINE / Discord ≤10MB";
+    case "vid-reels-916":
+      item.action = "convert";
+      item.target = "mp4";
+      item.preset = "balanced";
+      item.videoAspect = "9:16";
+      item.maxHeight = 1080;
+      item.targetSizeMb = 0;
+      item.localVideoWebm = false;
+      return "9:16 社群直片";
+    case "vid-mp3-audio":
+      item.action = "convert";
+      item.target = "mp3";
+      item.preset = "balanced";
+      item.targetSizeMb = 0;
+      item.localVideoWebm = false;
+      return "純抽 MP3 音軌";
+    case "vid-gif-clip":
+      item.action = "convert";
+      item.target = "gif";
+      item.preset = "small";
+      item.maxHeight = 480;
+      item.targetSizeMb = 0;
+      item.localVideoWebm = false;
+      return "轉動圖 GIF";
+    case "aud-voice-tiny":
+      item.action = "convert";
+      item.target = "m4a";
+      item.preset = "voice";
+      item.audioNormalize = true;
+      return "會議語音極小檔";
+    case "aud-podcast-mp3":
+      item.action = "convert";
+      item.target = "mp3";
+      item.preset = "balanced";
+      item.audioNormalize = true;
+      return "標準響度 MP3";
+    case "aud-wav-local":
+      item.action = "convert";
+      item.target = "wav";
+      item.preset = "balanced";
+      item.audioNormalize = false;
+      item.audioSpeed = 1;
+      item.audioFade = 0;
+      item.audioGainDb = 0;
+      item.trimStart = "";
+      item.trimEnd = "";
+      return "瀏覽器免上傳轉 WAV";
+    case "doc-pdf-small":
+      item.action = "compress";
+      item.target = "pdf";
+      item.preset = "small";
+      return "Email 極致瘦身";
+    case "doc-pdf-word":
+      item.action = "convert";
+      item.target = "docx";
+      item.preset = "balanced";
+      item.pdfMode = "auto";
+      return "轉可編輯 Word";
+    case "doc-pdf-txt":
+      item.action = "convert";
+      item.target = "txt";
+      item.preset = "balanced";
+      return "抽純文字 TXT";
+    default:
+      return null;
+  }
+}

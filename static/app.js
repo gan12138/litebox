@@ -14,7 +14,12 @@ import {
   recordLocalSavings,
   resetLocalSavings,
 } from "./local-engines.js?v=16";
-import { searchCommandItems } from "./text-tools.js?v=9";
+import {
+  applyQuickScenarioPreset,
+  getQuickScenarioPresets,
+  resolveLocalDropRoute,
+  searchCommandItems,
+} from "./text-tools.js?v=10";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1122,7 +1127,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=25");
+        const mod = await import("./toolbox.js?v=26");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1267,12 +1272,26 @@ function addFilesToStaging(files) {
   const maxMb = pol.max_file_size_mb || 10;
   const maxBytes = maxMb * 1024 * 1024;
   let promptAuth = false;
+  let localRouteHit = null;
+  let addedCount = 0;
 
   for (const file of files) {
     const ext = getExt(file.name);
     const category = classifyExt(ext);
     if (!category) {
+      const localRoute = resolveLocalDropRoute(ext);
+      if (localRoute) {
+        if (!localRouteHit) localRouteHit = localRoute;
+        continue;
+      }
       showToast(`不支援的檔案格式：${file.name}`, true);
+      continue;
+    }
+    const isDuplicate = state.staged.some(
+      (s) => s.file.name === file.name && s.file.size === file.size && s.file.lastModified === file.lastModified
+    );
+    if (isDuplicate) {
+      showToast(`已略過重複檔案：${file.name}`);
       continue;
     }
     if (!isCategoryAllowed(category)) {
@@ -1334,6 +1353,7 @@ function addFilesToStaging(files) {
       continue;
     }
     state.staged.push(item);
+    addedCount++;
 
     // 毫秒級非同步本地探測音／影片片長與解析度（完全不佔 VPS 資源）
     if (category === "video" || category === "audio") {
@@ -1345,6 +1365,12 @@ function addFilesToStaging(files) {
     }
   }
   renderStaging();
+  if (localRouteHit && addedCount === 0) {
+    showToast(localRouteHit.note);
+    jumpToToolboxTool(localRouteHit.tool);
+  } else if (localRouteHit) {
+    showToast(`${localRouteHit.note}（已先保留其餘待轉檔清單）`);
+  }
   if (promptAuth) openAuthModal("register");
 }
 
@@ -1621,6 +1647,19 @@ function renderStaging() {
         if (parts.length) mediaMetaChip = `<span class="file-size mono">${parts.join(" · ")}</span>`;
       }
 
+      const scenarioPresets = getQuickScenarioPresets(item.category, item.normExt);
+      const scenarioRow = scenarioPresets.length
+        ? `<div class="scenario-row" role="group" aria-label="一鍵情境預設">
+            <span class="scenario-label">一鍵情境</span>
+            ${scenarioPresets
+              .map(
+                (p) =>
+                  `<button type="button" class="scenario-chip" data-uid="${item.uid}" data-scenario="${p.id}">${escapeHtml(p.label)}</button>`
+              )
+              .join("")}
+          </div>`
+        : "";
+
       return `
         <div class="staged-row" data-uid="${item.uid}">
           <div class="staged-top">
@@ -1635,6 +1674,7 @@ function renderStaging() {
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-remove="${item.uid}" title="移除此檔">✕</button>
           </div>
+          ${scenarioRow}
           <div class="staged-controls">
             <select class="select-input select-sm" data-uid="${item.uid}" data-field="action" aria-label="處理動作">
               <option value="convert" ${item.action === "convert" ? "selected" : ""}>轉換格式</option>
@@ -1718,6 +1758,18 @@ $("#staging-list").addEventListener("change", (e) => {
 });
 
 $("#staging-list").addEventListener("click", (e) => {
+  const scenarioBtn = e.target.closest("[data-scenario]");
+  if (scenarioBtn) {
+    const uid = scenarioBtn.dataset.uid;
+    const item = state.staged.find((s) => s.uid === uid);
+    if (!item) return;
+    const label = applyQuickScenarioPreset(item, scenarioBtn.dataset.scenario);
+    if (label) {
+      renderStaging();
+      showToast(`已套用一鍵情境：${label}`);
+    }
+    return;
+  }
   const btn = e.target.closest("[data-remove]");
   if (!btn) return;
   const uid = btn.dataset.remove;
@@ -3154,6 +3206,19 @@ function toggleCmdkModal(open) {
   }
 }
 
+async function jumpToToolboxTool(toolId) {
+  document.querySelector('.mode-tab[data-mode="toolbox"]')?.click();
+  await syncActivePanelVisibility();
+  const searchEl = document.querySelector("#toolbox-root input[type='search']");
+  if (searchEl) searchEl.value = "";
+  document.querySelector('#toolbox-root [data-tb-filter="all"]')?.click();
+  const tbBtn = document.querySelector(`#toolbox-root [data-tb="${toolId}"]`);
+  if (tbBtn) {
+    tbBtn.click();
+    tbBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
 async function executeCmdkItem(it) {
   if (!it) return;
   toggleCmdkModal(false);
@@ -3168,16 +3233,7 @@ async function executeCmdkItem(it) {
       btn.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   } else if (it.kind === "toolbox") {
-    document.querySelector('.mode-tab[data-mode="toolbox"]')?.click();
-    await syncActivePanelVisibility();
-    const searchEl = document.querySelector("#toolbox-root input[type='search']");
-    if (searchEl) searchEl.value = "";
-    document.querySelector('#toolbox-root [data-tb-filter="all"]')?.click();
-    const tbBtn = document.querySelector(`#toolbox-root [data-tb="${it.target}"]`);
-    if (tbBtn) {
-      tbBtn.click();
-      tbBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
+    await jumpToToolboxTool(it.target);
   } else if (it.kind === "action") {
     if (it.target === "theme") window.LiteBoxTheme?.cycle();
     else if (it.target === "llm") openLLMModal();
