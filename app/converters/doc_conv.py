@@ -689,6 +689,73 @@ def _render_lines_to_pdf(lines: list[tuple[str, float]], dst: Path) -> None:
         out_pdf.close()
 
 
+def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
+    """將 CSV 渲染為帶表頭底色、每頁重複表頭與斑馬紋的精準格線 A4 PDF（超過 5 欄自動切換橫向）。"""
+    if not rows:
+        _render_lines_to_pdf([("(空白 CSV)", 11.0)], dst)
+        return
+
+    num_cols = max(1, min(14, max(len(r) for r in rows)))
+    landscape = num_cols > 5
+    page_w, page_h = (841.89, 595.28) if landscape else (595.28, 841.89)
+    margin_x = 32.0
+    margin_top = 36.0
+    margin_bottom = 36.0
+    table_w = page_w - margin_x * 2
+    col_w = table_w / num_cols
+    fsize = 8.5 if num_cols >= 8 else 9.5
+    row_h = 20.0
+
+    cjk_font = _detect_cjk_font_file()
+    font_kwargs: dict[str, Any] = {"fontname": "china-t"}
+    if cjk_font and not cjk_font.endswith(".ttc"):
+        font_kwargs = {"fontname": "cjkf", "fontfile": cjk_font}
+
+    max_cell_chars = max(6, int((col_w - 8) / (fsize * 0.72)))
+    header = rows[0]
+    body = rows[1:]
+
+    out_pdf = fitz.open()
+    try:
+        def _draw_row(page: fitz.Page, y_top: float, cells: list[str], *, is_header: bool, stripe: bool) -> None:
+            fill = (0.91, 0.94, 0.99) if is_header else ((0.97, 0.98, 0.995) if stripe else (1.0, 1.0, 1.0))
+            row_rect = fitz.Rect(margin_x, y_top, margin_x + table_w, y_top + row_h)
+            page.draw_rect(row_rect, color=(0.82, 0.86, 0.91), fill=fill, width=0.5)
+            for c in range(num_cols):
+                x0 = margin_x + c * col_w
+                if c > 0:
+                    page.draw_line((x0, y_top), (x0, y_top + row_h), color=(0.82, 0.86, 0.91), width=0.5)
+                val = cells[c].strip() if c < len(cells) else ""
+                if len(val) > max_cell_chars:
+                    val = val[: max(1, max_cell_chars - 1)] + "…"
+                if val:
+                    page.insert_text(
+                        (x0 + 4.0, y_top + row_h - 6.0),
+                        val,
+                        fontsize=fsize,
+                        color=(0.06, 0.1, 0.18) if is_header else (0.15, 0.19, 0.26),
+                        **font_kwargs,
+                    )
+
+        page = out_pdf.new_page(width=page_w, height=page_h)
+        y = margin_top
+        _draw_row(page, y, header, is_header=True, stripe=False)
+        y += row_h
+
+        for r_idx, row in enumerate(body):
+            if y + row_h > page_h - margin_bottom:
+                page = out_pdf.new_page(width=page_w, height=page_h)
+                y = margin_top
+                _draw_row(page, y, header, is_header=True, stripe=False)
+                y += row_h
+            _draw_row(page, y, row, is_header=False, stripe=(r_idx % 2 == 1))
+            y += row_h
+
+        out_pdf.save(str(dst), deflate=True)
+    finally:
+        out_pdf.close()
+
+
 def _extract_to_txt(src: Path, src_ext: str, dst: Path, work_dir: Path) -> tuple[str, str]:
     if src_ext == "pdf":
         doc = fitz.open(str(src))
@@ -823,10 +890,9 @@ def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
 
     if src_ext == "csv":
         raw_csv = _read_text_smart(src)
-        rows = list(csv.reader(io.StringIO(raw_csv)))[:3000]
-        lines = [(" | ".join(c.strip() for c in r), 10.0) for r in rows if any(c.strip() for c in r)]
-        _render_lines_to_pdf(lines, dst)
-        return "PyMuPDF CSV → PDF 引擎", f"已將 {len(rows)} 列 CSV 資料輸出為 A4 PDF"
+        rows = [r for r in csv.reader(io.StringIO(raw_csv)) if any(c.strip() for c in r)][:3000]
+        _render_csv_table_to_pdf(rows, dst)
+        return "PyMuPDF CSV 表格 → PDF 引擎", f"已將 {len(rows)} 列 CSV 排版為含表頭格線之 A4 PDF"
 
     raw_txt = _read_text_smart(src)
     lines = [(ln, 11.0) for ln in raw_txt.splitlines() if ln.strip()]

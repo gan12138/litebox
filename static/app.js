@@ -285,6 +285,8 @@ function canRunInBrowser(item) {
     // 若使用者要求保留 EXIF、自動去白邊或文件掃描高對比增強，交給伺服器 Pillow 處理
     if (item.stripExif === false || item.autoTrim || item.docEnhance) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
+    // 動態 GIF 轉 WebP 或壓縮 GIF 交由伺服器 Pillow 逐幀保留完整動畫（瀏覽器 Canvas 僅能繪製第 1 幀）
+    if (item.normExt === "gif" && (tgt === "webp" || tgt === "gif")) return false;
     if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf") return true;
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
     if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);

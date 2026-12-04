@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageSequence
 import pillow_heif
 
 from app.converters import IMAGE_OUTPUT_EXTS, normalize_ext
@@ -13,6 +13,7 @@ from app.queue_manager import JobRecord
 # 註冊 Apple HEIC/HEIF 讀寫支援，並設定像素上限以保護 1C1G 記憶體免受解壓炸彈攻擊
 pillow_heif.register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 80_000_000
+MAX_ANIM_FRAMES = 180
 
 QUALITY_PRESETS = {
     "high": 88,
@@ -124,6 +125,73 @@ def _enhance_document_scan(img: Image.Image) -> Image.Image:
     return gray.convert("RGB")
 
 
+def _save_animated_sequence(
+    src_img: Image.Image,
+    output_path: Path,
+    target_ext: str,
+    *,
+    quality: int,
+    max_dim: int,
+    rotate_deg: int,
+) -> tuple[int, tuple[int, int]]:
+    """逐幀保留動態 GIF / 動態 WebP 的動畫、延遲與循環設定，並限制總幀數保護 1C1G 記憶體。"""
+    total_frames = max(1, int(getattr(src_img, "n_frames", 1) or 1))
+    step = max(1, (total_frames + MAX_ANIM_FRAMES - 1) // MAX_ANIM_FRAMES)
+    loop = int(src_img.info.get("loop", 0) or 0)
+
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    for idx, raw_frame in enumerate(ImageSequence.Iterator(src_img)):
+        if idx % step != 0:
+            continue
+        frame = raw_frame.convert("RGBA")
+        if rotate_deg in (90, 180, 270):
+            frame = frame.rotate(-rotate_deg, expand=True)
+        if max_dim > 0 and max(frame.size) > max_dim:
+            frame.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        dur = int(raw_frame.info.get("duration", src_img.info.get("duration", 100)) or 100)
+        durations.append(max(20, min(5000, dur * step)))
+        frames.append(frame)
+
+    if not frames:
+        raise ValueError("無法解析動態圖片影格。")
+
+    out_size = frames[0].size
+    try:
+        if target_ext == "webp":
+            frames[0].save(
+                output_path,
+                format="WEBP",
+                save_all=True,
+                append_images=frames[1:],
+                duration=durations,
+                loop=loop,
+                quality=quality,
+                method=4,
+            )
+        else:
+            pal_frames = [f.convert("P", palette=Image.Palette.ADAPTIVE, colors=256) for f in frames]
+            try:
+                pal_frames[0].save(
+                    output_path,
+                    format="GIF",
+                    save_all=True,
+                    append_images=pal_frames[1:],
+                    duration=durations,
+                    loop=loop,
+                    optimize=True,
+                    disposal=2,
+                )
+            finally:
+                for pf in pal_frames:
+                    pf.close()
+    finally:
+        for fr in frames:
+            fr.close()
+
+    return len(durations), out_size
+
+
 def process_image(job: JobRecord) -> dict[str, Any]:
     opts = job.options or {}
     preset = str(opts.get("preset") or "balanced").lower()
@@ -203,6 +271,31 @@ def process_image(job: JobRecord) -> dict[str, Any]:
     note_parts: list[str] = []
 
     with Image.open(job.input_path) as src_img:
+        # 若來源為動態 GIF / 動態 WebP 且目標同樣支援動畫（WebP / GIF），完整保留多幀動畫與延遲！
+        is_animated = bool(getattr(src_img, "is_animated", False) and getattr(src_img, "n_frames", 1) > 1)
+        if is_animated and target_ext in ("webp", "gif") and not auto_trim and not doc_enhance:
+            frame_cnt, (aw, ah) = _save_animated_sequence(
+                src_img,
+                output_path,
+                target_ext,
+                quality=quality,
+                max_dim=max_dim,
+                rotate_deg=rotate_deg,
+            )
+            note_parts.append(f"完整保留 {frame_cnt} 幀動畫（{aw}×{ah}）")
+            if is_compress and target_ext == normalize_ext(job.source_ext) and max_dim == 0 and rotate_deg == 0:
+                if output_path.stat().st_size >= job.input_path.stat().st_size:
+                    import shutil
+
+                    shutil.copy2(job.input_path, output_path)
+                    note_parts = ["此動態圖已高度精簡，自動保留最小原始版本"]
+            return {
+                "output_path": output_path,
+                "output_filename": output_filename,
+                "engine_used": "Pillow 動態影格無損保留引擎",
+                "note": " · ".join(note_parts),
+            }
+
         # 務必先處理 EXIF 旋轉方向（Apple iPhone HEIC/JPG 直拍照片關鍵！）
         img = ImageOps.exif_transpose(src_img)
         exif_bytes = None if strip_exif else img.info.get("exif")

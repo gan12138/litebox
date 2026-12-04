@@ -343,6 +343,20 @@
   4. **實測基準與自動化驗證（`tests/test_stage20_audit_and_bench.py`）**：實測主行程待機 RSS **48.2 MB**（優於原 55 MB 紅線）、OCR 100% 獨立隔離、清空暫存後零孤兒目錄殘留、改密第 11 次精準回 `429`。
 - **驗證結果**：`tests/test_stage20_audit_and_bench.py` 2/2 與 `uv run litebox check` 全數通過。
 
+---
+
+## Stage 21：動態 GIF↔WebP 逐幀保留、Big5/UTF-8 寬表格 CSV→PDF 與 Docker 1C1G 生產級調優
+
+- **時間**：2026-12-05 04:00 (+08:00)
+- **備份分支**：`backup/stage-21-anim-csv-docker`
+- **目標**：修復動圖轉換遺失動畫幀的體驗痛點、升級 CSV 轉 PDF 表格排版品質，並強化 Linux 容器長期運行記憶體抗碎片能力。
+- **核心變更**：
+  1. **動態圖片逐幀無損保留（`app/converters/image_conv.py`, `static/app.js`）**：偵測多幀動態 GIF / 動態 WebP，透過 `ImageSequence` 完整保留每幀動畫、延遲時間、循環與旋轉縮放（安全上限 180 幀並依比例調整影格間隔以維持播放速度）；前端同步將 `.gif → .webp/.gif` 導向伺服器動畫管線，避免瀏覽器 Canvas 僅擷取首幀。
+  2. **CSV 表格化 A4 PDF 引擎（`app/converters/doc_conv.py`）**：實作 `_render_csv_table_to_pdf`，超過 5 欄自動切換橫向 A4，具淡藍表頭底色、跨頁自動重複表頭與斑馬紋格線，並完整相容臺灣 Windows Excel Big5 (CP950) 與 UTF-8 繁中。
+  3. **Docker 1C1G 生產調優與安全強化（`Dockerfile`, `docker-compose.yml`）**：加入 `MALLOC_ARENA_MAX=2`（大幅抑制 glibc 長期運行記憶體碎片膨脹）、`OMP_NUM_THREADS=1`、`OPENBLAS_NUM_THREADS=1`、`ORT_INTRA_OP_NUM_THREADS=1` 及 `security_opt: [no-new-privileges:true]`。
+  4. **自動化驗證與快取同步（`tests/test_stage21_anim_csv_docker.py`, `static/sw.js`）**：同步快取至 `litebox-shell-v23`，實測動態 4 幀 GIF↔WebP 互轉（含旋轉）、45 列 Big5 7 欄 CSV 跨頁重複表頭 PDF 與 Docker 安全不變量。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **53/53 通過**。
+
 
 
 

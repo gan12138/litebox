@@ -17,6 +17,8 @@ services:
     mem_limit: 850m
     memswap_limit: 1700m
     cpus: 0.90
+    security_opt:
+      - no-new-privileges:true
     # 限制容器日誌大小，避免長時間運行塞爆低階 VPS 硬碟
     logging:
       driver: "json-file"
