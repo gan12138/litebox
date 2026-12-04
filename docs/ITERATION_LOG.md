@@ -1570,6 +1570,23 @@
   5. **跨語言自動化驗證（`tests/test_stage95_html_docx_and_50_tools_milestone.py`）**：以 Python `python-docx` 真正解析 JSC 產出的 HTML→DOCX 位元組驗證標題、實體、清單、表格與零腳本殘留，並驗證全部金融大寫邊界、離群值統計與 `50 + 38 = 88` 工具對齊。
 - **驗證結果**：19/19 測試通過（0.76s）。
 
+---
+
+## Stage 96：突破 90 項專精工具里程碑（PDF 瑞士刀 40 項：#39 全文關鍵字定位搜尋報告＋#40 純向量縮圖總覽表）
+
+- **時間**：2026-12-05 07:41 (+08:00)
+- **備份分支**：`backup/stage-96-pdf-40-milestone-90-total`
+- **目標**：將純 PyMuPDF 低耗能 PDF 瑞士刀推進至整數 **40 項里程碑**，搭配 50 項瀏覽器零算力百寶箱達成全站 **90 項專精工具**，以毫秒級極低記憶體滿足法務／研究檢索與簡報審稿縮圖總覽兩大高頻場景。
+- **核心變更**：
+  1. **#39 PDF 全文關鍵字定位搜尋報告（`search_text`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 支援逗號／換行輸入最多 20 組關鍵字與不分大小寫／嚴格比對，掃描指定頁碼（上限 500 頁），產出含「關鍵字頁次統計總覽」與「逐頁 ±45 字上下文定位明細」的 `_search_report.txt`。
+  2. **#40 PDF 純向量縮圖總覽索引表（`contact_sheet`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：
+     - 採用 `show_pdf_page()` 100% 純向量無損貼入（免光柵化、近零記憶體峰值），提供 `3×4`（每頁 12 格）與 `4×5`（每頁 20 格）直式 A4 索引表，每格附淡灰細邊框與 `P.X` 頁碼標註，支援最高 400 頁。
+  3. **快取與 PWA 資訊同步（`static/index.html`, `static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v70`（`app.js?v=66`），同步「全部 (40)」與「40 項 PDF 瑞士刀＋50 項瀏覽器本地零算力百寶箱」。
+  4. **自動化驗證（`tests/test_stage96_pdf_search_and_contact_sheet.py`）**：實測 14 頁多關鍵字不分大小寫定位報告、空詞友善攔截，以及 `3×4` 縮圖總覽精準產出 2 頁無損向量 A4 且保留可選文字與 `P.1`–`P.14` 頁碼標註。
+- **驗證結果**：17/17 測試通過（1.06s）。
+
+
 
 
 

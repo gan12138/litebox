@@ -69,6 +69,8 @@ VALID_PDF_TOOLS = (
     "flatten_annotations",
     "extract_tables_csv",
     "invert_dark_mode",
+    "search_text",
+    "contact_sheet",
     "images_to_pdf",
 )
 
@@ -2056,6 +2058,185 @@ def _tool_invert_dark_mode(
         src_doc.close()
 
 
+def _tool_search_text(
+    src_path: Path,
+    output_path: Path,
+    search_terms_raw: str,
+    case_sensitive: bool,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 全文關鍵字精準搜尋定位報告（.txt）：支援多組關鍵字、頁碼統計與前後文脈絡摘錄。"""
+    raw_tokens = [t.strip() for t in re.split(r"[,，;\n\r]+", search_terms_raw or "") if t.strip()]
+    terms: list[str] = []
+    seen_t: set[str] = set()
+    for tok in raw_tokens:
+        key = tok if case_sensitive else tok.lower()
+        if key not in seen_t:
+            seen_t.add(key)
+            terms.append(tok)
+        if len(terms) >= 20:
+            break
+    if not terms:
+        raise ValueError("請輸入至少 1 組欲搜尋的關鍵字（多組可用逗號或換行分隔）。")
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供搜尋。")
+        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        if len(indices) > 500:
+            raise ValueError("全文關鍵字搜尋單次上限 500 頁，請先縮小頁碼範圍。")
+
+        flags = 0 if case_sensitive else re.IGNORECASE
+        patterns = [(t, re.compile(re.escape(t), flags)) for t in terms]
+        term_counts: dict[str, int] = {t: 0 for t in terms}
+        term_pages: dict[str, list[int]] = {t: [] for t in terms}
+        hit_entries: list[str] = []
+        max_hits = 1500
+        total_hits = 0
+
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            raw_text = doc[pno].get_text("text") or ""
+            flat_text = re.sub(r"\s+", " ", raw_text).strip()
+            if flat_text:
+                for term, pat in patterns:
+                    matches = list(pat.finditer(flat_text))
+                    if not matches:
+                        continue
+                    term_counts[term] += len(matches)
+                    term_pages[term].append(pno + 1)
+                    for m in matches:
+                        total_hits += 1
+                        if len(hit_entries) < max_hits:
+                            s_idx = max(0, m.start() - 40)
+                            e_idx = min(len(flat_text), m.end() + 45)
+                            snippet = flat_text[s_idx:e_idx]
+                            pre = "…" if s_idx > 0 else ""
+                            suf = "…" if e_idx < len(flat_text) else ""
+                            hit_entries.append(f"- [第 {pno + 1} 頁] 【{term}】 {pre}{snippet}{suf}")
+            if seq % 20 == 0 or seq == len(indices) - 1:
+                job.progress_pct = min(94, max(5, int(((seq + 1) / max(1, len(indices))) * 94)))
+
+        lines: list[str] = [
+            "# PDF 全文關鍵字搜尋定位報告（輕匣 LiteBox）",
+            "",
+            f"- 掃描頁數：{len(indices)} 頁（全份 {total} 頁）",
+            f"- 搜尋關鍵字（共 {len(terms)} 組）：{'、'.join(terms)}",
+            f"- 比對模式：{'區分大小寫' if case_sensitive else '不分大小寫'}",
+            f"- 總計命中：{total_hits} 處",
+            "",
+            "## 一、關鍵字頁次統計總覽",
+            "",
+        ]
+        for term in terms:
+            pgs = term_pages[term]
+            pg_str = ", ".join(str(p) for p in pgs[:60]) + ("…" if len(pgs) > 60 else "")
+            lines.append(f"- 【{term}】：共 {term_counts[term]} 處" + (f"（出現於第 {pg_str} 頁）" if pgs else "（未出現）"))
+
+        lines.extend(["", "## 二、逐頁上下文定位明細", ""])
+        if hit_entries:
+            lines.extend(hit_entries)
+            if total_hits > max_hits:
+                lines.append(f"（已達單次報告上限 {max_hits} 筆，後續命中已略過）")
+        else:
+            lines.append("（在指定頁面範圍內未找到任何相符文字；若為掃描影像檔，請先轉 Word / OCR。）")
+
+        output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        job.progress_pct = 98
+        return (
+            "PyMuPDF 全文關鍵字定位搜尋引擎",
+            f"已掃描 {len(indices)} 頁，共命中 {total_hits} 處關鍵字並輸出上下文頁碼報告",
+        )
+    finally:
+        doc.close()
+
+
+def _tool_contact_sheet(
+    src_path: Path,
+    output_path: Path,
+    grid_preset: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 向量無損縮圖總覽表（Contact Sheet）：將多頁 PDF 依 3×4 或 4×5 網格拼成帶頁碼的 A4 索引總覽。"""
+    preset = (grid_preset or "3x4").strip().lower()
+    grid_map = {"3x4": (3, 4), "4x5": (4, 5)}
+    cols, rows = grid_map.get(preset, (3, 4))
+    per_sheet = cols * rows
+
+    src_doc = _open_pdf_unlocked(src_path, password)
+    out_doc = fitz.open()
+    try:
+        total = len(src_doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供產生縮圖總覽。")
+        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        if len(indices) > 400:
+            raise ValueError("縮圖總覽單次上限 400 頁，請縮小頁碼範圍後分批處理。")
+
+        a4_w, a4_h = 595.28, 841.89
+        margin_x, margin_y = 26.0, 28.0
+        gap_x, gap_y = 10.0, 12.0
+        label_h = 13.0
+        cell_w = (a4_w - margin_x * 2 - gap_x * (cols - 1)) / cols
+        cell_h = (a4_h - margin_y * 2 - gap_y * (rows - 1)) / rows
+        thumb_h = max(24.0, cell_h - label_h)
+
+        sheet_count = 0
+        for start in range(0, len(indices), per_sheet):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            batch = indices[start : start + per_sheet]
+            sheet = out_doc.new_page(width=a4_w, height=a4_h)
+            sheet_count += 1
+            for slot, pno in enumerate(batch):
+                r_idx, c_idx = divmod(slot, cols)
+                cx = margin_x + c_idx * (cell_w + gap_x)
+                cy = margin_y + r_idx * (cell_h + gap_y)
+
+                srect = src_doc[pno].rect
+                sw = max(1.0, float(srect.width))
+                sh = max(1.0, float(srect.height))
+                scale = min((cell_w - 4.0) / sw, (thumb_h - 4.0) / sh)
+                dw, dh = sw * scale, sh * scale
+                dx = cx + (cell_w - dw) / 2.0
+                dy = cy + (thumb_h - dh) / 2.0
+                target_rect = fitz.Rect(dx, dy, dx + dw, dy + dh)
+
+                # 繪製淡灰外框並無損向量貼入縮圖頁
+                sheet.draw_rect(target_rect, color=(0.76, 0.80, 0.86), width=0.6)
+                sheet.show_pdf_page(target_rect, src_doc, pno)
+
+                # 頁碼標註
+                lbl_rect = fitz.Rect(cx, cy + thumb_h + 1.0, cx + cell_w, cy + cell_h + 2.0)
+                sheet.insert_textbox(
+                    lbl_rect,
+                    f"P.{pno + 1}",
+                    fontsize=8.5,
+                    fontname="helv",
+                    align=1,
+                    color=(0.24, 0.30, 0.38),
+                )
+
+            job.progress_pct = min(94, max(5, int(((start + len(batch)) / max(1, len(indices))) * 94)))
+
+        out_doc.save(str(output_path), garbage=4, deflate=True)
+        job.progress_pct = 98
+        return (
+            "PyMuPDF 純向量縮圖總覽引擎",
+            f"已將 {len(indices)} 頁無損彙整為 {sheet_count} 頁 {cols}×{rows} 縮圖索引總覽（每頁附頁碼與細邊框）",
+        )
+    finally:
+        out_doc.close()
+        src_doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -2404,6 +2585,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "flatten_annotations": "_flattened",
         "extract_tables_csv": "_tables",
         "invert_dark_mode": "_dark",
+        "search_text": "_search_report",
+        "contact_sheet": "_contact_sheet",
         "images_to_pdf": "_bundle",
     }
 
@@ -2414,7 +2597,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         out_ext = img_fmt
     elif tool in ("to_images_zip", "extract_images", "extract_office_media", "split_chunks"):
         out_ext = "zip"
-    elif tool in ("compare_diff", "flatten_text", "extract_toc_links"):
+    elif tool in ("compare_diff", "flatten_text", "extract_toc_links", "search_text"):
         out_ext = "txt"
     elif tool == "extract_tables_csv":
         out_ext = "csv"
@@ -2622,6 +2805,25 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job.input_path,
             output_path,
             str(opts.get("dark_style") or "soft_slate"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "search_text":
+        eng, note = _tool_search_text(
+            job.input_path,
+            output_path,
+            str(opts.get("search_terms") or ""),
+            bool(opts.get("search_case_sensitive", False)),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "contact_sheet":
+        eng, note = _tool_contact_sheet(
+            job.input_path,
+            output_path,
+            str(opts.get("contact_grid") or "3x4"),
             page_range,
             password,
             job,
