@@ -1093,7 +1093,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=19");
+        const mod = await import("./toolbox.js?v=20");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2661,14 +2661,23 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
     state.pdfFiles = state.pdfFiles.slice(0, 1);
   }
   state.pdfTool = nextTool;
-  document.querySelectorAll("[data-pdf-tool]").forEach((b) => b.classList.toggle("active", b === btn));
+  document.querySelectorAll("[data-pdf-tool]").forEach((b) => {
+    const on = b === btn;
+    b.classList.toggle("active", on);
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(on));
+  });
   syncPdfToolUi();
 });
 
 document.querySelectorAll("[data-pdf-filter]").forEach((pill) => {
   pill.addEventListener("click", () => {
     const cat = pill.dataset.pdfFilter || "all";
-    document.querySelectorAll("[data-pdf-filter]").forEach((p) => p.classList.toggle("active", p === pill));
+    document.querySelectorAll("[data-pdf-filter]").forEach((p) => {
+      const on = p === pill;
+      p.classList.toggle("active", on);
+      p.setAttribute("aria-pressed", String(on));
+    });
     document.querySelectorAll("#pdf-tool-grid [data-pdf-tool]").forEach((btn) => {
       btn.classList.toggle("hidden", cat !== "all" && btn.dataset.pdfCat !== cat);
     });

@@ -82,8 +82,79 @@
   color: #fecaca;
 }
 
-:root[data-theme="dark"] .tb-compare-card img {
+:root[data-theme="dark"] .tb-compare-card img,
+:root[data-theme="dark"] .tb-checkerboard-canvas {
   background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 14px 14px;
+}
+
+:root[data-theme="dark"] .toast {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="dark"] .toast.error {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #ef4444;
+}
+
+:root[data-theme="dark"] .route-pill {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid var(--border-strong);
+}
+
+:root[data-theme="dark"] .tb-tab.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+:root[data-theme="dark"] .btn-subtle {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+:root[data-theme="dark"] .btn-subtle:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.28);
+}
+
+:root[data-theme="dark"] .btn-icon:hover:not(:disabled),
+:root[data-theme="dark"] .btn-danger-ghost {
+  border-color: rgba(248, 113, 113, 0.42);
+}
+
+:root[data-theme="dark"] .announcement-banner {
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] .badge-admin {
+  background: rgba(139, 92, 246, 0.22);
+  color: #c4b5fd;
+}
+
+:root[data-theme="dark"] .shared-queue-bar.is-busy {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(30, 58, 138, 0.22);
+}
+
+:root[data-theme="dark"] .queue-slot.is-running {
+  border-color: rgba(96, 165, 250, 0.5);
+}
+
+:root[data-theme="dark"] .admin-queue-row.is-running {
+  background: rgba(37, 99, 235, 0.16);
 }
 
 *, *::before, *::after {
@@ -115,7 +186,7 @@ button, input, select {
   font-size: inherit;
 }
 
-button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, .dropzone:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent-cobalt);
   outline-offset: 2px;
 }
@@ -233,7 +304,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .meter-track {
   height: 5px;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--border-crisp);
   overflow: hidden;
 }
 
@@ -571,7 +642,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .global-toggles {
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid #e7edf4;
+  border-top: 1px solid var(--border-crisp);
   display: flex;
   flex-wrap: wrap;
   gap: 14px 24px;
@@ -790,7 +861,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   padding: 8px 10px;
   background: var(--bg-recessed);
   border-radius: var(--radius-sm);
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border-crisp);
 }
 
 .delta-bars {
@@ -802,7 +873,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .delta-track {
   height: 6px;
   border-radius: 999px;
-  background: #dbe4ee;
+  background: var(--border-crisp);
   overflow: hidden;
 }
 
@@ -873,7 +944,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .progress-rail {
   height: 5px;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--border-crisp);
   overflow: hidden;
   position: relative;
 }
@@ -1050,7 +1121,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   gap: 8px;
   margin-top: 6px;
   padding-top: 10px;
-  border-top: 1px solid #e7edf4;
+  border-top: 1px solid var(--border-crisp);
 }
 
 .llm-actions-right {
@@ -1254,7 +1325,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 
 .divider-line {
   height: 1px;
-  background: #e7edf4;
+  background: var(--border-crisp);
   margin: 4px 0;
 }
 
@@ -1387,7 +1458,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .admin-table td {
   text-align: left;
   padding: 10px 10px;
-  border-bottom: 1px solid #e7edf4;
+  border-bottom: 1px solid var(--border-crisp);
   vertical-align: middle;
 }
 
@@ -1501,7 +1572,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   gap: 6px;
   flex-wrap: wrap;
   padding-top: 6px;
-  border-top: 1px dashed #dce5f0;
+  border-top: 1px dashed var(--border-crisp);
 }
 
 .queue-slot {
@@ -1694,7 +1765,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   gap: 6px;
   margin-bottom: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid #e7edf4;
+  border-bottom: 1px solid var(--border-crisp);
 }
 
 .tb-tab {
@@ -1994,8 +2065,31 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
   cursor: pointer;
 }
 
+.tb-checkerboard-canvas {
+  background: repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px;
+}
+
 /* === 響應式支援（手機 / iPhone Safari）=== */
 @media (max-width: 720px) {
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+  }
+  .tb-search-input {
+    flex: 1 1 100%;
+  }
+  .tb-pane pre {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tb-pane input[type="range"] {
+    max-width: 100%;
+  }
+  .tb-subtabs {
+    gap: 5px;
+  }
   .topbar-inner,
   .workbench {
     padding-left: 12px;

@@ -684,3 +684,23 @@
   3. **永久全端一致性守衛（`tests/test_stage43_fullstack_integrity.py`）**：新增 6 項自動化防線，永久檢查全站零未定義 CSS `var(--...)`、零重複 DOM `id`、零失效 `<label for>`、JS 靜態 `#id` 選擇器 100% 對應 DOM、24 項 PDF 工具與 30 項百寶箱頁籤／面板一對一對齊、前端 `/api/*` 路由皆存在於 FastAPI，以及後端 Python AST 零裸 `except:` 與零可變預設參數。
   4. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`, `static/app.js`）**：同步升級至 `litebox-shell-v38`（`styles.css?v=13`, `app.js?v=36`, `toolbox.js?v=19`）。
 - **驗證結果**：全套 99/99 測試通過（32.61s）。
+
+---
+
+## Stage 44：深色模式高對比修復（終結白底白字隱形通知／格式徽章）＋手機 390×844 吐司與無障礙 WAI-ARIA 精修
+
+- **時間**：2026-12-05 05:00 (+08:00)
+- **備份分支**：`backup/stage-44-darkmode-a11y-mobile`
+- **目標**：全面根除深色模式下的隱形白底白字與刺眼亮色卡片，強化鍵盤焦點指示與螢幕閱讀器狀態同步。
+- **核心變更**：
+  1. **深色模式 13 處高對比修復（`static/styles.css`, `static/toolbox.js`）**：
+     - 修復 `.toast` 通知氣泡與 `.route-pill` 轉檔格式徽章原本沿用 `background: var(--ink-primary); color: #ffffff` 而在深色模式變成「白底白字」完全不可讀之嚴重缺陷；
+     - 修復 `.shared-queue-bar.is-busy`、`.admin-queue-row.is-running`、`.announcement-banner`、`.badge-admin`、`.btn-danger`、`.btn-subtle`、`.tb-tab.active` 與去背畫布棋盤格 `.tb-checkerboard-canvas` 的深色模式配色；
+     - 清除所有結構邊框與進度軌殘留之硬編碼淺色 `#e7edf4`/`#dce5f0`/`#dbe4ee`/`#e2e8f0`，全面統一使用 `var(--border-crisp)`。
+  2. **行動端與無障礙補強（`static/styles.css`, `static/index.html`, `static/app.js`, `static/toolbox.js`）**：
+     - 於 `@media (max-width: 720px)` 新增 `.toast-container` 全寬左右對齊與 `.tb-search-input`/`.tb-pane pre`/`input[type="range"]` 防溢出保護；
+     - 擴充 `:focus-visible` 涵蓋 `textarea`、`a`、`[tabindex]`，並於 PDF 工具切換（`role="radio"` / `aria-checked`）、百寶箱分頁（`role="tab"` / `aria-selected`）與分類篩選鈕（`aria-pressed`）即時同步 WAI-ARIA 狀態。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`, `static/admin.html`, `static/app.js`）**：同步升級至 `litebox-shell-v39`（`styles.css?v=14`, `app.js?v=37`, `toolbox.js?v=20`）。
+  4. **自動化驗證（`tests/test_stage44_darkmode_a11y_mobile.py`）**：新增深色模式覆寫守衛、零淺色硬編碼邊框檢查、ARIA 狀態與行動版媒體查詢檢查，並以 JSC 驗證全站 10 份 JS 零語法錯誤。
+- **驗證結果**：14/14 測試通過（1.27s），10/10 JS 語法檢核通過。
+

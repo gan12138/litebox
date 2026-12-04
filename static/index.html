@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
   <script src="/static/theme.js?v=1"></script>
 </head>
 <body>
@@ -429,16 +429,16 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all">全部 (24)</button>
-          <button type="button" class="chip-btn" data-pdf-filter="pages">合併與頁序</button>
-          <button type="button" class="chip-btn" data-pdf-filter="print">排版與列印</button>
-          <button type="button" class="chip-btn" data-pdf-filter="security">安全與隱私</button>
-          <button type="button" class="chip-btn" data-pdf-filter="export">轉圖與提取</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (24)</button>
+          <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
+          <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
+          <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
+          <button type="button" class="chip-btn" data-pdf-filter="export" aria-pressed="false">轉圖與提取</button>
         </div>
       </div>
 
       <div id="pdf-tool-grid" class="pdf-tool-grid" role="radiogroup" aria-label="選擇 PDF 工具">
-        <button type="button" class="pdf-tool-btn active" data-pdf-tool="merge" data-pdf-cat="pages"><strong>合併 PDF</strong><span>2–20 份依序合併</span></button>
+        <button type="button" class="pdf-tool-btn active" data-pdf-tool="merge" data-pdf-cat="pages" role="radio" aria-checked="true"><strong>合併 PDF</strong><span>2–20 份依序合併</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split" data-pdf-cat="pages"><strong>拆分 / 刪頁</strong><span>支援 1-3, odd, !2</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate" data-pdf-cat="pages"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark" data-pdf-cat="security"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
@@ -679,6 +679,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=36"></script>
+  <script type="module" src="/static/app.js?v=37"></script>
 </body>
 </html>

@@ -177,11 +177,11 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
       <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 30 項工具（例：去背、碼率、斷行修復、個資脫敏、GIF、JWT）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (30)</button>
-        <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
-        <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
-        <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
-        <button type="button" class="chip-btn" data-tb-filter="dev">開發與隱私</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (30)</button>
+        <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
+        <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
+        <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
+        <button type="button" class="chip-btn" data-tb-filter="dev" aria-pressed="false">開發與隱私</button>
       </div>
     </div>
 
@@ -1122,7 +1122,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-bg-status" class="tb-hint">提示：點擊下方預覽圖任意背景像素即可吸取目標去背色，適合白紙拍簽名／印章秒做透明 PNG（0% VPS）。</div>
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
-        <canvas id="tb-bg-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; background:repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px; border:1px solid var(--border-crisp);"></canvas>
+        <canvas id="tb-bg-canvas" class="hidden tb-checkerboard-canvas" style="max-width:100%; max-height:420px; border-radius:8px; cursor:crosshair; border:1px solid var(--border-crisp);"></canvas>
       </div>
     </div>
   `;
@@ -1146,15 +1146,25 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   tbFilterPills.forEach((pill) => {
     pill.addEventListener("click", () => {
       activeTbCat = pill.dataset.tbFilter || "all";
-      tbFilterPills.forEach((p) => p.classList.toggle("active", p === pill));
+      tbFilterPills.forEach((p) => {
+        const on = p === pill;
+        p.classList.toggle("active", on);
+        p.setAttribute("aria-pressed", String(on));
+      });
       applyTbFilter();
     });
   });
 
   tbTabsAll.forEach((btn) => {
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(btn.classList.contains("active")));
     btn.addEventListener("click", () => {
       const target = btn.dataset.tb;
-      tbTabsAll.forEach((b) => b.classList.toggle("active", b === btn));
+      tbTabsAll.forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", String(on));
+      });
       container.querySelectorAll(".tb-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.tbPane !== target));
     });
   });
