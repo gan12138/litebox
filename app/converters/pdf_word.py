@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import signal
 import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -227,10 +230,55 @@ def _set_table_borders(table: Any) -> None:
     tblPr.append(borders)
 
 
-def _run_ocr_subprocess(pdf_path: Path, page_indices: list[int], work_dir: Path, dpi: int = 210) -> dict[int, dict[str, Any]]:
-    """以孤立子行程呼叫 PP-OCRv6 辨識指定頁碼，跑完立即退出並 100% 釋放記憶體。"""
+def _lower_ocr_priority() -> None:
+    try:
+        os.nice(12)
+    except OSError:
+        pass
+
+
+def _kill_ocr_proc_group(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix" and proc.pid:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        proc.kill()
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _run_ocr_subprocess(
+    pdf_path: Path,
+    page_indices: list[int],
+    work_dir: Path,
+    dpi: int = 210,
+    *,
+    job: Any = None,
+) -> dict[int, dict[str, Any]]:
+    """以低優先權孤立子行程呼叫 PP-OCRv6 辨識指定頁碼，支援即時 killpg 中止，跑完 100% 釋放記憶體。"""
     if not page_indices:
         return {}
+    from app.queue_manager import JobCancelledError
+    from app.runtime_config import runtime_config
+
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
+
     out_json = work_dir / "_ocr_result.json"
     pages_csv = ",".join(str(i) for i in page_indices)
     cmd = [
@@ -242,18 +290,57 @@ def _run_ocr_subprocess(pdf_path: Path, page_indices: list[int], work_dir: Path,
         str(out_json),
         str(dpi),
     ]
-    from app.runtime_config import runtime_config
 
     max_job_timeout = int(getattr(runtime_config.get(), "job_timeout_seconds", 600) or 600)
     timeout_sec = max(60, min(max(60, max_job_timeout - 10), 30 + len(page_indices) * 12))
+
+    if job is not None:
+        job.progress_pct = max(job.progress_pct or 0, 15)
+        job.progress_detail = f"離線 PP-OCRv6 獨立子行程辨識中（共 {len(page_indices)} 頁）…"
+
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        popen_kwargs["preexec_fn"] = _lower_ocr_priority
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if job is not None:
+        job.register_process(proc)
+
+    deadline = time.monotonic() + timeout_sec
+    stdout_txt = ""
+    stderr_txt = ""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        raise TimeoutError(
-            f"離線 OCR 辨識超過 {timeout_sec} 秒逾時中止，建議縮小頁數或請管理員調高「單筆任務逾時秒數」。"
-        )
+        while True:
+            if job is not None and job.is_cancelled():
+                _kill_ocr_proc_group(proc)
+                raise JobCancelledError("任務已手動中止。")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_ocr_proc_group(proc)
+                raise TimeoutError(
+                    f"離線 OCR 辨識超過 {timeout_sec} 秒逾時中止，建議縮小頁數或請管理員調高「單筆任務逾時秒數」。"
+                )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(timeout=min(0.4, remaining))
+                if job is not None and job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except Exception:
+        _kill_ocr_proc_group(proc)
+        raise
+    finally:
+        if job is not None:
+            job.unregister_process(proc)
+
     if proc.returncode != 0 or not out_json.is_file():
-        err_lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+        err_lines = (stderr_txt or stdout_txt or "").strip().splitlines()
         tail = err_lines[-1] if err_lines else "OCR 子行程執行失敗"
         raise RuntimeError(f"OCR 辨識失敗：{tail}")
 
@@ -1023,6 +1110,7 @@ def convert_pdf_to_docx(
     *,
     allow_ocr: bool = True,
     allow_server_llm: bool = True,
+    job: Any = None,
 ) -> tuple[str, str]:
     """混合雙引擎 + 外部 Vision LLM（按需選用）PDF → DOCX 轉換器。"""
     mode = (pdf_mode or "auto").lower().strip()
@@ -1030,7 +1118,7 @@ def convert_pdf_to_docx(
         from app.converters.llm_vision import convert_pdf_to_docx_via_llm
 
         return convert_pdf_to_docx_via_llm(
-            src, dst, llm_override=llm_override, allow_server_fallback=allow_server_llm
+            src, dst, llm_override=llm_override, allow_server_fallback=allow_server_llm, job=job
         )
 
     if mode not in ("auto", "layout", "ocr"):
@@ -1084,19 +1172,26 @@ def convert_pdf_to_docx(
             )
 
         ocr_dpi = 220 if mode == "ocr" else 205
-        ocr_map = _run_ocr_subprocess(src, ocr_pages, work_dir, dpi=ocr_dpi) if ocr_pages else {}
+        ocr_map = _run_ocr_subprocess(src, ocr_pages, work_dir, dpi=ocr_dpi, job=job) if ocr_pages else {}
         body_size = _estimate_body_font_size(pdf_doc, clean_pages)
 
         out_doc = DocxDocument()
         _set_docx_cjk_defaults(out_doc)
 
+        from app.queue_manager import JobCancelledError
+
         for idx, st, _ in page_statuses:
+            if job is not None and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             if idx > 0:
                 out_doc.add_page_break()
             if idx in ocr_map:
                 _append_ocr_page_to_docx(out_doc, ocr_map[idx])
             else:
                 _append_native_page_to_docx(out_doc, pdf_doc[idx], body_size)
+            if job is not None:
+                job.progress_pct = min(96, max(50, int(50 + ((idx + 1) / max(1, total_pages)) * 46)))
+                job.progress_detail = f"正在組裝第 {idx + 1} / {total_pages} 頁 Word 結構"
 
         out_doc.save(str(dst))
 

@@ -114,6 +114,8 @@ def _run_cmd(
                 )
             try:
                 stdout_txt, stderr_txt = proc.communicate(timeout=min(0.5, remaining))
+                if job and job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
                 return subprocess.CompletedProcess(cmd, proc.returncode, stdout_txt, stderr_txt)
             except subprocess.TimeoutExpired:
                 continue
@@ -125,8 +127,8 @@ def _run_cmd(
             job.unregister_process(proc)
 
 
-def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
-    """以獨立暫存設定檔單次喚起 LibreOffice Headless，轉完立即退還所有記憶體。"""
+def _run_libreoffice(src: Path, target_ext: str, out_dir: Path, *, job: JobRecord | None = None) -> Path:
+    """以獨立暫存設定檔單次喚起 LibreOffice Headless，支援即時 killpg 中止，轉完立即退還所有記憶體。"""
     lo_bin = find_libreoffice()
     if not lo_bin:
         raise RuntimeError("系統未安裝 LibreOffice。")
@@ -149,7 +151,7 @@ def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
             str(out_dir),
             str(src),
         ]
-        proc = _run_cmd(cmd, env=env)
+        proc = _run_cmd(cmd, env=env, job=job)
         expected = out_dir / f"{src.stem}.{target_ext}"
         if proc.returncode != 0 or not expected.is_file():
             err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()
@@ -160,18 +162,18 @@ def _run_libreoffice(src: Path, target_ext: str, out_dir: Path) -> Path:
         shutil.rmtree(profile_dir, ignore_errors=True)
 
 
-def _run_textutil(src: Path, target_ext: str, dst: Path) -> Path:
+def _run_textutil(src: Path, target_ext: str, dst: Path, *, job: JobRecord | None = None) -> Path:
     """macOS 系統內建 textutil 備援，用於無 LibreOffice 環境下的 DOC ↔ DOCX 互轉。"""
     tu_bin = find_textutil()
     if not tu_bin:
         raise RuntimeError("系統未安裝 LibreOffice 或 textutil。")
-    proc = _run_cmd([tu_bin, "-convert", target_ext, "-output", str(dst), str(src)])
+    proc = _run_cmd([tu_bin, "-convert", target_ext, "-output", str(dst), str(src)], job=job)
     if proc.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"textutil 轉換失敗：{proc.stderr.strip() or '未知錯誤'}")
     return dst
 
 
-def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str) -> bool:
+def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str, *, job: JobRecord | None = None) -> bool:
     gs_bin = find_ghostscript()
     if not gs_bin:
         return False
@@ -187,7 +189,7 @@ def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str) -> bool:
         f"-sOutputFile={dst}",
         str(src),
     ]
-    proc = _run_cmd(cmd)
+    proc = _run_cmd(cmd, job=job)
     return proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
 
 
@@ -264,7 +266,7 @@ def _compress_pdf(
 
     gs_candidate = dst.with_name("_gs_out.pdf")
     engine = "PyMuPDF 智慧壓縮"
-    used_gs = _compress_pdf_ghostscript(src, gs_candidate, cfg["gs"])
+    used_gs = _compress_pdf_ghostscript(src, gs_candidate, cfg["gs"], job=job)
     if used_gs:
         engine = f"Ghostscript ({cfg['gs']})"
         shutil.move(str(gs_candidate), str(dst))
@@ -378,6 +380,7 @@ def _pdf_to_docx(
     *,
     allow_ocr: bool = True,
     allow_server_llm: bool = True,
+    job: JobRecord | None = None,
 ) -> tuple[str, str | None]:
     from app.converters.pdf_word import convert_pdf_to_docx
 
@@ -389,14 +392,16 @@ def _pdf_to_docx(
         llm_override=llm_override,
         allow_ocr=allow_ocr,
         allow_server_llm=allow_server_llm,
+        job=job,
     )
 
 
-def _pdf_to_pptx(src: Path, dst: Path) -> tuple[str, str | None]:
-    """將 PDF 每頁高清晰轉為對應比例投影片，並把頁面文字寫入簡報備忘稿供搜尋複製。"""
+def _pdf_to_pptx(src: Path, dst: Path, *, job: JobRecord | None = None) -> tuple[str, str | None]:
+    """將 PDF 每頁高清晰轉為對應比例投影片，並把頁面文字寫入簡報備忘稿供搜尋複製（支援進度與即時中止）。"""
     pdf = fitz.open(str(src))
     try:
-        if len(pdf) == 0:
+        total_pages = len(pdf)
+        if total_pages == 0:
             raise ValueError("PDF 沒有任何頁面。")
 
         first_rect = pdf[0].rect
@@ -410,11 +415,13 @@ def _pdf_to_pptx(src: Path, dst: Path) -> tuple[str, str | None]:
         blank_layout = prs.slide_layouts[6]
 
         # 頁數過多時自動微調 DPI 保護 1C1G 記憶體與檔案體積
-        dpi = 150 if len(pdf) <= 25 else 120
+        dpi = 150 if total_pages <= 25 else 120
         zoom = dpi / 72.0
         matrix = fitz.Matrix(zoom, zoom)
 
         for idx, page in enumerate(pdf):
+            if job is not None and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             slide = prs.slides.add_slide(blank_layout)
             pix = page.get_pixmap(matrix=matrix, alpha=False)
             img_bytes = pix.tobytes("jpeg", jpg_quality=85)
@@ -429,9 +436,12 @@ def _pdf_to_pptx(src: Path, dst: Path) -> tuple[str, str | None]:
             if extracted_text:
                 slide.notes_slide.notes_text_frame.text = extracted_text[:4000]
             pix = None
+            if job is not None:
+                job.progress_pct = min(95, max(5, int(((idx + 1) / total_pages) * 95)))
+                job.progress_detail = f"已產生第 {idx + 1} / {total_pages} 張投影片"
 
         prs.save(str(dst))
-        return "PyMuPDF + python-pptx", f"共轉換 {len(pdf)} 頁投影片（原始文字已附於備忘稿）"
+        return "PyMuPDF + python-pptx", f"共轉換 {total_pages} 頁投影片（原始文字已附於備忘稿）"
     finally:
         pdf.close()
 
@@ -608,9 +618,15 @@ def _fallback_pptx_to_pdf(src: Path, dst: Path) -> tuple[str, str]:
     )
 
 
-def _office_to_pdf(src: Path, src_ext: str, work_dir: Path) -> tuple[Path, str, str | None]:
+def _office_to_pdf(
+    src: Path,
+    src_ext: str,
+    work_dir: Path,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[Path, str, str | None]:
     if find_libreoffice():
-        out = _run_libreoffice(src, "pdf", work_dir)
+        out = _run_libreoffice(src, "pdf", work_dir, job=job)
         return out, "LibreOffice Headless", None
 
     dst = work_dir / f"{src.stem}.pdf"
@@ -620,7 +636,7 @@ def _office_to_pdf(src: Path, src_ext: str, work_dir: Path) -> tuple[Path, str, 
     if src_ext == "doc":
         if find_textutil():
             mid_docx = work_dir / f"{src.stem}_mid.docx"
-            _run_textutil(src, "docx", mid_docx)
+            _run_textutil(src, "docx", mid_docx, job=job)
             engine, note = _fallback_docx_to_pdf(mid_docx, dst)
             mid_docx.unlink(missing_ok=True)
             return dst, f"textutil + {engine}", note
@@ -633,26 +649,38 @@ def _office_to_pdf(src: Path, src_ext: str, work_dir: Path) -> tuple[Path, str, 
     raise ValueError(f"不支援的來源文件格式：.{src_ext}")
 
 
-def _convert_docx_to_doc(src: Path, dst: Path, work_dir: Path) -> tuple[str, str | None]:
+def _convert_docx_to_doc(
+    src: Path,
+    dst: Path,
+    work_dir: Path,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str | None]:
     if find_libreoffice():
-        lo_out = _run_libreoffice(src, "doc", work_dir)
+        lo_out = _run_libreoffice(src, "doc", work_dir, job=job)
         if lo_out != dst:
             shutil.move(str(lo_out), str(dst))
         return "LibreOffice Headless", None
     if find_textutil():
-        _run_textutil(src, "doc", dst)
+        _run_textutil(src, "doc", dst, job=job)
         return "macOS textutil", None
     raise RuntimeError("匯出舊版 .doc 格式需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
 
 
-def _convert_doc_to_docx(src: Path, dst: Path, work_dir: Path) -> tuple[str, str | None]:
+def _convert_doc_to_docx(
+    src: Path,
+    dst: Path,
+    work_dir: Path,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str | None]:
     if find_libreoffice():
-        lo_out = _run_libreoffice(src, "docx", work_dir)
+        lo_out = _run_libreoffice(src, "docx", work_dir, job=job)
         if lo_out != dst:
             shutil.move(str(lo_out), str(dst))
         return "LibreOffice Headless", None
     if find_textutil():
-        _run_textutil(src, "docx", dst)
+        _run_textutil(src, "docx", dst, job=job)
         return "macOS textutil", None
     raise RuntimeError("解析舊版 .doc 格式需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
 
@@ -1203,19 +1231,19 @@ def process_document(job: JobRecord) -> dict[str, Any]:
             elif src_ext == "doc":
                 mid_docx = work_dir / "mid.docx"
                 mid_comp = work_dir / "mid_comp.docx"
-                _convert_doc_to_docx(job.input_path, mid_docx, work_dir)
-                _compress_ooxml(mid_docx, mid_comp, preset)
-                engine_used, note = _convert_docx_to_doc(mid_comp, output_path, work_dir)
+                _convert_doc_to_docx(job.input_path, mid_docx, work_dir, job=job)
+                _compress_ooxml(mid_docx, mid_comp, preset, job=job)
+                engine_used, note = _convert_docx_to_doc(mid_comp, output_path, work_dir, job=job)
                 if output_path.stat().st_size >= job.input_path.stat().st_size:
                     shutil.copy2(job.input_path, output_path)
                     note = "舊版 .doc 結構較難再縮減，建議轉為 .docx 或 .pdf 以獲得更佳壓縮率"
             elif src_ext == "ppt":
                 if not find_libreoffice():
                     raise RuntimeError("壓縮舊版 .ppt 需安裝 LibreOffice（使用隨附 Docker 部署即可支援）。")
-                mid_pptx = _run_libreoffice(job.input_path, "pptx", work_dir)
+                mid_pptx = _run_libreoffice(job.input_path, "pptx", work_dir, job=job)
                 mid_comp = work_dir / "mid_comp.pptx"
-                _compress_ooxml(mid_pptx, mid_comp, preset)
-                lo_ppt = _run_libreoffice(mid_comp, "ppt", work_dir)
+                _compress_ooxml(mid_pptx, mid_comp, preset, job=job)
+                lo_ppt = _run_libreoffice(mid_comp, "ppt", work_dir, job=job)
                 shutil.move(str(lo_ppt), str(output_path))
                 engine_used = "LibreOffice + OOXML 壓縮"
             else:
@@ -1223,7 +1251,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
 
         # 2) Office → PDF
         elif target_ext == "pdf":
-            pdf_out, engine_used, note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            pdf_out, engine_used, note = _office_to_pdf(job.input_path, src_ext, work_dir, job=job)
             if is_compress or opts.get("compress_output"):
                 comp_engine, comp_note = _compress_pdf(pdf_out, output_path, preset, job=job)
                 engine_used = f"{engine_used} + {comp_engine}"
@@ -1242,6 +1270,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
                     llm_override=llm_override,
                     allow_ocr=allow_ocr,
                     allow_server_llm=allow_server_llm,
+                    job=job,
                 )
             elif target_ext == "doc":
                 mid_docx = work_dir / "pdf_mid.docx"
@@ -1253,54 +1282,55 @@ def process_document(job: JobRecord) -> dict[str, Any]:
                     llm_override=llm_override,
                     allow_ocr=allow_ocr,
                     allow_server_llm=allow_server_llm,
+                    job=job,
                 )
-                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir, job=job)
                 engine_used = f"{pdf_eng} + {conv_eng}"
                 note = " · ".join(x for x in (pdf_note, conv_note) if x)
             elif target_ext == "pptx":
-                engine_used, note = _pdf_to_pptx(job.input_path, output_path)
+                engine_used, note = _pdf_to_pptx(job.input_path, output_path, job=job)
             elif target_ext == "ppt":
                 mid_pptx = work_dir / "pdf_mid.pptx"
-                _pdf_to_pptx(job.input_path, mid_pptx)
+                _pdf_to_pptx(job.input_path, mid_pptx, job=job)
                 if not find_libreoffice():
                     raise RuntimeError("匯出舊版 .ppt 需要 LibreOffice（建議直接輸出 .pptx，或透過 Docker 部署啟用完整支援）。")
-                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir)
+                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir, job=job)
                 shutil.move(str(lo_ppt), str(output_path))
                 engine_used = "PyMuPDF + python-pptx + LibreOffice"
 
         # 4) DOC ↔ DOCX
         elif {src_ext, target_ext} == {"doc", "docx"}:
             if target_ext == "docx":
-                engine_used, note = _convert_doc_to_docx(job.input_path, output_path, work_dir)
+                engine_used, note = _convert_doc_to_docx(job.input_path, output_path, work_dir, job=job)
             else:
-                engine_used, note = _convert_docx_to_doc(job.input_path, output_path, work_dir)
+                engine_used, note = _convert_docx_to_doc(job.input_path, output_path, work_dir, job=job)
 
         # 5) PPT ↔ PPTX
         elif {src_ext, target_ext} == {"ppt", "pptx"}:
             if not find_libreoffice():
                 raise RuntimeError("舊版 .ppt 與 .pptx 互轉需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
-            lo_out = _run_libreoffice(job.input_path, target_ext, work_dir)
+            lo_out = _run_libreoffice(job.input_path, target_ext, work_dir, job=job)
             shutil.move(str(lo_out), str(output_path))
             engine_used = "LibreOffice Headless"
 
         # 6) Word ↔ PowerPoint 跨類型互轉（經由 PDF 橋接保留版面）
         elif src_ext in ("doc", "docx") and target_ext in ("ppt", "pptx"):
-            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir, job=job)
             if target_ext == "pptx":
-                ppt_eng, ppt_note = _pdf_to_pptx(mid_pdf, output_path)
+                ppt_eng, ppt_note = _pdf_to_pptx(mid_pdf, output_path, job=job)
                 engine_used = f"{pdf_eng} → {ppt_eng}"
                 note = " · ".join(x for x in (pdf_note, ppt_note) if x)
             else:
                 if not find_libreoffice():
                     raise RuntimeError("匯出舊版 .ppt 需要 LibreOffice（建議改輸出 .pptx，或部署至 Docker）。")
                 mid_pptx = work_dir / "bridge.pptx"
-                _pdf_to_pptx(mid_pdf, mid_pptx)
-                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir)
+                _pdf_to_pptx(mid_pdf, mid_pptx, job=job)
+                lo_ppt = _run_libreoffice(mid_pptx, "ppt", work_dir, job=job)
                 shutil.move(str(lo_ppt), str(output_path))
                 engine_used = f"{pdf_eng} → python-pptx → LibreOffice"
 
         elif src_ext in ("ppt", "pptx") and target_ext in ("doc", "docx"):
-            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir)
+            mid_pdf, pdf_eng, pdf_note = _office_to_pdf(job.input_path, src_ext, work_dir, job=job)
             if target_ext == "docx":
                 doc_eng, doc_note = _pdf_to_docx(
                     mid_pdf,
@@ -1310,6 +1340,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
                     llm_override=llm_override,
                     allow_ocr=allow_ocr,
                     allow_server_llm=allow_server_llm,
+                    job=job,
                 )
                 engine_used = f"{pdf_eng} → {doc_eng}"
                 note = " · ".join(x for x in (pdf_note, doc_note) if x)
@@ -1323,8 +1354,9 @@ def process_document(job: JobRecord) -> dict[str, Any]:
                     llm_override=llm_override,
                     allow_ocr=allow_ocr,
                     allow_server_llm=allow_server_llm,
+                    job=job,
                 )
-                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                conv_eng, conv_note = _convert_docx_to_doc(mid_docx, output_path, work_dir, job=job)
                 engine_used = f"{pdf_eng} → {conv_eng}"
                 note = " · ".join(x for x in (pdf_note, conv_note) if x)
         else:

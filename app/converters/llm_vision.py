@@ -206,6 +206,30 @@ def _format_http_error(provider: str, status_code: int, body_text: str) -> str:
     return f"外部 {provider} API 呼叫失敗（HTTP {status_code}）：{snippet}"
 
 
+class _TransientLLMError(RuntimeError):
+    """上游短暫限流或閘道錯誤（429/502/503/504），可安全進行有限次退避重試。"""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _raise_for_llm_status(provider: str, resp: httpx.Response) -> None:
+    if resp.status_code < 400:
+        return
+    msg = _format_http_error(provider, resp.status_code, resp.text)
+    if resp.status_code in (429, 502, 503, 504):
+        ra_raw = resp.headers.get("retry-after", "").strip()
+        ra_val: float | None = None
+        if ra_raw:
+            try:
+                ra_val = max(0.2, min(5.0, float(ra_raw)))
+            except ValueError:
+                ra_val = None
+        raise _TransientLLMError(msg, retry_after=ra_val)
+    raise RuntimeError(msg)
+
+
 def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = None, mime: str = "image/jpeg") -> str:
     url = cfg.base_url
     if not url.endswith("/chat/completions"):
@@ -235,8 +259,7 @@ def _call_openai_compat(cfg: LLMConfig, user_text: str, image_b64: str | None = 
 
     with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
-    if resp.status_code >= 400:
-        raise RuntimeError(_format_http_error("OpenAI 相容", resp.status_code, resp.text))
+    _raise_for_llm_status("OpenAI 相容", resp)
 
     data = resp.json()
     choices = data.get("choices") or []
@@ -274,8 +297,7 @@ def _call_gemini_native(cfg: LLMConfig, user_text: str, image_b64: str | None = 
     }
     with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
-    if resp.status_code >= 400:
-        raise RuntimeError(_format_http_error("Gemini", resp.status_code, resp.text))
+    _raise_for_llm_status("Gemini", resp)
 
     data = resp.json()
     cands = data.get("candidates") or []
@@ -315,8 +337,7 @@ def _call_anthropic_native(cfg: LLMConfig, user_text: str, image_b64: str | None
     }
     with httpx.Client(timeout=cfg.timeout_seconds, follow_redirects=False) as client:
         resp = client.post(url, json=payload, headers=headers)
-    if resp.status_code >= 400:
-        raise RuntimeError(_format_http_error("Anthropic Claude", resp.status_code, resp.text))
+    _raise_for_llm_status("Anthropic Claude", resp)
 
     data = resp.json()
     blocks = data.get("content") or []
@@ -324,20 +345,57 @@ def _call_anthropic_native(cfg: LLMConfig, user_text: str, image_b64: str | None
     return "".join(texts).strip()
 
 
-def call_vision_llm(cfg: LLMConfig, user_text: str, image_bytes: bytes | None = None, mime: str = "image/jpeg") -> str:
+def call_vision_llm(
+    cfg: LLMConfig,
+    user_text: str,
+    image_bytes: bytes | None = None,
+    mime: str = "image/jpeg",
+    *,
+    job: Any = None,
+    max_retries: int = 2,
+) -> str:
+    """呼叫外部 Vision LLM，對短暫 429/502/503/504 或網路瞬斷自動執行最多 2 次可中止退避重試。"""
+    from app.queue_manager import JobCancelledError
+
     img_b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes else None
-    try:
-        if cfg.provider == "openai":
-            return _call_openai_compat(cfg, user_text, img_b64, mime=mime)
-        if cfg.provider == "gemini":
-            return _call_gemini_native(cfg, user_text, img_b64, mime=mime)
-        if cfg.provider == "anthropic":
-            return _call_anthropic_native(cfg, user_text, img_b64, mime=mime)
-        raise ValueError(f"不支援的協議：{cfg.provider}")
-    except httpx.TimeoutException:
-        raise RuntimeError(f"外部 LLM 呼叫超過 {cfg.timeout_seconds} 秒逾時，請檢查網路連線或改用回應較快的視覺模型。")
-    except httpx.RequestError as exc:
-        raise RuntimeError(f"無法連線至外部 LLM 端點（{cfg.base_url}）：{exc}")
+    attempts = max(1, int(max_retries) + 1)
+
+    for attempt in range(attempts):
+        if job is not None and job.is_cancelled():
+            raise JobCancelledError("任務已手動中止。")
+        try:
+            if cfg.provider == "openai":
+                return _call_openai_compat(cfg, user_text, img_b64, mime=mime)
+            if cfg.provider == "gemini":
+                return _call_gemini_native(cfg, user_text, img_b64, mime=mime)
+            if cfg.provider == "anthropic":
+                return _call_anthropic_native(cfg, user_text, img_b64, mime=mime)
+            raise ValueError(f"不支援的協議：{cfg.provider}")
+        except _TransientLLMError as exc:
+            if attempt + 1 >= attempts:
+                raise RuntimeError(str(exc)) from exc
+            wait_sec = exc.retry_after if exc.retry_after is not None else min(4.0, 1.2 * (2 ** attempt))
+            if job is not None:
+                job.progress_detail = f"外部 AI 暫時限流，{wait_sec:.1f} 秒後自動重試（第 {attempt + 2}/{attempts} 次）…"
+                if job.cancel_event.wait(timeout=wait_sec):
+                    raise JobCancelledError("任務已手動中止。")
+            else:
+                time.sleep(wait_sec)
+        except httpx.TimeoutException as exc:
+            if attempt + 1 >= attempts:
+                raise RuntimeError(
+                    f"外部 LLM 呼叫超過 {cfg.timeout_seconds} 秒逾時，請檢查網路連線或改用回應較快的視覺模型。"
+                ) from exc
+            wait_sec = min(3.0, 1.0 * (attempt + 1))
+            if job is not None and job.cancel_event.wait(timeout=wait_sec):
+                raise JobCancelledError("任務已手動中止。")
+        except httpx.RequestError as exc:
+            if attempt + 1 >= attempts:
+                raise RuntimeError(f"無法連線至外部 LLM 端點（{cfg.base_url}）：{exc}") from exc
+            wait_sec = min(3.0, 1.0 * (attempt + 1))
+            if job is not None and job.cancel_event.wait(timeout=wait_sec):
+                raise JobCancelledError("任務已手動中止。")
+    raise RuntimeError("外部 LLM 呼叫重試次數已用盡。")
 
 
 def test_llm_connection(
@@ -379,8 +437,11 @@ def convert_pdf_to_docx_via_llm(
     llm_override: dict[str, Any] | None = None,
     *,
     allow_server_fallback: bool = True,
+    job: Any = None,
 ) -> tuple[str, str]:
-    """逐頁以 Vision LLM 還原複雜框線、巢狀表格、數學公式與 OCR，並直接建構原生 Word (.docx)。"""
+    """逐頁以 Vision LLM 還原複雜框線、巢狀表格、數學公式與 OCR，支援逐頁進度與即時中止省 Token。"""
+    from app.queue_manager import JobCancelledError
+
     cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
     pdf = pymupdf.open(str(src))
     try:
@@ -396,6 +457,12 @@ def convert_pdf_to_docx_via_llm(
         _set_docx_cjk_defaults(out_doc)
 
         for idx in range(total):
+            if job is not None and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止，已立即停止後續頁面 AI 呼叫。")
+            if job is not None:
+                job.progress_pct = min(94, max(5, int((idx / max(1, total)) * 90) + 5))
+                job.progress_detail = f"AI 視覺正在還原第 {idx + 1} / {total} 頁…"
+
             page = pdf[idx]
             pix = page.get_pixmap(dpi=170, alpha=False)
             pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
@@ -417,11 +484,13 @@ def convert_pdf_to_docx_via_llm(
                 f"Reconstruct page {idx + 1} of {total} into clean semantic HTML following all layout, border, nested table, shading, list, and math rules."
                 + ref_hint
             )
-            html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg")
+            html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg", job=job)
 
             if idx > 0:
                 out_doc.add_page_break()
             append_html_to_docx(out_doc, html_out)
+            if job is not None:
+                job.progress_pct = min(98, max(10, int(((idx + 1) / max(1, total)) * 95)))
 
         out_doc.save(str(dst))
         return (
@@ -438,6 +507,7 @@ def convert_image_to_docx_via_llm(
     llm_override: dict[str, Any] | None = None,
     *,
     allow_server_fallback: bool = True,
+    job: Any = None,
 ) -> tuple[str, str]:
     """將照片（含 Apple HEIC/JPG/PNG 等）透過外部 Vision LLM 直接 OCR 並還原排版為可編輯 Word。"""
     cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
@@ -448,7 +518,7 @@ def convert_image_to_docx_via_llm(
         "Perform high-accuracy OCR and layout reconstruction on this image into clean semantic HTML "
         "(preserving all boxes, tables, shading, lists, headings, formulas, and original language)."
     )
-    html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg")
+    html_out = call_vision_llm(cfg, prompt, image_bytes=img_bytes, mime="image/jpeg", job=job)
 
     out_doc = DocxDocument()
     _set_docx_cjk_defaults(out_doc)

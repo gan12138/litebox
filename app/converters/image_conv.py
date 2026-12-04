@@ -315,6 +315,7 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                 output_path,
                 llm_override=opts.get("llm_config"),
                 allow_server_fallback=allow_server_llm,
+                job=job,
             )
             return {
                 "output_path": output_path,
@@ -343,7 +344,7 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             page.insert_image(page.rect, stream=buf.getvalue())
             pdoc.save(str(tmp_pdf))
             pdoc.close()
-            eng, note = convert_pdf_to_docx(tmp_pdf, output_path, work_dir, pdf_mode="ocr")
+            eng, note = convert_pdf_to_docx(tmp_pdf, output_path, work_dir, pdf_mode="ocr", job=job)
             return {
                 "output_path": output_path,
                 "output_filename": output_filename,

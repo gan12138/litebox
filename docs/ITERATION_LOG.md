@@ -537,6 +537,21 @@
   4. **自動化驗證（`tests/test_stage33_privacy_and_ux_guards.py`）**：實測會員 A／會員 B／訪客跨端點隔離（含混合夾帶攻擊 `job_ids=[B, A]` 與 `/api/queue/shared` 零洩漏），並驗證磁碟滿載時批次下載正確回傳 `507`。
 - **驗證結果**：13/13 測試通過（1.62s）。
 
+---
+
+## Stage 34：全管線防殭屍即時中止統一化（PP-OCRv6／LibreOffice／Ghostscript／PDF→PPTX）＋ Vision LLM 退避重試與逐頁中止
+
+- **時間**：2026-12-05 04:35 (+08:00)
+- **備份分支**：`backup/stage-34-unified-cancel-llm-retry`
+- **目標**：補齊所有剩餘重運算子行程（PP-OCRv6、LibreOffice、Ghostscript、textutil）與外部多模態 Vision LLM 的即時中止、進度回報與暫時性限流恢復能力。
+- **核心變更**：
+  1. **離線 PP-OCRv6 子行程防殭屍即時中止（`app/converters/pdf_word.py`）**：將阻塞式 `subprocess.run()` 升級為 `Popen(start_new_session=True, preexec_fn=os.nice(12))` ＋ `job.register_process(proc)` ＋ `0.4s` 輪詢中止與 `os.killpg(..., SIGKILL)` 即時回收，並於 Word 組裝迴圈加入逐頁進度與取消檢查。
+  2. **Office / Ghostscript / PDF→PPTX 全程貫穿 `job`（`app/converters/doc_conv.py`, `app/converters/image_conv.py`）**：修復 `_run_libreoffice`、`_run_textutil`、`_compress_pdf_ghostscript` 漏傳 `job` 的問題，並於實測時順手抓出並修復「`SIGKILL` 殺除後 `proc.communicate()` 立刻回傳 `-9` 跳過取消檢查」的真實競態 Bug。
+  3. **Vision LLM 429/502/503/504 退避重試與逐頁省 Token 中止（`app/converters/llm_vision.py`）**：對短暫限流或上游 5xx 自動執行最多 2 次可中止退避重試（遵循 `Retry-After`、401/403/404 永久錯誤立即失敗不浪費重試），並於多頁 PDF 逐頁回報進度與即時中止避免空燒 API 費用。
+  4. **自動化驗證（`tests/test_stage34_cancel_and_llm_retry.py`）**：實測子行程 `< 2s` 即時殺除、429 恢復／401 不重試與多頁 PDF 中止後嚴格停止後續頁面呼叫。
+- **驗證結果**：全套 78/78 測試通過（31.46s）。
+
+
 
 
 
