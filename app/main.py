@@ -1932,3 +1932,100 @@ async def admin_reset_settings_defaults(
         auth_manager.client_ip(request),
     )
     return {"ok": True, "settings": updated.to_admin_dict()}
+
+
+def _csv_safe_cell(value: Any) -> str:
+    """防 Excel / LibreOffice CSV 公式注入（首字元為 = + - @ 或控制字元時加上前置單引號）。"""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+@app.post("/api/admin/db/optimize")
+async def admin_db_optimize(
+    request: Request,
+    actor: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    """一鍵執行 SQLite WAL 截斷、PRAGMA optimize 與 VACUUM 壓實，回收磁碟碎片。"""
+    result = await asyncio.to_thread(db.optimize_and_vacuum)
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "db_optimized",
+        f"壓實 SQLite（主檔 {result['before_bytes']} → {result['after_bytes']} B，回收 {result['reclaimed_bytes']} B）",
+        auth_manager.client_ip(request),
+    )
+    return {"ok": True, **result}
+
+
+@app.get("/api/admin/audit/export")
+async def admin_export_audit_csv(
+    request: Request,
+    q: str = Query(""),
+    action: str = Query(""),
+    actor: Actor = Depends(require_admin),
+) -> Response:
+    """匯出安全與管理操作審計日誌為 UTF-8 BOM CSV（含公式注入防護）。"""
+    import csv as _csv
+    import io as _io
+
+    logs = db.list_audit_logs(limit=200, q=q, action=action)
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["ID", "時間 (ISO)", "操作者", "事件類型", "詳細說明", "來源 IP"])
+    for row in logs:
+        ts_iso = datetime.fromtimestamp(row["created_at"]).isoformat(timespec="seconds")
+        writer.writerow(
+            [
+                row["id"],
+                ts_iso,
+                _csv_safe_cell(row["actor"]),
+                _csv_safe_cell(row["action"]),
+                _csv_safe_cell(row["detail"]),
+                _csv_safe_cell(row["ip"]),
+            ]
+        )
+
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "audit_exported",
+        f"匯出審計日誌 CSV（{len(logs)} 筆，篩選 q={q[:24]!r} action={action[:24]!r}）",
+        auth_manager.client_ip(request),
+    )
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    payload = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=payload,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="litebox_audit_{stamp}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/admin/diagnostics")
+async def admin_diagnostics(
+    _: Actor = Depends(require_admin),
+) -> JSONResponse:
+    """回傳脫敏的 1C1G 系統診斷報告（不含任何密碼、Token 或 API Key），供站長一鍵複製排查問題。"""
+    wal_path = Path(f"{db.db_path}-wal")
+    bundle = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "app_version": app.version,
+        "db": {
+            "ok": db.quick_check(),
+            "size_bytes": db.db_path.stat().st_size if db.db_path.exists() else 0,
+            "wal_size_bytes": wal_path.stat().st_size if wal_path.exists() else 0,
+        },
+        "system_health": get_system_health(),
+        "storage": storage_manager.get_disk_stats(),
+        "queue": job_queue.get_queue_stats(include_job_id=False),
+        "engines": detect_capabilities(),
+        "counts": {
+            "users": db.count_users(),
+            "invites": len(db.list_invite_codes(limit=200)),
+            "in_memory_jobs": len(job_queue.jobs),
+        },
+    }
+    return JSONResponse(content=bundle, headers={"Cache-Control": "no-store"})

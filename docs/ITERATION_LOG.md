@@ -492,6 +492,22 @@
   4. **自動化驗證（`tests/test_stage30_pdf_booklet_and_devkit.py`）**：實測 5 頁 PDF 騎馬釘精準補白為 4 面並驗證每面頁序、頁碼篩選純文字提取，以及 JSC 驗證 4 項開發者引擎。
 - **驗證結果**：15/15 測試通過（2.04s）。
 
+---
+
+## Stage 31：管理控制台營運神器（SQLite VACUUM 壓實、防公式注入審計 CSV 匯出、脫敏系統診斷包）
+
+- **時間**：2026-12-05 04:26 (+08:00)
+- **備份分支**：`backup/stage-31-admin-ops-tools`
+- **目標**：補齊站長在 1C1G VPS 長期維運必備的資料庫壓實維護、稽核紀錄匯出與一鍵脫敏診斷工具，全面維持 `require_admin` 權限與零重依賴。
+- **核心變更**：
+  1. **SQLite 壓實與查詢最佳化（`app/db.py`, `app/main.py`）**：新增 `db.optimize_and_vacuum()` 與 `POST /api/admin/db/optimize`，交易外執行 `PRAGMA optimize`、`wal_checkpoint(TRUNCATE)`、`VACUUM` 與 `quick_check`，回報壓實前後位元組與回收空間。
+  2. **審計日誌防公式注入 CSV 匯出（`app/main.py`）**：新增 `GET /api/admin/audit/export`（同步套用關鍵字與事件篩選、輸出 UTF-8 BOM 與 `Cache-Control: no-store`），並以 `_csv_safe_cell()` 中和 `= + - @` 開頭的試算表公式注入風險。
+  3. **一鍵脫敏系統診斷包（`app/main.py`）**：新增 `GET /api/admin/diagnostics`，彙整版本、DB 體檢與 WAL 體積、1C1G 記憶體／負載、可用引擎、佇列與統計計數（絕不輸出任何密碼與 API Key）。
+  4. **管理後台介面整合（`static/admin.html`, `static/admin.js?v=7`）**：於總覽區加入「壓實最佳化資料庫」、「複製診斷報告」按鈕，於日誌分頁加入「匯出 CSV」與新增事件類型篩選。
+  5. **自動化驗證（`tests/test_stage31_admin_ops_tools.py`）**：實測訪客與會員 403 攔截、`VACUUM` 完整性、`=CMD` 公式注入中和及診斷包脫敏。
+- **驗證結果**：12/12 測試通過（1.35s）。
+
+
 
 
 

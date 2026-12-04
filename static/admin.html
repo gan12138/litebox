@@ -238,7 +238,9 @@
             <span class="count-pill">零額外依賴 · WAL 原子備份</span>
           </div>
           <div class="panel-actions">
+            <button type="button" id="ov-db-opt-btn" class="btn btn-subtle btn-sm">壓實最佳化資料庫</button>
             <a id="ov-db-backup-btn" href="/api/admin/db/backup" class="btn btn-subtle btn-sm" style="text-decoration:none;">下載 SQLite 熱備份 (.db)</a>
+            <button type="button" id="ov-diag-copy-btn" class="btn btn-ghost btn-sm">複製診斷報告</button>
             <a id="ov-cfg-export-btn" href="/api/admin/settings/export" class="btn btn-ghost btn-sm" style="text-decoration:none;">匯出設定 (.json)</a>
             <button type="button" id="ov-cfg-reset-btn" class="btn btn-danger-ghost btn-sm">重設設定為預設值</button>
           </div>
@@ -565,10 +567,13 @@
               <option value="admin_login_denied">越權登入攔截</option>
               <option value="password_changed">變更密碼</option>
               <option value="settings_updated">修改設定</option>
+              <option value="db_optimized">壓實資料庫</option>
               <option value="db_backup_downloaded">下載熱備份</option>
+              <option value="audit_exported">匯出日誌 CSV</option>
               <option value="queue_cancel">取消佇列任務</option>
               <option value="storage_purged">清空暫存</option>
             </select>
+            <button type="button" id="audit-export-btn" class="btn btn-ghost btn-sm">匯出 CSV</button>
             <button type="button" id="audit-refresh-btn" class="btn btn-subtle btn-sm">重新整理</button>
           </div>
         </div>
@@ -592,6 +597,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/admin.js?v=6"></script>
+  <script type="module" src="/static/admin.js?v=7"></script>
 </body>
 </html>

@@ -436,6 +436,48 @@ async function loadOverview() {
   await loadUsageTrend();
 }
 
+$("#ov-db-opt-btn")?.addEventListener("click", async () => {
+  const btn = $("#ov-db-opt-btn");
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/admin/db/optimize", { method: "POST" });
+    showToast(
+      `資料庫最佳化完成：${formatBytes(res.before_bytes)} → ${formatBytes(res.after_bytes)}（回收 ${formatBytes(res.reclaimed_bytes)} · 體檢${res.quick_check_ok ? "正常" : "異常"}）`
+    );
+    await loadOverview();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#ov-diag-copy-btn")?.addEventListener("click", async () => {
+  const btn = $("#ov-diag-copy-btn");
+  btn.disabled = true;
+  try {
+    const diag = await apiFetch("/api/admin/diagnostics");
+    const text = JSON.stringify(diag, null, 2);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast("已複製脫敏系統診斷報告 JSON（不含任何金鑰或密碼）");
+    } else {
+      const blob = new Blob([text], { type: "application/json" });
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = u;
+      a.download = "litebox_diagnostics.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 2000);
+      showToast("已下載脫敏系統診斷報告 JSON");
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $("#ov-cfg-reset-btn")?.addEventListener("click", async () => {
   if (!confirm("確定要將全站動態設定還原為初始預設值嗎？（已儲存的加密 AI API Key 會自動保留）")) return;
   const btn = $("#ov-cfg-reset-btn");
@@ -1023,6 +1065,15 @@ async function loadAuditLogs() {
     tbody.innerHTML = `<tr><td colspan="5" class="empty-state">${escapeHtml(err.message)}</td></tr>`;
   }
 }
+
+$("#audit-export-btn")?.addEventListener("click", () => {
+  const q = ($("#audit-search-input")?.value || "").trim();
+  const act = ($("#audit-action-filter")?.value || "").trim();
+  const qs = new URLSearchParams();
+  if (q) qs.set("q", q);
+  if (act) qs.set("action", act);
+  window.location.href = `/api/admin/audit/export${qs.toString() ? `?${qs.toString()}` : ""}`;
+});
 
 $("#audit-refresh-btn")?.addEventListener("click", async () => {
   await loadAuditLogs();

@@ -1192,3 +1192,32 @@ class Database:
                 ]
             finally:
                 conn.close()
+
+    def optimize_and_vacuum(self) -> dict[str, Any]:
+        """執行 SQLite PRAGMA optimize、WAL 截斷與 VACUUM 壓實，回收長期運行空間並驗證完整性。"""
+        wal_path = Path(f"{self.db_path}-wal")
+        before_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_before = wal_path.stat().st_size if wal_path.exists() else 0
+        quick_ok = False
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.isolation_level = None  # VACUUM 需於交易外執行
+                conn.execute("PRAGMA optimize;")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                row = conn.execute("PRAGMA quick_check;").fetchone()
+                quick_ok = bool(row and str(row[0]).lower() == "ok")
+            finally:
+                conn.close()
+        after_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_after = wal_path.stat().st_size if wal_path.exists() else 0
+        return {
+            "before_bytes": before_bytes,
+            "after_bytes": after_bytes,
+            "wal_before_bytes": wal_before,
+            "wal_after_bytes": wal_after,
+            "reclaimed_bytes": max(0, (before_bytes + wal_before) - (after_bytes + wal_after)),
+            "quick_check_ok": quick_ok,
+        }
