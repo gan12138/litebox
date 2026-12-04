@@ -1211,6 +1211,22 @@
   4. **自動化驗證（`tests/test_stage75_zip_stream_and_qr_v14.py`）**：實測 `computeCrc32` 與 Python `zlib.crc32` 逐位一致、1-bit 竄改攔截、RTLO 檔名剝除、串流炸彈第 3 塊立即中止，並以獨立純 Python ISO/IEC 18004 解碼器對 JS 產出的 V1／V7／V10／V11／V12／V13／V14 QR 矩陣逐塊驗算全部 Reed-Solomon 症候群全為 0 且還原原始 UTF-8 中文與 Emoji 100% 無誤。
 - **驗證結果**：25/25 測試通過（1.66s）。
 
+---
+
+## Stage 76：資料庫與組態深度安全加固（防設定重設覆寫管理員密碼、LIKE 跳脫、邀請碼併發競態與 `.secret_key` 原子權限）
+
+- **時間**：2026-12-05 06:46 (+08:00)
+- **備份分支**：`backup/stage-76-db-and-config-hardening`
+- **目標**：逐行稽核 `app/db.py` 與 `app/config.py`，清除低階 VPS 長期自架與管理後台實戰中的 6 項邊界安全與資料一致性缺陷。
+- **核心變更**：
+  1. **防設定重設誤覆管理員密碼（`app/db.py`）**：修正 `clear_settings()` 永久保留以底線開頭的內部狀態鍵（如 `_bootstrap_admin_fp`），避免站長點擊「重設設定」後下次重啟被 `.env` 舊 `ADMIN_PASSWORD` 覆寫已變更的管理密碼。
+  2. **最後一位啟用管理員刪除保護與 PBKDF2 迭代上限防護（`app/db.py`）**：修正 `delete_user()` 查詢條件補齊 `AND is_active = 1`（杜絕存在停用管理員時誤刪最後一位啟用管理員導致全站鎖死）；`verify_password()` 新增 `10,000–2,000,000` 迭代合理區間防護，避免異常雜湊值引發 CPU 拒絕服務。
+  3. **SQL `LIKE` 萬用字元跳脫與審計動作索引（`app/db.py`）**：新增 `_escape_like()` 並為 `list_users(search=...)` 與 `list_audit_logs(q=...)` 加上 `ESCAPE '\'`，杜絕搜尋 `_` 或 `%` 誤配整張表；補上 `idx_audit_logs_action` 索引加速管理端依事件類型篩選。
+  4. **熱備份零碰撞 0600 建檔（`app/db.py`）**：`backup_to_path()` 暫存檔加入隨機 Token 避免並發備份碰撞，且於寫入前即以 POSIX `0600` 建立，消除寫入期間短暫全域可讀視窗。
+  5. **`.secret_key` 原子 0600 建檔與 `.env` 嚴謹解析（`app/config.py`）**：`_load_or_create_secret_key()` 改為 `0700` 目錄＋`os.open(..., 0o600)` 暫存檔原子取代（消除 `write_text + chmod` TOCTOU）；`_load_dotenv()` 支援 `export ` 前綴、成對引號匹配與行尾註解剝除，同時保留密碼中的 `P@ss#1234` 與未配對尾引號。
+  6. **自動化驗證（`tests/test_stage76_db_and_config_hardening.py`）**：實測重設設定後管理員新密碼不受重啟影響、LIKE 跳脫、停用備用管理員存在時仍攔截刪除最後啟用管理員、8 執行緒同時搶註冊 `max_uses=1` 邀請碼精準放行 1 筆、4 執行緒並發 0600 熱備份與 `.env`/`.secret_key` 測試。
+- **驗證結果**：23/23 測試通過（1.51s）。
+
 
 
 

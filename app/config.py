@@ -10,7 +10,7 @@ _ADMIN_PATH_RE = re.compile(r"^/[a-zA-Z0-9][a-zA-Z0-9/_-]{1,48}$")
 
 
 def _load_dotenv(env_path: Path) -> None:
-    """輕量載入 .env 檔案，不額外引入第三方套件。"""
+    """輕量載入 .env 檔案，不額外引入第三方套件（支援 export、成對引號與行尾註解）。"""
     if not env_path.is_file():
         return
     try:
@@ -18,9 +18,16 @@ def _load_dotenv(env_path: Path) -> None:
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
+            if line.startswith("export "):
+                line = line[7:].strip()
             key, _, val = line.partition("=")
             key = key.strip()
-            val = val.strip().strip('"').strip("'")
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            else:
+                # 剝除未加引號的行尾註解（須以空白前導，保留密碼中的 foo#bar）
+                val = re.sub(r"\s+#.*$", "", val).strip()
             if key and key not in os.environ:
                 os.environ[key] = val
     except OSError:
@@ -67,16 +74,34 @@ def _load_or_create_secret_key(db_path: Path) -> str:
     key_file = db_path.parent / ".secret_key"
     try:
         if key_file.is_file():
+            if os.name == "posix":
+                try:
+                    os.chmod(key_file, 0o600)
+                except OSError:
+                    pass
             existing = key_file.read_text(encoding="utf-8").strip()
             if len(existing) >= 32:
                 return existing
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(db_path.parent, 0o700)
+            except OSError:
+                pass
         generated = secrets.token_hex(32)
-        key_file.write_text(generated, encoding="utf-8")
-        try:
-            os.chmod(key_file, 0o600)
-        except OSError:
-            pass
+        if os.name == "posix":
+            # 原子 0600 建檔再取代，消除 write_text + chmod 之間的短暫全域可讀競態
+            tmp_key = key_file.with_name(f".secret_key.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+            fd = os.open(str(tmp_key), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(generated)
+            except Exception:
+                tmp_key.unlink(missing_ok=True)
+                raise
+            os.replace(tmp_key, key_file)
+        else:
+            key_file.write_text(generated, encoding="utf-8")
         return generated
     except OSError:
         return secrets.token_hex(32)

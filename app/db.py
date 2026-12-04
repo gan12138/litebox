@@ -52,6 +52,8 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
     try:
         iterations = int(parts[1])
+        if iterations < 10_000 or iterations > 2_000_000:
+            return False
         salt = bytes.fromhex(parts[2])
         expected = bytes.fromhex(parts[3])
     except (ValueError, TypeError):
@@ -143,6 +145,11 @@ def validate_email(email: str | None, *, required: bool = False) -> str | None:
     if len(clean) > 120 or not EMAIL_RE.match(clean):
         raise ValueError("電子郵件格式不正確。")
     return clean
+
+
+def _escape_like(text: str) -> str:
+    """跳脫 SQLite LIKE 萬用字元（%、_、\\），避免搜尋底線或百分比時誤配整張表。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def today_str() -> str:
@@ -272,6 +279,7 @@ class Database:
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
                     """
                 )
             finally:
@@ -461,7 +469,7 @@ class Database:
             conn = self._connect()
             try:
                 if q:
-                    like = f"%{q}%"
+                    like = f"%{_escape_like(q)}%"
                     rows = conn.execute(
                         """
                         SELECT u.*,
@@ -471,7 +479,9 @@ class Database:
                         FROM users u
                         LEFT JOIN daily_usage d
                             ON d.day = ? AND d.actor_key = ('user:' || u.id)
-                        WHERE u.username LIKE ? OR COALESCE(u.email, '') LIKE ? OR u.note LIKE ?
+                        WHERE u.username LIKE ? ESCAPE '\\'
+                           OR COALESCE(u.email, '') LIKE ? ESCAPE '\\'
+                           OR u.note LIKE ? ESCAPE '\\'
                         ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at DESC
                         LIMIT ?
                         """,
@@ -772,13 +782,13 @@ class Database:
                 if row is None:
                     conn.execute("ROLLBACK")
                     return False
-                if row["role"] == "admin":
+                if row["role"] == "admin" and row["is_active"]:
                     other_admins = conn.execute(
-                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND id != ?",
+                        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?",
                         (user_id,),
                     ).fetchone()
                     if int(other_admins["cnt"]) == 0:
-                        raise ValueError("無法刪除系統中最後一位管理員帳號。")
+                        raise ValueError("無法刪除系統中最後一位啟用中的管理員帳號。")
                 conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
                 conn.execute("COMMIT")
                 return True
@@ -1102,7 +1112,13 @@ class Database:
         """使用 SQLite 原生線上備份 API（WAL 安全、不鎖死主服務）產生原子驗證熱備份（0600 權限）。"""
         dst_path = Path(dst_path)
         dst_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = dst_path.with_name(f".{dst_path.name}.tmp.{os.getpid()}")
+        tmp_path = dst_path.with_name(f".{dst_path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+        if os.name == "posix":
+            try:
+                fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+            except OSError:
+                pass
         with self._lock:
             src = self._connect()
             dst = sqlite3.connect(str(tmp_path), timeout=10.0)
@@ -1134,13 +1150,18 @@ class Database:
         return dst_path
 
     def clear_settings(self, *, keep_secret_keys: bool = True) -> int:
+        """清除使用者可調動態設定，永遠保留以底線開頭的內部狀態鍵（如 `_bootstrap_admin_fp`）。"""
         with self._lock:
             conn = self._connect()
             try:
                 if keep_secret_keys:
-                    cur = conn.execute("DELETE FROM system_settings WHERE key != 'llm_api_key'")
+                    cur = conn.execute(
+                        "DELETE FROM system_settings WHERE key != 'llm_api_key' AND key NOT LIKE '\\_%' ESCAPE '\\'"
+                    )
                 else:
-                    cur = conn.execute("DELETE FROM system_settings")
+                    cur = conn.execute(
+                        "DELETE FROM system_settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'"
+                    )
                 return cur.rowcount
             finally:
                 conn.close()
@@ -1229,8 +1250,10 @@ class Database:
             clauses.append("action = ?")
             params.append(clean_act)
         if clean_q:
-            like = f"%{clean_q}%"
-            clauses.append("(actor LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ?)")
+            like = f"%{_escape_like(clean_q)}%"
+            clauses.append(
+                "(actor LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\')"
+            )
             params.extend([like, like, like, like])
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(lim)
