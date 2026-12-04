@@ -412,6 +412,21 @@
   4. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v26`。
 - **驗證結果**：8/8 測試與 `manifest.json` 驗證全數通過（0.64s）。
 
+---
+
+## Stage 26：營運級觀測性、SQLite 完整性體檢與 Graceful Shutdown 防殭屍進程
+
+- **時間**：2026-12-05 04:11 (+08:00)
+- **備份分支**：`backup/stage-26-ops-resilience`
+- **目標**：強化 1C1G VPS 長期營運與重啟時的安全性、可追蹤性與進程回收保證，徹底杜絕子行程殘留。
+- **核心變更**：
+  1. **請求追蹤碼 `X-Request-ID`（`app/main.py`）**：每個回應皆附加經正規驗證（防 CRLF／標頭注入）或自動生成的 12 碼追蹤編號，並同步帶入全域 500 錯誤回覆便於排錯。
+  2. **SQLite 完整性檢查與關機 WAL Checkpoint（`app/db.py`, `app/main.py`, `app/cli.py`）**：新增 `db.quick_check()`（`PRAGMA quick_check`），於啟動、`/api/health` 與 `litebox check` 自動體檢；異常時 `/api/health` 回傳 `503`，關機自動執行 `db.checkpoint_wal()`。
+  3. **Graceful Shutdown 防殭屍回收（`app/queue_manager.py`）**：`stop()` 關機時立刻對執行中子行程群組送出 `os.killpg(..., SIGKILL)` 並呼叫 `proc.wait(timeout=0.5)` 即時回收避免 `<defunct>` 殭屍進程，同時退還所有仍在排隊中的任務配額與清理暫存目錄。
+  4. **自動化驗證（`tests/test_stage26_ops_resilience.py`）**：實測子行程殺除與零殭屍殘留、排隊任務退額、追蹤碼消毒與健康檢查權限分級。
+- **驗證結果**：全套 58/58 測試通過（27.82s），`litebox check` 實測主行程 RSS 49.2 MB、OCR 記憶體隔離正常、資料庫健康。
+
+
 
 
 

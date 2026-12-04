@@ -30,7 +30,7 @@ def _cmd_check() -> int:
 
     from app.config import settings
     from app.converters import detect_capabilities
-    from app.runtime_config import runtime_config
+    from app.runtime_config import db, runtime_config
     from app.storage import storage_manager
     from app.system_health import get_system_health
 
@@ -39,6 +39,7 @@ def _cmd_check() -> int:
     eng = caps["engines"]
     health = get_system_health()
     disk = storage_manager.get_disk_stats()
+    db_ok = db.quick_check()
     db_file = Path(settings.db_path)
     wal_file = Path(f"{settings.db_path}-wal")
     db_kb = round(db_file.stat().st_size / 1024, 1) if db_file.is_file() else 0.0
@@ -69,7 +70,8 @@ def _cmd_check() -> int:
     print(f"  記憶體概況：{mem_str} | CPU 核心數：{health['cpu_count']}")
     free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
     print(f"  磁碟可用空間：{free_mb} MB | 暫存上限：{rt.max_temp_dir_mb} MB | TTL：{rt.file_ttl_minutes} 分鐘")
-    print(f"  資料庫：{settings.db_path}（主檔 {db_kb} KB / WAL {wal_kb} KB）")
+    db_status = "正常" if db_ok else "異常（請檢查）"
+    print(f"  資料庫：{settings.db_path}（{db_status} · 主檔 {db_kb} KB / WAL {wal_kb} KB）")
     print(f"  訪客上限：{rt.guest_max_file_size_mb} MB（{rt.guest_daily_jobs} 次/日）| 會員上限：{rt.user_max_file_size_mb} MB（{rt.user_daily_jobs or '不限'} 次/日）")
     admin_info = f"已啟用（路徑：{settings.admin_path}）" if settings.admin_enabled else "已關閉（設 ADMIN_ENABLED=true 與 ADMIN_PASSWORD 開啟）"
     print(f"  專屬管理後台：{admin_info}")

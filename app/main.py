@@ -4,7 +4,9 @@ import asyncio
 import logging
 import mimetypes
 import os
+import re
 import tempfile
+import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -100,6 +102,8 @@ def _refund_failed_non_llm_job(job: JobRecord) -> None:
 async def lifespan(_: FastAPI):
     # 啟動即清空殘留暫存，避免異常重啟留下孤兒檔案
     storage_manager.purge_all()
+    if not db.quick_check():
+        logger.error("SQLite PRAGMA quick_check 回報異常，建議立即檢視資料庫或還原備份！")
     db.prune_old_usage(keep_days=30)
     # 僅在伺服器環境變數明確配置時初始化管理員帳號
     if settings.admin_enabled and settings.admin_password:
@@ -120,6 +124,8 @@ async def lifespan(_: FastAPI):
         except asyncio.CancelledError:
             pass
         await job_queue.stop()
+        # 優雅關機前收斂 SQLite WAL 回主檔，確保容器重啟零資料遺失
+        db.checkpoint_wal()
 
 
 app = FastAPI(
@@ -134,12 +140,17 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
+_REQ_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
+
+
 @app.exception_handler(Exception)
 async def global_unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    req_id = getattr(request.state, "request_id", "") or uuid.uuid4().hex[:12]
+    logger.exception("Unhandled exception [req=%s] on %s %s", req_id, request.method, request.url.path)
     return JSONResponse(
         status_code=500,
-        content={"detail": "伺服器處理時發生非預期錯誤，請稍後再試。"},
+        headers={"X-Request-ID": req_id},
+        content={"detail": f"伺服器處理時發生非預期錯誤，請稍後再試（追蹤碼：{req_id}）。"},
     )
 
 if STATIC_DIR.is_dir():
@@ -162,6 +173,10 @@ _CSP_HEADER = (
 
 @app.middleware("http")
 async def security_and_csrf_middleware(request: Request, call_next):
+    raw_rid = (request.headers.get("x-request-id") or "").strip()
+    req_id = raw_rid if _REQ_ID_RE.match(raw_rid) else uuid.uuid4().hex[:12]
+    request.state.request_id = req_id
+
     # 1. 對跨站偽造的可變 API 請求進行 Origin 同源檢驗（補充 SameSite=Lax Cookie 防護）
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
         origin = (request.headers.get("origin") or "").strip()
@@ -190,6 +205,7 @@ async def security_and_csrf_middleware(request: Request, call_next):
     elif path in ("/", "/sw.js", "/manifest.json"):
         resp.headers.setdefault("Cache-Control", "no-cache")
 
+    resp.headers.setdefault("X-Request-ID", req_id)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
@@ -363,16 +379,23 @@ app.add_api_route(settings.admin_path, _serve_admin_page, methods=["GET"], inclu
 # 健康檢查與認證端點
 # ------------------------------------------------------------------
 @app.get("/api/health")
-async def health(request: Request) -> dict[str, Any]:
+async def health(request: Request) -> JSONResponse:
+    db_ok = db.quick_check()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"status": "degraded", "db_ok": False})
     actor = auth_manager.resolve_actor(request)
     if actor.is_admin:
-        return {
-            "status": "ok",
-            "storage": storage_manager.get_disk_stats(),
-            "queue": job_queue.get_queue_stats(include_job_id=True),
-            "system_health": get_system_health(),
-        }
-    return {"status": "ok"}
+        return JSONResponse(
+            content={
+                "status": "ok",
+                "db_ok": True,
+                "version": app.version,
+                "storage": storage_manager.get_disk_stats(),
+                "queue": job_queue.get_queue_stats(include_job_id=True),
+                "system_health": get_system_health(),
+            }
+        )
+    return JSONResponse(content={"status": "ok"})
 
 
 @app.get("/api/auth/status")

@@ -1045,6 +1045,18 @@ class Database:
             finally:
                 conn.close()
 
+    def quick_check(self) -> bool:
+        """毫秒級執行 SQLite PRAGMA quick_check，驗證資料庫結構完整未損毀。"""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("PRAGMA quick_check;").fetchone()
+                return bool(row and str(row[0]).lower() == "ok")
+            except sqlite3.Error:
+                return False
+            finally:
+                conn.close()
+
     def backup_to_path(self, dst_path: Path) -> Path:
         """使用 SQLite 原生線上備份 API（WAL 安全、不鎖死主服務）產生一致性熱備份檔案。"""
         dst_path.parent.mkdir(parents=True, exist_ok=True)

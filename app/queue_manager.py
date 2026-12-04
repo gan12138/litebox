@@ -90,12 +90,20 @@ class JobRecord:
             if os.name == "posix" and getattr(proc, "pid", None):
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    try:
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        pass
                     return True
                 except ProcessLookupError:
                     return False
                 except Exception:
                     pass
             proc.kill()
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
             return True
         except Exception:
             return False
@@ -217,14 +225,35 @@ class SerialJobQueue:
             self._worker_task = asyncio.create_task(self._worker_loop_run(), name="litebox-shared-queue")
 
     async def stop(self) -> None:
+        """優雅關機：立即終止執行中的 FFmpeg／OCR 子行程群組避免殭屍進程，並退還尚未執行之排隊任務配額。"""
+        # 1. 立即終止正在執行中的子行程（os.killpg SIGKILL），防止重啟期間子進程持續搶佔 1C1G CPU
+        if self._current_job_id:
+            cur = self.jobs.get(self._current_job_id)
+            if cur is not None:
+                cur.request_cancel()
+
+        # 2. 退還仍在排隊等待但因關機中止的任務配額
+        while self._pending_order:
+            jid = self._pending_order.pop(0)
+            pj = self.jobs.get(jid)
+            if pj and pj.status == "queued":
+                pj.status = "cancelled"
+                if self._on_cancel_queued:
+                    try:
+                        self._on_cancel_queued(pj)
+                    except Exception:
+                        pass
+                self.storage.delete_job_dir(jid)
+
         if self._worker_task and not self._worker_task.done():
             self._worker_task.cancel()
             try:
-                await self._worker_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(self._worker_task, timeout=2.5)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         self._worker_task = None
         self._wake_event = None
+        self._current_job_id = None
 
     def _signal_worker(self) -> None:
         ev = self._wake_event
