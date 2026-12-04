@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import csv
 import html
+from html.parser import HTMLParser
 import io
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -617,6 +620,220 @@ def _convert_doc_to_docx(src: Path, dst: Path, work_dir: Path) -> tuple[str, str
     raise RuntimeError("解析舊版 .doc 格式需要 LibreOffice（透過隨附 Docker 部署即可原生支援）。")
 
 
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style|iframe|object|embed)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+
+
+def _read_text_smart(path: Path) -> str:
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "cp950", "big5", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+class _HtmlToTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip = 0
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style"):
+            self._skip += 1
+        elif t in ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"):
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in ("script", "style") and self._skip > 0:
+            self._skip -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip == 0 and data:
+            self._chunks.append(data)
+
+    def get_text(self) -> str:
+        joined = "".join(self._chunks)
+        lines = [ln.strip() for ln in joined.splitlines()]
+        return "\n".join(ln for ln in lines if ln)
+
+
+def _render_lines_to_pdf(lines: list[tuple[str, float]], dst: Path) -> None:
+    out_pdf = fitz.open()
+    try:
+        cjk_font = _detect_cjk_font_file()
+        font_kwargs: dict[str, Any] = {"fontname": "china-t"}
+        if cjk_font and not cjk_font.endswith(".ttc"):
+            font_kwargs = {"fontname": "cjkf", "fontfile": cjk_font}
+        if not lines:
+            lines = [("(空白文件)", 11.0)]
+        page = out_pdf.new_page(width=595, height=842)
+        y = 54.0
+        margin_x = 48.0
+        max_w = 595.0 - margin_x * 2
+        for txt, fsize in lines:
+            est_chars = max(18, int(max_w / (fsize * 0.92)))
+            wrapped = [txt[i : i + est_chars] for i in range(0, len(txt), est_chars)] or [txt]
+            line_h = fsize * 1.55
+            for seg in wrapped:
+                if y + line_h > 792:
+                    page = out_pdf.new_page(width=595, height=842)
+                    y = 54.0
+                page.insert_text((margin_x, y), seg, fontsize=fsize, **font_kwargs)
+                y += line_h
+            y += fsize * 0.35
+        out_pdf.save(str(dst), deflate=True)
+    finally:
+        out_pdf.close()
+
+
+def _extract_to_txt(src: Path, src_ext: str, dst: Path, work_dir: Path) -> tuple[str, str]:
+    if src_ext == "pdf":
+        doc = fitz.open(str(src))
+        try:
+            parts = []
+            for idx, page in enumerate(doc):
+                t = (page.get_text("text") or "").strip()
+                parts.append(f"=== 第 {idx + 1} 頁 ===\n{t}" if len(doc) > 1 else t)
+            text_out = "\n\n".join(parts).strip()
+            dst.write_text(text_out, encoding="utf-8")
+            return "PyMuPDF 純文字擷取引擎", f"已擷取共 {len(doc)} 頁文字（UTF-8）"
+        finally:
+            doc.close()
+
+    if src_ext == "doc":
+        mid_docx = work_dir / "txt_bridge.docx"
+        _convert_doc_to_docx(src, mid_docx, work_dir)
+        src = mid_docx
+        src_ext = "docx"
+
+    if src_ext == "docx":
+        d = DocxDocument(str(src))
+        lines = [p.text for p in d.paragraphs if p.text.strip()]
+        for tbl in d.tables:
+            for row in tbl.rows:
+                lines.append("\t".join(c.text.strip().replace("\n", " ") for c in row.cells))
+        dst.write_text("\n".join(lines), encoding="utf-8")
+        return "python-docx 文字擷取", f"已擷取 {len(lines)} 段文字與表格（UTF-8）"
+
+    if src_ext == "pptx":
+        prs = Presentation(str(src))
+        blocks = []
+        for idx, slide in enumerate(prs.slides, 1):
+            s_lines = [f"=== 投影片 {idx} ==="]
+            for shape in slide.shapes:
+                if shape.has_text_frame and shape.text_frame.text.strip():
+                    s_lines.append(shape.text_frame.text.strip())
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                note_txt = slide.notes_slide.notes_text_frame.text.strip()
+                if note_txt:
+                    s_lines.append(f"[備忘稿] {note_txt}")
+            blocks.append("\n".join(s_lines))
+        dst.write_text("\n\n".join(blocks), encoding="utf-8")
+        return "python-pptx 文字擷取", f"已擷取 {len(prs.slides)} 頁簡報文字（含備忘稿）"
+
+    if src_ext == "html":
+        raw_html = _SCRIPT_STYLE_RE.sub("", _read_text_smart(src))
+        parser = _HtmlToTextParser()
+        parser.feed(raw_html)
+        dst.write_text(parser.get_text(), encoding="utf-8")
+        return "標準 HTML 純文字擷取", "已清除標籤與腳本並輸出純文字"
+
+    if src_ext == "csv":
+        raw_csv = _read_text_smart(src)
+        rows = list(csv.reader(io.StringIO(raw_csv)))
+        text_out = "\n".join("\t".join(col.strip() for col in r) for r in rows)
+        dst.write_text(text_out, encoding="utf-8")
+        return "標準 CSV 轉純文字", f"已轉換 {len(rows)} 列資料為定位對齊純文字"
+
+    # txt -> txt 精簡整理
+    raw_txt = _read_text_smart(src)
+    cleaned = "\n".join(ln.rstrip() for ln in raw_txt.splitlines()).strip() + "\n"
+    dst.write_text(cleaned, encoding="utf-8")
+    return "純文字整理引擎", "已轉為 UTF-8 並清除多餘行尾空白"
+
+
+def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
+    from app.converters.html_docx import append_html_to_docx
+    from app.converters.pdf_word import _set_docx_cjk_defaults
+
+    doc = DocxDocument()
+    _set_docx_cjk_defaults(doc)
+
+    if src_ext == "html":
+        sanitized = _SCRIPT_STYLE_RE.sub("", _read_text_smart(src))
+        append_html_to_docx(doc, sanitized)
+        doc.save(str(dst))
+        return "HTML → Word 排版引擎", "已安全濾除腳本並轉換為可編輯 Word 文件"
+
+    if src_ext == "csv":
+        raw_csv = _read_text_smart(src)
+        rows = list(csv.reader(io.StringIO(raw_csv)))[:3000]
+        if not rows:
+            doc.add_paragraph("(空白 CSV)")
+        else:
+            max_cols = max(1, min(30, max(len(r) for r in rows)))
+            tbl = doc.add_table(rows=len(rows), cols=max_cols)
+            tbl.style = "Table Grid"
+            for r_idx, r in enumerate(rows):
+                for c_idx in range(max_cols):
+                    val = r[c_idx].strip() if c_idx < len(r) else ""
+                    cell = tbl.cell(r_idx, c_idx)
+                    cell.text = val
+                    if r_idx == 0:
+                        for run in cell.paragraphs[0].runs:
+                            run.bold = True
+        doc.save(str(dst))
+        return "CSV → Word 表格引擎", f"已建立 {len(rows)} 列原生 Word 表格"
+
+    # txt -> docx
+    raw_txt = _read_text_smart(src)
+    for ln in raw_txt.splitlines():
+        doc.add_paragraph(ln)
+    doc.save(str(dst))
+    return "純文字 → Word 引擎", "已轉換為繁體中文相容 Word 文件"
+
+
+def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
+    if src_ext == "html":
+        sanitized = _SCRIPT_STYLE_RE.sub("", _read_text_smart(src))
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in sanitized)
+        if not has_cjk:
+            story = fitz.Story(html=sanitized)
+            mediabox = fitz.paper_rect("a4")
+            where = mediabox + (48, 48, -48, -48)
+            writer = fitz.DocumentWriter(str(dst))
+            try:
+                more = 1
+                while more:
+                    dev = writer.begin_page(mediabox)
+                    more, _ = story.place(where)
+                    story.draw(dev)
+                    writer.end_page()
+            finally:
+                writer.close()
+            return "PyMuPDF HTML Story 引擎", "已安全濾除腳本並排版為 A4 PDF"
+        parser = _HtmlToTextParser()
+        parser.feed(sanitized)
+        lines = [(ln, 11.0) for ln in parser.get_text().splitlines() if ln.strip()]
+        _render_lines_to_pdf(lines, dst)
+        return "PyMuPDF CJK HTML → PDF 引擎", "已以繁體中文字型排版為 A4 PDF"
+
+    if src_ext == "csv":
+        raw_csv = _read_text_smart(src)
+        rows = list(csv.reader(io.StringIO(raw_csv)))[:3000]
+        lines = [(" | ".join(c.strip() for c in r), 10.0) for r in rows if any(c.strip() for c in r)]
+        _render_lines_to_pdf(lines, dst)
+        return "PyMuPDF CSV → PDF 引擎", f"已將 {len(rows)} 列 CSV 資料輸出為 A4 PDF"
+
+    raw_txt = _read_text_smart(src)
+    lines = [(ln, 11.0) for ln in raw_txt.splitlines() if ln.strip()]
+    _render_lines_to_pdf(lines, dst)
+    return "PyMuPDF 純文字 → PDF 引擎", "已將純文字排版為繁體中文相容 A4 PDF"
+
+
 def process_document(job: JobRecord) -> dict[str, Any]:
     opts = job.options or {}
     preset = str(opts.get("preset") or "balanced").lower()
@@ -642,8 +859,36 @@ def process_document(job: JobRecord) -> dict[str, Any]:
     note: str | None = None
 
     try:
+        # 0) 任意支援文件輸出純文字 .txt（極低耗能毫秒級）
+        if target_ext == "txt":
+            engine_used, note = _extract_to_txt(job.input_path, src_ext, output_path, work_dir)
+
+        # 0.5) TXT / CSV / HTML 來源互轉（PDF / DOCX / DOC / 壓縮整理）
+        elif src_ext in ("txt", "csv", "html"):
+            if target_ext == src_ext:
+                raw_txt = _read_text_smart(job.input_path)
+                cleaned = "\n".join(ln.rstrip() for ln in raw_txt.splitlines()).strip() + "\n"
+                output_path.write_text(cleaned, encoding="utf-8")
+                if output_path.stat().st_size >= job.input_path.stat().st_size:
+                    shutil.copy2(job.input_path, output_path)
+                    note = "原始文字檔已相當精簡，保留原版本"
+                else:
+                    note = "已清理多餘空白並轉為精簡 UTF-8"
+                engine_used = "輕量文字精簡引擎"
+            elif target_ext == "pdf":
+                engine_used, note = _text_source_to_pdf(job.input_path, src_ext, output_path)
+            elif target_ext == "docx":
+                engine_used, note = _text_source_to_docx(job.input_path, src_ext, output_path)
+            elif target_ext == "doc":
+                mid_docx = work_dir / "txt_mid.docx"
+                eng1, _ = _text_source_to_docx(job.input_path, src_ext, mid_docx)
+                eng2, note = _convert_docx_to_doc(mid_docx, output_path, work_dir)
+                engine_used = f"{eng1} → {eng2}"
+            else:
+                raise ValueError(f"暫不支援 .{src_ext} 轉換為 .{target_ext}（建議輸出 PDF、DOCX 或 TXT）。")
+
         # 1) 同格式壓縮
-        if src_ext == target_ext:
+        elif src_ext == target_ext:
             if src_ext == "pdf":
                 engine_used, note = _compress_pdf(job.input_path, output_path, preset)
             elif src_ext in ("docx", "pptx"):

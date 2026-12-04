@@ -97,11 +97,12 @@ function switchTab(tab) {
   document.querySelectorAll(".admin-nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
-  ["overview", "tiers", "llm", "users", "invites"].forEach((name) => {
-    $(`#tab-${name}`).classList.toggle("hidden", name !== tab);
+  ["overview", "tiers", "llm", "users", "invites", "audit"].forEach((name) => {
+    $(`#tab-${name}`)?.classList.toggle("hidden", name !== tab);
   });
   if (tab === "users") loadUsers();
   if (tab === "invites") loadInvites();
+  if (tab === "audit") loadAuditLogs();
 }
 
 document.querySelectorAll(".admin-nav-btn").forEach((btn) => {
@@ -144,6 +145,7 @@ $("#admin-refresh-btn").addEventListener("click", async () => {
   await loadOverview();
   if (state.tab === "users") await loadUsers();
   if (state.tab === "invites") await loadInvites();
+  if (state.tab === "audit") await loadAuditLogs();
   showToast("已重新載入最新狀態");
 });
 
@@ -945,6 +947,39 @@ $("#invites-tbody").addEventListener("click", async (e) => {
       showToast(err.message, true);
     }
   }
+});
+
+// === 安全與操作審計日誌 ===
+async function loadAuditLogs() {
+  const tbody = $("#audit-tbody");
+  if (!tbody) return;
+  try {
+    const res = await apiFetch("/api/admin/audit?limit=100");
+    const logs = res.logs || [];
+    if (logs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-state">尚無任何安全或操作紀錄。</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = logs
+      .map(
+        (l) => `
+        <tr>
+          <td class="mono" style="font-size:12px; white-space:nowrap;">${formatDate(l.created_at)}</td>
+          <td><strong>${escapeHtml(l.actor)}</strong></td>
+          <td><span class="badge ${l.action.includes("fail") || l.action.includes("denied") ? "badge-err" : "badge-server"}">${escapeHtml(l.action)}</span></td>
+          <td style="font-size:12px; color:var(--ink-secondary);">${escapeHtml(l.detail)}</td>
+          <td class="mono" style="font-size:12px; color:var(--ink-muted);">${escapeHtml(l.ip)}</td>
+        </tr>`
+      )
+      .join("");
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-state">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+$("#audit-refresh-btn")?.addEventListener("click", async () => {
+  await loadAuditLogs();
+  showToast("已更新安全與操作日誌");
 });
 
 // === 啟動流程 ===

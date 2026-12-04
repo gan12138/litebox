@@ -238,6 +238,17 @@ class Database:
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_daily_usage_day ON daily_usage(day);
+
+                    CREATE TABLE IF NOT EXISTS audit_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at REAL NOT NULL,
+                        actor TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        detail TEXT NOT NULL DEFAULT '',
+                        ip TEXT NOT NULL DEFAULT ''
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
                     """
                 )
             finally:
@@ -1031,5 +1042,55 @@ class Database:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             except sqlite3.Error:
                 pass
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # 輕量安全與管理操作審計日誌（自動上限 500 筆，硬碟佔用 < 100 KB）
+    # ------------------------------------------------------------------
+    def log_audit(self, actor: str, action: str, detail: str = "", ip: str = "", max_rows: int = 500) -> None:
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT INTO audit_logs(created_at, actor, action, detail, ip) VALUES (?, ?, ?, ?, ?)",
+                    (now, (actor or "system")[:64], (action or "event")[:64], (detail or "")[:240], (ip or "")[:64]),
+                )
+                # 嚴格限制總筆數在 max_rows 內，避免低階 VPS 磁碟無上限成長
+                conn.execute(
+                    """
+                    DELETE FROM audit_logs
+                    WHERE id NOT IN (
+                        SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?
+                    )
+                    """,
+                    (max(50, int(max_rows)),),
+                )
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+
+    def list_audit_logs(self, limit: int = 80) -> list[dict[str, Any]]:
+        lim = max(1, min(200, int(limit)))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, created_at, actor, action, detail, ip FROM audit_logs ORDER BY id DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
+                return [
+                    {
+                        "id": int(r["id"]),
+                        "created_at": float(r["created_at"]),
+                        "actor": r["actor"],
+                        "action": r["action"],
+                        "detail": r["detail"],
+                        "ip": r["ip"],
+                    }
+                    for r in rows
+                ]
             finally:
                 conn.close()

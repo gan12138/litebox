@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
 import pillow_heif
 
 from app.converters import IMAGE_OUTPUT_EXTS, normalize_ext
@@ -87,6 +87,43 @@ def _save_ico(img: Image.Image, dest: Path) -> None:
     canvas.save(dest, format="ICO", sizes=sizes)
 
 
+def _auto_trim_borders(img: Image.Image, tolerance: int = 18) -> tuple[Image.Image, bool]:
+    """自動裁切均勻白邊／純色邊框（掃描收據、截圖、去邊留白超實用），若有效面積過小則安全略過。"""
+    if img.width < 16 or img.height < 16:
+        return img, False
+    rgb = _flatten_to_rgb(img)
+    bg_color = rgb.getpixel((0, 0))
+    bg = Image.new("RGB", rgb.size, bg_color)
+    diff = ImageChops.difference(rgb, bg).convert("L")
+    mask = diff.point(lambda p: 255 if p > tolerance else 0)
+    bbox = mask.getbbox()
+    if not bbox:
+        return img, False
+    left, top, right, bottom = bbox
+    # 留 2px 呼吸邊距避免切太緊
+    left = max(0, left - 2)
+    top = max(0, top - 2)
+    right = min(img.width, right + 2)
+    bottom = min(img.height, bottom + 2)
+    new_w, new_h = right - left, bottom - top
+    # 避免純色圖或單點雜訊誤裁，同時保留小型收據／置中圖示的正常去白邊能力
+    if new_w < 16 or new_h < 16 or new_w * new_h < img.width * img.height * 0.02:
+        return img, False
+    if new_w >= img.width - 4 and new_h >= img.height - 4:
+        return img, False
+    return img.crop((left, top, right, bottom)), True
+
+
+def _enhance_document_scan(img: Image.Image) -> Image.Image:
+    """文件掃描增強：轉高對比灰階、自動色階去暗角並輕微銳化，使手機拍的文件／收據如掃描機般清晰並大幅瘦身。"""
+    rgb = _flatten_to_rgb(img)
+    gray = ImageOps.grayscale(rgb)
+    gray = ImageOps.autocontrast(gray, cutoff=2)
+    gray = gray.filter(ImageFilter.SHARPEN)
+    gray = ImageEnhance.Contrast(gray).enhance(1.25)
+    return gray.convert("RGB")
+
+
 def process_image(job: JobRecord) -> dict[str, Any]:
     opts = job.options or {}
     preset = str(opts.get("preset") or "balanced").lower()
@@ -98,6 +135,8 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
     max_dim = max(0, int(opts.get("max_dimension") or 0))
     rotate_deg = int(opts.get("rotate_deg") or 0) % 360
+    auto_trim = bool(opts.get("auto_trim", False))
+    doc_enhance = bool(opts.get("doc_enhance", False))
     strip_exif = bool(opts.get("strip_exif", True))
     is_compress = job.action == "compress"
 
@@ -172,6 +211,15 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             # Pillow rotate 為逆時針，取負號對應順時針旋轉（與瀏覽器 Canvas 方向一致）
             img = img.rotate(-rotate_deg, expand=True)
             note_parts.append(f"已旋轉 {rotate_deg}°")
+
+        if auto_trim:
+            img, trimmed = _auto_trim_borders(img)
+            if trimmed:
+                note_parts.append(f"已自動去白邊 ({img.width}×{img.height})")
+
+        if doc_enhance:
+            img = _enhance_document_scan(img)
+            note_parts.append("已套用文件掃描高對比增強")
 
         orig_w, orig_h = img.size
         if max_dim > 0 and max(orig_w, orig_h) > max_dim:

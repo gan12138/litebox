@@ -185,6 +185,7 @@ class SerialJobQueue:
         self._worker_loop: asyncio.AbstractEventLoop | None = None
         self._executor_fn: Callable[[JobRecord], dict[str, Any]] | None = None
         self._on_cancel_queued: Callable[[JobRecord], None] | None = None
+        self._on_job_failed: Callable[[JobRecord], None] | None = None
         self._recent_durations: dict[str, deque[float]] = {
             "image": deque(maxlen=10),
             "audio": deque(maxlen=10),
@@ -203,9 +204,11 @@ class SerialJobQueue:
         executor_fn: Callable[[JobRecord], dict[str, Any]],
         *,
         on_cancel_queued: Callable[[JobRecord], None] | None = None,
+        on_job_failed: Callable[[JobRecord], None] | None = None,
     ) -> None:
         self._executor_fn = executor_fn
         self._on_cancel_queued = on_cancel_queued
+        self._on_job_failed = on_job_failed
         self._worker_loop = asyncio.get_running_loop()
         self._wake_event = asyncio.Event()
         if self._pending_order:
@@ -626,11 +629,21 @@ class SerialJobQueue:
                 job.error = "任務已手動中止並釋放伺服器資源。"
                 job.progress_detail = None
                 self.storage.delete_job_dir(job_id)
+                if self._on_job_failed:
+                    try:
+                        self._on_job_failed(job)
+                    except Exception:
+                        pass
             except asyncio.TimeoutError:
                 job.request_cancel()
                 job.status = "error"
                 job.error = f"處理超過 {rt.job_timeout_seconds} 秒逾時已中止，請縮小檔案或分批處理。"
                 self.storage.delete_job_dir(job_id)
+                if self._on_job_failed:
+                    try:
+                        self._on_job_failed(job)
+                    except Exception:
+                        pass
             except Exception as exc:
                 if job.is_cancelled():
                     job.status = "cancelled"
@@ -640,6 +653,11 @@ class SerialJobQueue:
                     job.status = "error"
                     job.error = str(exc) or "處理檔案時發生未知錯誤。"
                 self.storage.delete_job_dir(job_id)
+                if self._on_job_failed:
+                    try:
+                        self._on_job_failed(job)
+                    except Exception:
+                        pass
             finally:
                 job.unregister_process()
                 # 任務結束立刻抹除記憶體中的外部 API Key 與 PDF 密碼，絕不殘留

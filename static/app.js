@@ -13,8 +13,8 @@ import {
 const FORMAT_CATALOG = {
   document: {
     label: "文件",
-    inputs: ["pdf", "doc", "docx", "ppt", "pptx"],
-    outputs: ["pdf", "docx", "doc", "pptx", "ppt"],
+    inputs: ["pdf", "doc", "docx", "ppt", "pptx", "txt", "csv", "html", "htm"],
+    outputs: ["pdf", "docx", "doc", "pptx", "ppt", "txt"],
     presets: [
       { value: "high", label: "高畫質" },
       { value: "balanced", label: "均衡（推薦）" },
@@ -56,7 +56,7 @@ const FORMAT_CATALOG = {
   },
 };
 
-const EXT_ALIAS = { jpeg: "jpg", heif: "heic", tif: "tiff", aif: "aiff", m4v: "mp4", mpg: "mpeg" };
+const EXT_ALIAS = { jpeg: "jpg", heif: "heic", tif: "tiff", aif: "aiff", m4v: "mp4", mpg: "mpeg", htm: "html" };
 const BROWSER_DEC_IMG_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif", "ico", "avif"]);
 const BROWSER_DEC_AUD_EXTS = new Set(["wav", "mp3", "m4a", "aac", "ogg", "flac", "opus", "aiff", "aif"]);
 const BROWSER_DEC_VID_EXTS = new Set(["mp4", "m4v", "webm", "mov"]);
@@ -244,8 +244,8 @@ function canRunInBrowser(item) {
   if (item.category === "image") {
     if (!isCategoryAllowed("image")) return false;
     if (!BROWSER_DEC_IMG_EXTS.has(item.ext)) return false;
-    // 若使用者明確要求保留 EXIF，交給伺服器 Pillow 處理
-    if (item.stripExif === false) return false;
+    // 若使用者要求保留 EXIF、自動去白邊或文件掃描高對比增強，交給伺服器 Pillow 處理
+    if (item.stripExif === false || item.autoTrim || item.docEnhance) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
     if (tgt === "jpg" || tgt === "bmp" || tgt === "ico" || tgt === "pdf") return true;
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
@@ -1172,6 +1172,8 @@ function addFilesToStaging(files) {
       pdfMode: "auto",
       maxDim: 0,
       rotateDeg: 0,
+      autoTrim: false,
+      docEnhance: false,
       stripExif: true,
       maxHeight: 0,
       trimStart: "",
@@ -1306,6 +1308,14 @@ function renderStaging() {
               <option value="180" ${item.rotateDeg === 180 ? "selected" : ""}>旋轉 180°</option>
               <option value="270" ${item.rotateDeg === 270 ? "selected" : ""}>逆時針 90°</option>
             </select>
+            <label class="inline-check" title="自動裁切相片四周的純色或白邊留白">
+              <input type="checkbox" data-uid="${item.uid}" data-field="autoTrim" ${item.autoTrim ? "checked" : ""} />
+              <span>去白邊</span>
+            </label>
+            <label class="inline-check" title="將手機拍攝的文件或收據強化為清晰黑白高對比掃描件">
+              <input type="checkbox" data-uid="${item.uid}" data-field="docEnhance" ${item.docEnhance ? "checked" : ""} />
+              <span>掃描增強</span>
+            </label>
             <label class="inline-check">
               <input type="checkbox" data-uid="${item.uid}" data-field="stripExif" ${item.stripExif ? "checked" : ""} />
               <span>清 EXIF</span>
@@ -1419,6 +1429,10 @@ $("#staging-list").addEventListener("change", (e) => {
   const pol = currentPolicy();
   if (field === "stripExif") {
     item.stripExif = el.checked;
+  } else if (field === "autoTrim") {
+    item.autoTrim = el.checked;
+  } else if (field === "docEnhance") {
+    item.docEnhance = el.checked;
   } else if (field === "muteVideo") {
     item.muteVideo = el.checked;
   } else if (field === "localVideoWebm") {
@@ -1703,6 +1717,8 @@ $("#start-btn").addEventListener("click", async () => {
     formData.append("preset", item.preset);
     formData.append("max_dimension", String(item.maxDim || 0));
     formData.append("rotate_deg", String(item.rotateDeg || 0));
+    formData.append("auto_trim", item.autoTrim ? "true" : "false");
+    formData.append("doc_enhance", item.docEnhance ? "true" : "false");
     formData.append("strip_exif", item.stripExif ? "true" : "false");
     formData.append("pdf_mode", item.pdfMode || "auto");
     if (item.category === "video") {
@@ -2096,10 +2112,45 @@ $("#jobs-list").addEventListener("click", async (e) => {
   }
 });
 
-$("#download-all-btn").addEventListener("click", () => {
+$("#download-all-btn").addEventListener("click", async () => {
   const done = allCombinedJobs().filter((j) => j.status === "done");
-  done.forEach((job, idx) => {
-    setTimeout(() => triggerDownload(job, Boolean(job.isLocal)), idx * 350);
+  const serverDone = done.filter((j) => !j.isLocal);
+  const localDone = done.filter((j) => j.isLocal);
+
+  // 多筆伺服器成品改採近 0% CPU 的免壓縮打包下載，避免觸發瀏覽器多重下載攔截
+  if (serverDone.length >= 2) {
+    const burn = $("#opt-burn-after").checked;
+    try {
+      const res = await fetch("/api/jobs/download-batch", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_ids: serverDone.slice(0, 20).map((j) => j.id),
+          delete_after: burn,
+        }),
+      });
+      if (!res.ok) throw new Error(`打包下載失敗（HTTP ${res.status}）`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `LiteBox_打包_${Math.min(20, serverDone.length)}檔.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`已免壓縮打包下載 ${Math.min(20, serverDone.length)} 個檔案`);
+      if (burn) setTimeout(() => refreshServerJobs(), 1400);
+    } catch (err) {
+      showToast(err.message || "打包下載失敗", true);
+    }
+  } else if (serverDone.length === 1) {
+    triggerDownload(serverDone[0], false);
+  }
+
+  localDone.forEach((job, idx) => {
+    setTimeout(() => triggerDownload(job, true), (idx + (serverDone.length ? 1 : 0)) * 350);
   });
 });
 

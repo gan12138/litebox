@@ -143,6 +143,7 @@
       <button type="button" class="admin-nav-btn" data-tab="llm">預設大模型服務</button>
       <button type="button" class="admin-nav-btn" data-tab="users">使用者管理</button>
       <button type="button" class="admin-nav-btn" data-tab="invites">邀請碼管理</button>
+      <button type="button" class="admin-nav-btn" data-tab="audit">安全與操作日誌</button>
     </nav>
 
     <!-- 1. 總覽與系統設定 -->
@@ -529,10 +530,37 @@
         </div>
       </section>
     </section>
+
+    <!-- 6. 安全與操作審計日誌 -->
+    <section id="tab-audit" class="hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>安全與管理操作日誌</h3>
+            <span class="count-pill">自動滾動上限 500 筆（&lt; 100 KB）</span>
+          </div>
+          <button type="button" id="audit-refresh-btn" class="btn btn-subtle btn-sm">重新整理</button>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>時間</th>
+                <th>操作者</th>
+                <th>事件類型</th>
+                <th>詳細說明</th>
+                <th>來源 IP</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
   </main>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/admin.js?v=3"></script>
+  <script type="module" src="/static/admin.js?v=4"></script>
 </body>
 </html>

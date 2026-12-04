@@ -100,6 +100,27 @@
   3. **實機瀏覽器除錯發現與修復**：
      - 在 `390×844` 手機版測試中發現本地百寶箱「雜湊與 EXIF 隱私」上傳按鈕因 `.btn` 的 `white-space: nowrap` 溢出卡片右緣約 10px，且部分長選項 `<select>` 與 `.toggle-item` 在窄螢幕容易撐寬容器；已為按鈕、表單控制項、`.toggle-item`、`.tb-controls-row` 與 `.panel` 補齊響應式換行與 `min-width: 0` / `max-width: 100%` 約束，複測確認 `390px <= 390px` 零溢位。
 
+---
+
+## Stage 7：高實用度低耗能擴充、公平退額與安全審計日誌
+- **狀態**：已完成（31/31 測試全數通過）
+- **備份分支**：`backup/stage-7-advanced-tools-and-audit`
+- **目標**：在不增加任何外部套件與伺服器負載前提下，補齊日常文件文字提取、掃描件強化、免壓縮批次打包與管理端安全審計能見度。
+- **核心變更**：
+  1. **TXT / CSV / HTML 低耗能互轉與文字提取（`app/converters/doc_conv.py`, `app/converters/__init__.py`, `app/storage.py`）**：
+     - 新增支援 `txt`, `csv`, `html`, `htm` 轉為 `pdf` / `docx` / `txt`（CSV 自動建立原生 Word 表格，HTML 安全濾除 `<script>`/`<style>`/`<iframe>` 標籤）；同時支援 PDF / DOCX / DOC / PPTX 一鍵毫秒級提取純文字 `.txt`（依舊嚴格排除 `.zip` 與 `.md` 上傳）。
+  2. **照片自動去白邊與文件掃描增強（`app/converters/image_conv.py`, `app/main.py`, `static/app.js`）**：
+     - 新增 `auto_trim`（自動裁切均勻白邊與邊框）與 `doc_enhance`（手機拍收據／文件強化為高對比灰階掃描件，體積減少 40–65%）。
+  3. **免壓縮零 CPU 批次打包下載（`POST /api/jobs/download-batch`）**：
+     - 以 `ZIP_STORED`（不重壓縮、近 0% CPU）將自己名下最多 20 筆已完成任務打包成單一 `.zip` 下載，嚴格校驗 `owner_id` 隔離、自動去重檔名並支援閱後即焚。
+  4. **非 LLM 失敗任務公平自動退額（`app/queue_manager.py`, `app/main.py`）**：
+     - 非外部付費 Vision LLM 任務於處理中發生錯誤、損毀或手動中止時，自動退還當日 `server_jobs` 配額，不讓使用者因壞檔白白扣減次數。
+  5. **自動滾動安全審計日誌（`app/db.py`, `app/main.py`, `static/admin.html`, `static/admin.js`）**：
+     - SQLite 新增 `audit_logs` 資料表（嚴格上限 500 筆、< 100 KB），記錄登入失敗、管理員登入、設定異動、佇列強制取消與清空暫存，並於管理控制台新增「安全與操作日誌」分頁（同步快取版本至 `?v=10`、`admin.js?v=4`、`litebox-shell-v12`）。
+- **測試發現與修復**：
+  - 發現 `auto_trim` 預設殘留面積安全下限 `12%` 會略過置中較小的收據／圖示（約佔原圖 10%）；已調優為 `new_w >= 16, new_h >= 16 且面積 >= 2%`，兼顧防單點雜訊與準確去白邊。
+
+
 
 
 

@@ -46,15 +46,18 @@ def validate_file_magic(path: Path, normalized_ext: str) -> None:
     if not head:
         raise ValueError("上傳的檔案內容為空。")
 
+    ext = normalized_ext.lower().lstrip(".")
     stripped_low = head.lstrip().lower()
     for bad in _EXEC_OR_HTML_PREFIXES:
         if bad in (b"MZ", b"\x7fELF", b"#!"):
             if head.startswith(bad):
-                raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{normalized_ext.upper()} 格式處理。")
+                raise ValueError(f"偵測到不合法的可執行檔或腳本內容，無法以 .{ext.upper()} 格式處理。")
         elif stripped_low.startswith(bad):
-            raise ValueError(f"檔案內容為網頁／腳本而非有效的 .{normalized_ext.upper()} 檔案，已攔截。")
+            # 合法 .html/.htm 允許 <!doctype html / <html，但仍攔截 PHP 與非 HTML 檔偽裝
+            if ext in ("html", "htm") and bad in (b"<!doctype html", b"<html"):
+                continue
+            raise ValueError(f"檔案內容為網頁／腳本而非有效的 .{ext.upper()} 檔案，已攔截。")
 
-    ext = normalized_ext.lower().lstrip(".")
     if ext == "pdf":
         if b"%PDF-" not in head:
             raise ValueError("此檔案缺少有效的 PDF 檔頭（%PDF-），可能已損毀或副檔名不符。")

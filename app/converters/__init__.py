@@ -56,8 +56,8 @@ VIDEO_INPUT_EXTS = (
 )
 VIDEO_OUTPUT_EXTS = ("mp4", "webm", "mov", "mkv", "gif", "webp", "mp3", "m4a", "opus", "wav")
 
-DOC_INPUT_EXTS = ("pdf", "doc", "docx", "ppt", "pptx")
-DOC_OUTPUT_EXTS = ("pdf", "docx", "doc", "pptx", "ppt")
+DOC_INPUT_EXTS = ("pdf", "doc", "docx", "ppt", "pptx", "txt", "csv", "html", "htm")
+DOC_OUTPUT_EXTS = ("pdf", "docx", "doc", "pptx", "ppt", "txt")
 
 EXT_ALIASES = {
     "jpeg": "jpg",
@@ -66,6 +66,7 @@ EXT_ALIASES = {
     "aif": "aiff",
     "m4v": "mp4",
     "mpg": "mpeg",
+    "htm": "html",
 }
 
 
@@ -85,7 +86,7 @@ def classify_extension(ext: str) -> str:
     if raw in VIDEO_INPUT_EXTS:
         return "video"
     raise ValueError(
-        f"不支援的檔案格式「.{raw or '未知'}」。目前支援文件（PDF/DOC/DOCX/PPT/PPTX）、"
+        f"不支援的檔案格式「.{raw or '未知'}」。目前支援文件（PDF/DOC/DOCX/PPT/PPTX/TXT/CSV/HTML）、"
         "照片（HEIC/JPG/PNG/WebP/AVIF 等）、語音（M4A/CAF/MP3/WAV/Opus 等）與影片（MP4/MOV/MKV/WebM/AVI 等）。"
     )
 

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
+import tempfile
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -75,6 +78,19 @@ def _refund_cancelled_job(job: JobRecord) -> None:
     )
 
 
+def _refund_failed_non_llm_job(job: JobRecord) -> None:
+    """非外部付費 LLM 任務若於處理過程失敗或被中止，自動退還當日 server_jobs 次數避免使用者白損額度。"""
+    if not job.quota_key or not job.quota_charge:
+        return
+    if int(job.quota_charge.get("llm_jobs", 0)) > 0:
+        return
+    db.refund_usage(
+        job.quota_key,
+        server_jobs=int(job.quota_charge.get("server_jobs", 0)),
+        day=job.quota_day or None,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # 啟動即清空殘留暫存，避免異常重啟留下孤兒檔案
@@ -84,7 +100,11 @@ async def lifespan(_: FastAPI):
     if settings.admin_enabled and settings.admin_password:
         db.bootstrap_admin(settings.admin_username, settings.admin_password)
     runtime_config.reload()
-    job_queue.start(execute_job, on_cancel_queued=_refund_cancelled_job)
+    job_queue.start(
+        execute_job,
+        on_cancel_queued=_refund_cancelled_job,
+        on_job_failed=_refund_failed_non_llm_job,
+    )
     sweeper = asyncio.create_task(_background_sweeper(), name="litebox-sweeper")
     try:
         yield
@@ -222,6 +242,11 @@ class AdminCreateInvitePayload(BaseModel):
 
 class AdminToggleInvitePayload(BaseModel):
     is_active: bool
+
+
+class BatchDownloadPayload(BaseModel):
+    job_ids: list[str]
+    delete_after: bool = False
 
 
 # ------------------------------------------------------------------
@@ -393,6 +418,7 @@ async def auth_login(
 
     if user is None:
         auth_manager.record_login_failure(ip)
+        db.log_audit(identifier, "login_failed", "帳號或密碼錯誤", ip)
         raise HTTPException(status_code=401, detail="帳號或密碼不正確，請重新輸入。")
 
     if payload.admin_only:
@@ -400,10 +426,13 @@ async def auth_login(
             raise HTTPException(status_code=404, detail="找不到此頁面。")
         if user["role"] != "admin":
             auth_manager.record_login_failure(ip)
+            db.log_audit(f"@{user['username']}", "admin_login_denied", "非管理員嘗試登入管理端", ip)
             raise HTTPException(status_code=403, detail="此入口僅限管理員帳號登入。")
 
     auth_manager.clear_login_failures(ip)
     auth_manager.set_user_session_cookie(response, request, user)
+    if user["role"] == "admin":
+        db.log_audit(f"@{user['username']}", "admin_login", "管理員登入成功", ip)
     admin_url = (
         auth_manager.cfg.admin_path if (user["role"] == "admin" and auth_manager.cfg.admin_enabled) else None
     )
@@ -618,6 +647,8 @@ async def create_job(
     quality: str = Form(""),
     max_dimension: int = Form(0),
     rotate_deg: int = Form(0),
+    auto_trim: bool = Form(False),
+    doc_enhance: bool = Form(False),
     strip_exif: bool = Form(True),
     bitrate: str = Form(""),
     mono: str = Form(""),
@@ -842,6 +873,8 @@ async def create_job(
             "quality": quality.strip() or None,
             "max_dimension": max(0, int(max_dimension or 0)),
             "rotate_deg": int(rotate_deg or 0) % 360,
+            "auto_trim": bool(auto_trim),
+            "doc_enhance": bool(doc_enhance),
             "strip_exif": bool(strip_exif),
             "bitrate": bitrate.strip() or None,
             "mono": mono_val,
@@ -1173,6 +1206,69 @@ async def create_pdf_tool_job(
         raise HTTPException(status_code=500, detail=f"PDF 工具接收檔案失敗：{exc}")
 
 
+@app.post("/api/jobs/download-batch")
+async def download_jobs_batch(
+    payload: BatchDownloadPayload,
+    actor: Actor = Depends(require_portal_access),
+) -> FileResponse:
+    """免壓縮（ZIP_STORED，近 0% CPU）批次打包下載自己名下已完成的多筆檔案，嚴格驗證 owner_id 隔離。"""
+    unique_ids = list(dict.fromkeys(jid.strip() for jid in (payload.job_ids or []) if jid and jid.strip()))
+    if not unique_ids or len(unique_ids) > 20:
+        raise HTTPException(status_code=400, detail="批次打包每次限選 1 至 20 筆已完成任務。")
+
+    eligible: list[JobRecord] = []
+    for jid in unique_ids:
+        job = job_queue.get_job(jid)
+        if not job or (job.owner_id != actor.owner_id and not actor.is_admin):
+            continue
+        if job.status == "done" and job.output_path and job.output_path.is_file():
+            eligible.append(job)
+
+    if not eligible:
+        raise HTTPException(status_code=404, detail="找不到可供打包下載的已完成檔案。")
+
+    storage_manager.ensure_dir()
+    fd, tmp_zip_str = tempfile.mkstemp(prefix="_batch_", suffix=".zip", dir=str(storage_manager.temp_dir))
+    os.close(fd)
+    tmp_zip = Path(tmp_zip_str)
+
+    try:
+        seen_names: dict[str, int] = {}
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            for job in eligible:
+                assert job.output_path is not None
+                raw_name = sanitize_filename(job.output_filename or job.output_path.name)
+                key = raw_name.lower()
+                if key in seen_names:
+                    seen_names[key] += 1
+                    p = Path(raw_name)
+                    arcname = f"{p.stem} ({seen_names[key]}){p.suffix}"
+                else:
+                    seen_names[key] = 1
+                    arcname = raw_name
+                zf.write(job.output_path, arcname=arcname)
+    except Exception as exc:
+        tmp_zip.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"打包檔案失敗：{exc}")
+
+    burn_ids = [j.id for j in eligible] if payload.delete_after else []
+
+    def _cleanup_batch() -> None:
+        tmp_zip.unlink(missing_ok=True)
+        for bid in burn_ids:
+            job_queue.delete_job(bid)
+
+    return FileResponse(
+        path=tmp_zip,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": _build_content_disposition(f"LiteBox_打包_{len(eligible)}檔.zip"),
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_cleanup_batch),
+    )
+
+
 @app.get("/api/jobs/{job_id}/download")
 async def download_job(
     job_id: str,
@@ -1307,7 +1403,7 @@ async def admin_queue_status(actor: Actor = Depends(require_admin)) -> dict[str,
 
 
 @app.post("/api/admin/queue/{job_id}/cancel")
-async def admin_cancel_queued_job(job_id: str, actor: Actor = Depends(require_admin)) -> dict[str, Any]:
+async def admin_cancel_queued_job(job_id: str, request: Request, actor: Actor = Depends(require_admin)) -> dict[str, Any]:
     job = job_queue.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="找不到指定的排隊任務。")
@@ -1316,6 +1412,12 @@ async def admin_cancel_queued_job(job_id: str, actor: Actor = Depends(require_ad
     ok, state_label = job_queue.cancel_job(job_id, allow_running=True)
     if not ok:
         raise HTTPException(status_code=409, detail="任務已結束或不存在，無法取消。")
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "queue_cancel",
+        f"取消任務 {job_id} ({job.original_filename}) -> {state_label}",
+        auth_manager.client_ip(request),
+    )
     return {
         "ok": True,
         "result": state_label,
@@ -1331,13 +1433,23 @@ async def admin_cancel_queued_job(job_id: str, actor: Actor = Depends(require_ad
 @app.put("/api/admin/settings")
 async def admin_update_settings(
     payload: dict[str, Any],
-    _: Actor = Depends(require_admin),
+    request: Request,
+    actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
         updated = runtime_config.update(payload)
         job_queue.reorder_pending()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    changed_keys = [k for k in payload.keys() if k != "llm_api_key"][:12]
+    if "llm_api_key" in payload:
+        changed_keys.append("llm_api_key(已加密)")
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "settings_updated",
+        f"修改欄位：{', '.join(changed_keys)}",
+        auth_manager.client_ip(request),
+    )
     return {"ok": True, "settings": updated.to_admin_dict()}
 
 
@@ -1521,10 +1633,16 @@ async def admin_delete_invite(
 
 
 @app.post("/api/admin/storage/purge")
-async def admin_purge_storage(_: Actor = Depends(require_admin)) -> dict[str, Any]:
+async def admin_purge_storage(request: Request, actor: Actor = Depends(require_admin)) -> dict[str, Any]:
     removed = job_queue.purge_all_idle()
     pruned = db.prune_old_usage(keep_days=30)
     db.checkpoint_wal()
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "storage_purged",
+        f"清空 {removed} 筆暫存目錄、清理 {pruned} 筆過期用量",
+        auth_manager.client_ip(request),
+    )
     return {
         "ok": True,
         "purged_count": removed,
@@ -1532,3 +1650,11 @@ async def admin_purge_storage(_: Actor = Depends(require_admin)) -> dict[str, An
         "storage": storage_manager.get_disk_stats(),
         "queue": job_queue.get_queue_stats(),
     }
+
+
+@app.get("/api/admin/audit")
+async def admin_audit_logs(
+    limit: int = Query(80, ge=1, le=200),
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    return {"logs": db.list_audit_logs(limit=limit)}
