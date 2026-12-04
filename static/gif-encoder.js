@@ -13,6 +13,8 @@ const BAYER_4X4 = [
   15, 7, 13, 5,
 ].map((v) => v / 16 - 0.5);
 
+const EXTRA_GRAYS = [48, 112, 176, 224];
+
 function buildGlobalPalette() {
   const palette = new Uint8Array(256 * 3);
   let idx = 0;
@@ -30,8 +32,7 @@ function buildGlobalPalette() {
     }
   }
   // 剩餘 4 個索引填入常用中間灰階（252..255）
-  const extraGrays = [48, 112, 176, 224];
-  for (const g of extraGrays) {
+  for (const g of EXTRA_GRAYS) {
     palette[idx * 3] = g;
     palette[idx * 3 + 1] = g;
     palette[idx * 3 + 2] = g;
@@ -42,9 +43,12 @@ function buildGlobalPalette() {
 
 const GLOBAL_PALETTE = buildGlobalPalette();
 
-/** 將 RGBA 影像資料快速映射至 256 色全局調色盤索引（O(1) 每像素，支援可選 Bayer 抖動）。 */
+/** 將 RGBA 影像資料快速映射至 256 色全局調色盤索引（含 252–255 精細灰階命中與可選 Bayer 抖動）。 */
 export function quantizeRgbaToGifIndices(rgba, width, height, { dither = true } = {}) {
   const n = width * height;
+  if (!rgba || rgba.length < n * 4) {
+    throw new Error("GIF 影格像素資料長度不足，無法編碼。");
+  }
   const out = new Uint8Array(n);
   const rStep = 255 / (R_LEVELS - 1);
   const gStep = 255 / (G_LEVELS - 1);
@@ -75,7 +79,26 @@ export function quantizeRgbaToGifIndices(rgba, width, height, { dither = true } 
       const ri = Math.min(R_LEVELS - 1, Math.max(0, Math.round((r * (R_LEVELS - 1)) / 255)));
       const gi = Math.min(G_LEVELS - 1, Math.max(0, Math.round((g * (G_LEVELS - 1)) / 255)));
       const bi = Math.min(B_LEVELS - 1, Math.max(0, Math.round((b * (B_LEVELS - 1)) / 255)));
-      out[rowOff + x] = (ri * G_LEVELS + gi) * B_LEVELS + bi;
+      let bestIdx = (ri * G_LEVELS + gi) * B_LEVELS + bi;
+
+      // 針對近中性灰階像素比對 252–255 專用中間灰階索引，消除截圖與深色模式 UI 的綠／紫偏色
+      const cMax = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const cMin = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (cMax - cMin <= 12) {
+        const pr = GLOBAL_PALETTE[bestIdx * 3];
+        const pg = GLOBAL_PALETTE[bestIdx * 3 + 1];
+        const pb = GLOBAL_PALETTE[bestIdx * 3 + 2];
+        let bestErr = (r - pr) * (r - pr) + (g - pg) * (g - pg) + (b - pb) * (b - pb);
+        for (let k = 0; k < 4; k++) {
+          const gv = EXTRA_GRAYS[k];
+          const err = (r - gv) * (r - gv) + (g - gv) * (g - gv) + (b - gv) * (b - gv);
+          if (err < bestErr) {
+            bestErr = err;
+            bestIdx = 252 + k;
+          }
+        }
+      }
+      out[rowOff + x] = bestIdx;
     }
   }
   return out;
@@ -186,11 +209,11 @@ function u16le(val) {
 }
 
 /**
- * 將一或多張 RGBA 影格編碼為標準 GIF89a Blob（支援單張靜態與多張無限循環動態 GIF）。
+ * 將一或多張 RGBA 影格編碼為標準 GIF89a 位元組陣列（零 DOM、可直接由 Pillow 解碼驗證）。
  * @param {Array<{rgba: Uint8ClampedArray|Uint8Array, delayMs?: number}>} frames
  * @param {{width: number, height: number, delayMs?: number, loop?: number, dither?: boolean}} options
  */
-export function encodeFramesToGifBlob(frames, options = {}) {
+export function encodeFramesToGifBytes(frames, options = {}) {
   if (!Array.isArray(frames) || frames.length === 0) {
     throw new Error("至少需要 1 張影格才能產生 GIF。");
   }
@@ -258,5 +281,18 @@ export function encodeFramesToGifBlob(frames, options = {}) {
 
   // 5. GIF Trailer
   chunks.push(new Uint8Array([0x3b]));
-  return new Blob(chunks, { type: "image/gif" });
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.byteLength;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  return out;
+}
+
+/** 將一或多張 RGBA 影格編碼為標準 GIF89a Blob（支援單張靜態與多張無限循環動態 GIF）。 */
+export function encodeFramesToGifBlob(frames, options = {}) {
+  return new Blob([encodeFramesToGifBytes(frames, options)], { type: "image/gif" });
 }

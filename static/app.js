@@ -1,5 +1,5 @@
 // 輕匣 LiteBox v3.0 — 模組化零建置前端工作台（影片引擎 + 瀏覽器極限本地分流 + PDF 工具箱 + 本地百寶箱 + 預設 AI 視覺）
-import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=2";
 import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
@@ -1149,7 +1149,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=37");
+        const mod = await import("./toolbox.js?v=38");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,

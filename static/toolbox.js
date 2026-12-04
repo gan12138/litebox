@@ -1,5 +1,5 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
-import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=2";
 import {
   SOCIAL_KIT_PRESETS,
   applyGainAndFadeToChannels,
@@ -5624,4 +5624,25 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   baseFrom.addEventListener("change", renderBase);
   baseIn.addEventListener("input", renderBase);
   renderBase();
+
+  // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
+  window.addEventListener("pagehide", () => {
+    for (const u of [
+      audPreviewUrl,
+      vfUrl,
+      sqOutUrl,
+      sqOrigUrl,
+      svgPreviewUrl,
+      gifPreviewUrl,
+      micResultUrl,
+      amOutUrl,
+      srecUrl,
+    ]) {
+      if (u) {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+    }
+    try { abBmpA?.close?.(); } catch {}
+    try { abBmpB?.close?.(); } catch {}
+  });
 }

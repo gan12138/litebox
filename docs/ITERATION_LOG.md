@@ -1422,6 +1422,23 @@
   5. **自動化驗證（`tests/test_stage87_http_security_and_headers.py`）**：採先紅後綠 TDD 實測四項修復全部落實。
 - **驗證結果**：14/14 測試通過（1.56s）。
 
+---
+
+## Stage 88：客戶端 GIF 灰階精度修復、百寶箱離頁記憶體回收與跨分頁外觀同步
+
+- **時間**：2026-12-05 07:15 (+08:00)
+- **備份分支**：`backup/stage-88-gif-gray-and-lifecycle`
+- **目標**：修復純前端 GIF89a 編碼器中 4 組專用中間灰階索引從未被啟用的畫質缺陷、補上百寶箱離頁統一釋放全部預覽 Blob URL 與離屏 ImageBitmap，並支援主工作台與管理後台跨分頁即時深淺色同步。
+- **核心變更**：
+  1. **GIF89a 精細中性灰階命中與無 DOM 位元組介面（`static/gif-encoder.js?v=2`）**：
+     - 修復原 `quantizeRgbaToGifIndices()` 僅命中 0–251 立方體索引而使 252–255 專用中間灰階 `[48, 112, 176, 224]` 閒置之問題，對近中性灰階像素比對歐氏誤差並精準選用，消除深色／淺色 UI 截圖轉 GIF 時的綠／紫偏色；
+     - 抽出 `encodeFramesToGifBytes()` 並加上 `rgba.length >= width * height * 4` 邊界檢核。
+  2. **本地百寶箱離頁記憶體回收（`static/toolbox.js?v=38`）**：掛載 `pagehide` 事件統一回收全部 9 組預覽 Blob URL（`audPreviewUrl`、`vfUrl`、`sqOutUrl`、`sqOrigUrl`、`svgPreviewUrl`、`gifPreviewUrl`、`micResultUrl`、`amOutUrl`、`srecUrl`）與 `abBmpA`/`abBmpB`。
+  3. **跨分頁外觀即時聯動（`static/theme.js?v=2`）**：監聽 `window` `storage` 事件，在任一分頁切換深色／淺色／跟隨系統時，已開啟的主工作台與管理後台立即同步更新。
+  4. **快取版本同步（`static/app.js?v=60`, `static/index.html`, `static/admin.html`, `static/sw.js`）**：升級至 `litebox-shell-v64`。
+  5. **跨語言自動化驗證（`tests/test_stage88_gif_gray_and_lifecycle.py`）**：於 JSC 驗證索引 252–255 精準命中，並由 Python Pillow 實地解碼雙幀動畫 GIF 驗收 `(48,48,48)` 與 `(224,224,224)` 零色偏。
+- **驗證結果**：24/24 測試通過（1.63s）。
+
 
 
 

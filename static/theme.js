@@ -58,6 +58,11 @@
     });
   }
 
+  // 跨分頁即時同步深色／淺色外觀設定（主工作台與管理後台自動聯動）
+  window.addEventListener("storage", function (ev) {
+    if (ev && ev.key === STORAGE_KEY) applyTheme(getPref());
+  });
+
   document.addEventListener("DOMContentLoaded", function () {
     applyTheme(getPref());
     var btn = document.getElementById("theme-toggle-btn");
