@@ -1407,6 +1407,21 @@
   4. **自動化驗證（`tests/test_stage86_card_ics_and_net_chmod.py`）**：於 JSC 實測 vCard/ICS 轉義與時間防呆、`/24`/`/31`/`/32`/`/28` CIDR 邊界、80-bit `BigInt` 進制無損互轉與 80 項工具完整度守衛。
 - **驗證結果**：23/23 測試通過（1.64s）。
 
+---
+
+## Stage 87：HTTP 安全縱深強化（全站 `/api/*` `no-store`、中文下載檔名修正、畸形 Referer 攔截與 500 零暫存路徑外洩）
+
+- **時間**：2026-12-05 07:13 (+08:00)
+- **備份分支**：`backup/stage-87-http-security-and-headers`
+- **目標**：深度稽核 `app/main.py` 安全中介層、下載標頭與錯誤路徑，封堵反向代理誤快取、純中文下載隱藏檔名與 HTTP 500 暫存路徑外洩。
+- **核心變更**：
+  1. **全站 `/api/*` 一律強制 `Cache-Control: no-store`（`app/main.py`）**：涵蓋 `/api/info`（內含訪客 Cookie `Set-Cookie`）、`/api/auth/*` 與 `/api/jobs*`，杜絕前置 CDN／公司代理伺服器誤快取個人狀態或配額資訊。
+  2. **下載標頭 `_build_content_disposition()` 強化（`app/main.py`）**：先剝除 `\r`/`\n`/`\x00`、跳脫分號，並修正純中文檔名（如 `合約書.pdf`）在舊客戶端 ASCII 後備退化為隱藏檔 `.pdf` 的瑕疵，改為 `download.pdf`。
+  3. **CSRF 畸形無主機 `Referer` 一致攔截（`app/main.py`）**：與 `Origin` 驗證邏輯對齊，收到 `Referer: javascript:...` 等無有效主機字串時直接回傳 HTTP `403`。
+  4. **三處上傳與批次打包 HTTP 500 零路徑外洩（`app/main.py`）**：移除 `create_job`、`create_pdf_tool_job` 與 `download_jobs_batch` 的 `detail=f"...{exc}"` 裸例外回傳，改由伺服器日誌記錄完整堆疊並對前端回傳乾淨繁中提示，杜絕外洩 `/tmp/` 或磁碟路徑。
+  5. **自動化驗證（`tests/test_stage87_http_security_and_headers.py`）**：採先紅後綠 TDD 實測四項修復全部落實。
+- **驗證結果**：14/14 測試通過（1.56s）。
+
 
 
 

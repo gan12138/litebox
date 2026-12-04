@@ -257,7 +257,7 @@ async def security_and_csrf_middleware(request: Request, call_next):
             referer = (request.headers.get("referer") or "").strip()
             if referer:
                 ref_host = (urlparse(referer).netloc or "").lower()
-                if ref_host and expected_host and ref_host != expected_host:
+                if not ref_host or (expected_host and ref_host != expected_host):
                     return JSONResponse(
                         status_code=403,
                         headers={"X-Request-ID": req_id},
@@ -269,7 +269,7 @@ async def security_and_csrf_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/static/") and request.query_params.get("v"):
         resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-    elif path.startswith("/api/admin") or path == settings.admin_path:
+    elif path.startswith("/api/") or path == settings.admin_path:
         resp.headers.setdefault("Cache-Control", "no-store")
     elif path in ("/", "/sw.js", "/manifest.json"):
         resp.headers.setdefault("Cache-Control", "no-cache")
@@ -374,9 +374,12 @@ class BatchDownloadPayload(BaseModel):
 # 輔助函式
 # ------------------------------------------------------------------
 def _build_content_disposition(filename: str) -> str:
-    ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in filename)
+    clean = re.sub(r"[\r\n\x00]+", "", str(filename or "download")).strip() or "download"
+    ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\;' else "_" for c in clean)
     ascii_fallback = ascii_fallback.strip("_") or "download"
-    encoded = quote(filename, safe="")
+    if ascii_fallback.startswith("."):
+        ascii_fallback = f"download{ascii_fallback}"
+    encoded = quote(clean, safe="")
     return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
@@ -1152,7 +1155,8 @@ async def create_job(
             )
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
+    except Exception:
+        logger.exception("接收上傳檔案失敗 [job=%s]", job_id)
         if quota_consumed:
             db.refund_usage(
                 actor.quota_key,
@@ -1161,7 +1165,7 @@ async def create_job(
                 llm_pages=llm_pages_charged,
             )
         storage_manager.delete_job_dir(job_id)
-        raise HTTPException(status_code=500, detail=f"接收檔案失敗：{exc}")
+        raise HTTPException(status_code=500, detail="接收檔案時發生非預期系統錯誤，請稍後再試。")
 
 
 @app.post("/api/pdf-tools/inspect")
@@ -1536,11 +1540,12 @@ async def create_pdf_tool_job(
             db.refund_usage(actor.quota_key, server_jobs=1)
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
+    except Exception:
+        logger.exception("PDF 工具接收檔案失敗 [job=%s]", job_id)
         if quota_consumed:
             db.refund_usage(actor.quota_key, server_jobs=1)
         storage_manager.delete_job_dir(job_id)
-        raise HTTPException(status_code=500, detail=f"PDF 工具接收檔案失敗：{exc}")
+        raise HTTPException(status_code=500, detail="PDF 工具接收檔案時發生非預期系統錯誤，請稍後再試。")
 
 
 @app.post("/api/jobs/download-batch")
@@ -1611,9 +1616,10 @@ async def download_jobs_batch(
 
     try:
         await asyncio.to_thread(_build_batch_zip)
-    except Exception as exc:
+    except Exception:
+        logger.exception("批次打包檔案失敗 [owner=%s]", actor.owner_id)
         tmp_zip.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail=f"打包檔案失敗：{exc}")
+        raise HTTPException(status_code=500, detail="打包檔案時發生非預期系統錯誤，請稍後再試。")
 
     burn_ids = [j.id for j in eligible] if payload.delete_after else []
 
