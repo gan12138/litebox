@@ -935,6 +935,25 @@
   4. **自動化驗證（`tests/test_stage59_pdf_chunks_and_header_footer.py`）**：實測 5 頁每 2 頁拆分出 3 份無損 PDF ZIP、105 頁超百檔防爆碟攔截、動態日期／頁碼變數展開與空內容攔截。
 - **驗證結果**：15/15 測試通過（1.63s）。
 
+---
+
+## Stage 60：HTTP 傳輸效能最佳化（SmartGZip 略過二進位下載、HEAD 健康檢查與隱藏 `NameError` 修復）
+
+- **時間**：2026-12-05 05:49 (+08:00)
+- **備份分支**：`backup/stage-60-http-perf-and-health`
+- **目標**：消除 1C1G VPS 對已壓縮檔案下載重複 GZip 的 CPU 浪費、補齊監控探針標準 `HEAD /api/health`、封堵隱藏崩潰缺陷並把前置 `Content-Length` 防護推廣至 PDF 端點。
+- **核心變更**：
+  1. **智慧 GZip 中介層 `SmartGZipMiddleware`（`app/main.py`）**：保留對 JS / CSS / JSON / HTML / SVG 的 70–80% 出站壓縮，自動略過 `/api/jobs/{id}/download`、`/api/jobs/download-batch`、`/api/admin/db/backup` 與常見已壓縮二進位副檔名，徹底免去對 MP4/ZIP/PDF/JPG 白費 1C1G CPU，同時保留精確 `Content-Length` 下載進度條。
+  2. **修復 `POST /api/jobs` 隱藏 `NameError` 缺陷（`app/main.py`）**：移除 `create_job()` 中重複的第二次 `check_memory_pressure()` 區塊（其內誤呼叫不存在的 `_close_all()`）。
+  3. **監控探針與快取／權限標頭補齊（`app/main.py`）**：
+     - `/api/health` 升級支援 `GET` 與 `HEAD`（`HEAD` 零序列化回應 200/503，完整相容 Uptime Kuma / Nginx / Caddy / Docker），並加上 `Cache-Control: no-store`；
+     - `/icon.svg` 補上 `Cache-Control: public, max-age=86400`；
+     - `Permissions-Policy` 補上 `display-capture=(self)` 以明確允許同源本地螢幕錄影（Tool #32）。
+  4. **前置 `Content-Length` 413 攔截與非阻塞批次打包（`app/main.py`）**：`POST /api/pdf-tools` 與 `POST /api/pdf-tools/inspect` 於建立暫存目錄前即依 `Content-Length` 拒收超大請求；`POST /api/jobs/download-batch` 的 `ZIP_STORED` 封裝移入 `asyncio.to_thread()` 避免阻塞單一 Uvicorn 事件迴圈。
+  5. **自動化驗證（`tests/test_stage60_http_perf_and_health.py`）**：實測 `HEAD`/`GET /api/health`、`no-store`、`display-capture=(self)`、`SmartGZipMiddleware` 文字壓縮＋二進位免壓縮與 `Content-Length` 保留、超大標頭前置 413，以及記憶體守衛單次呼叫回歸。
+- **驗證結果**：17/17 測試通過（1.87s），冷啟動 RSS 與靜態完整度零退化。
+
+
 
 
 

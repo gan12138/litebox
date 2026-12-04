@@ -135,8 +135,46 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 輕量 GZip 壓縮：節省 70–80% JS / CSS / JSON 出站頻寬，compresslevel=5 對 1C1G CPU 幾乎無負擔
-app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+_GZIP_SKIP_EXACT = {"/api/jobs/download-batch", "/api/admin/db/backup"}
+_GZIP_SKIP_SUFFIXES = (
+    "/download",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".avif",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".mp4",
+    ".webm",
+    ".mp3",
+    ".m4a",
+    ".zip",
+    ".pdf",
+    ".db",
+)
+
+
+class SmartGZipMiddleware:
+    """僅對文字／JSON／JS／CSS／SVG 啟用 GZip，自動略過二進位檔案下載與已壓縮媒體，省下 1C1G CPU 並保留 Content-Length 下載進度條。"""
+
+    def __init__(self, app: Any, minimum_size: int = 1024, compresslevel: int = 5) -> None:
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=compresslevel)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = (scope.get("path") or "").lower()
+            if path in _GZIP_SKIP_EXACT or path.endswith(_GZIP_SKIP_SUFFIXES):
+                await self.app(scope, receive, send)
+                return
+        await self._gzip(scope, receive, send)
+
+
+# 智慧 GZip 壓縮：節省 70–80% JS / CSS / JSON 出站頻寬，且不對已壓縮檔案下載重複耗費 1C1G CPU
+app.add_middleware(SmartGZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 _REQ_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
@@ -236,7 +274,7 @@ async def security_and_csrf_middleware(request: Request, call_next):
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), display-capture=(self), geolocation=()")
     resp.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
     is_https = (
         request.url.scheme == "https"
@@ -399,7 +437,11 @@ async def serve_sw() -> FileResponse:
 
 @app.get("/icon.svg", include_in_schema=False)
 async def serve_icon() -> FileResponse:
-    return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
+    return FileResponse(
+        STATIC_DIR / "icon.svg",
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 async def _serve_admin_page() -> FileResponse:
@@ -414,14 +456,18 @@ app.add_api_route(settings.admin_path, _serve_admin_page, methods=["GET"], inclu
 # ------------------------------------------------------------------
 # 健康檢查與認證端點
 # ------------------------------------------------------------------
-@app.get("/api/health")
-async def health(request: Request) -> JSONResponse:
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+async def health(request: Request) -> Response:
+    no_store = {"Cache-Control": "no-store"}
     db_ok = db.quick_check()
+    if request.method == "HEAD":
+        return Response(status_code=200 if db_ok else 503, headers=no_store)
     if not db_ok:
-        return JSONResponse(status_code=503, content={"status": "degraded", "db_ok": False})
+        return JSONResponse(status_code=503, headers=no_store, content={"status": "degraded", "db_ok": False})
     actor = auth_manager.resolve_actor(request)
     if actor.is_admin:
         return JSONResponse(
+            headers=no_store,
             content={
                 "status": "ok",
                 "db_ok": True,
@@ -429,9 +475,9 @@ async def health(request: Request) -> JSONResponse:
                 "storage": storage_manager.get_disk_stats(),
                 "queue": job_queue.get_queue_stats(include_job_id=True),
                 "system_health": get_system_health(),
-            }
+            },
         )
-    return JSONResponse(content={"status": "ok"})
+    return JSONResponse(headers=no_store, content={"status": "ok"})
 
 
 @app.get("/api/auth/status")
@@ -915,11 +961,6 @@ async def create_job(
                 detail = f"{detail} 登入或註冊帳號可提升單檔上限至 {rt.user_max_file_size_mb} MB。"
             raise HTTPException(status_code=413, detail=detail)
 
-    mem_ok, mem_msg = check_memory_pressure()
-    if not mem_ok:
-        await _close_all()
-        raise HTTPException(status_code=503, detail=mem_msg)
-
     try:
         storage_manager.check_capacity(
             incoming_bytes=0,
@@ -1138,12 +1179,21 @@ async def inspect_pdf_endpoint(
         await file.close()
         raise HTTPException(status_code=400, detail="僅支援探測 .PDF 檔案。")
 
+    max_inspect_bytes = policy["max_file_size_mb"] * 1024 * 1024
+    raw_cl = (request.headers.get("content-length") or "").strip()
+    if raw_cl.isdigit() and int(raw_cl) > max_inspect_bytes + 262_144:
+        await file.close()
+        raise HTTPException(
+            status_code=413,
+            detail=f"檔案大小超過目前身分的單檔上限（{policy['max_file_size_mb']} MB）。",
+        )
+
     tmp_id = job_queue.new_job_id()
     tmp_dir = storage_manager.create_job_dir(tmp_id)
     tmp_path = tmp_dir / safe_name
     try:
         written = await storage_manager.save_upload_streaming(
-            file, tmp_path, max_bytes=policy["max_file_size_mb"] * 1024 * 1024
+            file, tmp_path, max_bytes=max_inspect_bytes
         )
         validate_file_magic(tmp_path, "pdf")
         info = inspect_pdf_file(tmp_path)
@@ -1162,6 +1212,7 @@ async def inspect_pdf_endpoint(
 
 @app.post("/api/pdf-tools", status_code=202)
 async def create_pdf_tool_job(
+    request: Request,
     response: Response,
     files: list[UploadFile] = File(...),
     tool: str = Form(...),
@@ -1289,6 +1340,16 @@ async def create_pdf_tool_job(
         await _close_all()
         raise HTTPException(status_code=503, detail=mem_msg)
 
+    max_single_bytes = policy["max_file_size_mb"] * 1024 * 1024
+    max_batch_bytes = max_single_bytes if actor.role == "guest" else min(max_single_bytes * 2, 200 * 1024 * 1024)
+    raw_cl = (request.headers.get("content-length") or "").strip()
+    if raw_cl.isdigit() and int(raw_cl) > max_batch_bytes + 524_288:
+        await _close_all()
+        raise HTTPException(
+            status_code=413,
+            detail=f"多檔合計大小超過目前身分的批次上限（{round(max_batch_bytes / 1048576)} MB）。",
+        )
+
     try:
         storage_manager.check_capacity(
             incoming_bytes=0,
@@ -1304,8 +1365,6 @@ async def create_pdf_tool_job(
     quota_consumed = False
     saved_paths: list[Path] = []
     total_written = 0
-    max_single_bytes = policy["max_file_size_mb"] * 1024 * 1024
-    max_batch_bytes = max_single_bytes if actor.role == "guest" else min(max_single_bytes * 2, 200 * 1024 * 1024)
 
     try:
         for idx, (uf, sname, next_ext) in enumerate(zip(files, safe_names, norm_exts)):
@@ -1514,7 +1573,7 @@ async def download_jobs_batch(
     os.close(fd)
     tmp_zip = Path(tmp_zip_str)
 
-    try:
+    def _build_batch_zip() -> None:
         seen_names: dict[str, int] = {}
         with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
             for job in eligible:
@@ -1529,6 +1588,9 @@ async def download_jobs_batch(
                     seen_names[key] = 1
                     arcname = raw_name
                 zf.write(job.output_path, arcname=arcname)
+
+    try:
+        await asyncio.to_thread(_build_batch_zip)
     except Exception as exc:
         tmp_zip.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"打包檔案失敗：{exc}")
