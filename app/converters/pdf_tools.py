@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import datetime
 import difflib
 import io
 import math
@@ -55,6 +56,8 @@ VALID_PDF_TOOLS = (
     "repair_clean",
     "interleave",
     "normalize_a4",
+    "split_chunks",
+    "header_footer",
     "images_to_pdf",
 )
 
@@ -1191,6 +1194,145 @@ def _tool_normalize_a4(
     return "PyMuPDF 向量標準紙張引擎", f"已將 {len(indices)} 頁無損置中統一為 {label}（保留向量文字清晰度）"
 
 
+def _tool_split_chunks(
+    src_path: Path,
+    output_path: Path,
+    chunk_size: int,
+    stem: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """按固定頁數每 N 頁無損拆分為多份獨立 PDF 並以 ZIP_STORED 近零 CPU 打包。"""
+    step = max(1, min(200, int(chunk_size or 1)))
+    src = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(src)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供拆分。")
+        num_chunks = math.ceil(total / step)
+        if num_chunks > 100:
+            min_step = math.ceil(total / 100)
+            raise ValueError(
+                f"此 PDF 共 {total} 頁，每 {step} 頁一檔將產出 {num_chunks} 份檔案（上限 100 份）；"
+                f"請將每檔頁數提高至至少 {min_step} 頁。"
+            )
+        clean_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", stem or "doc").strip(" .")[:60] or "doc"
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for idx_c in range(num_chunks):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                p0 = idx_c * step
+                p1 = min(total - 1, p0 + step - 1)
+                part = fitz.open()
+                try:
+                    part.insert_pdf(src, from_page=p0, to_page=p1)
+                    data = part.tobytes(garbage=3, deflate=True)
+                finally:
+                    part.close()
+                entry_name = (
+                    f"{clean_stem}_p{p0 + 1:03d}.pdf"
+                    if p0 == p1
+                    else f"{clean_stem}_p{p0 + 1:03d}-{p1 + 1:03d}.pdf"
+                )
+                zf.writestr(entry_name, data)
+                job.progress_pct = min(95, max(5, int(((idx_c + 1) / max(1, num_chunks)) * 95)))
+        return "PyMuPDF 批次拆檔打包引擎", f"已將 {total} 頁按每 {step} 頁無損拆為 {num_chunks} 份 PDF 並打包 ZIP"
+    finally:
+        src.close()
+
+
+def _tool_header_footer(
+    src_path: Path,
+    output_path: Path,
+    header_text: str,
+    footer_text: str,
+    page_range: str,
+    password: str,
+    job: JobRecord,
+) -> tuple[str, str]:
+    """純 PyMuPDF 向量頁首／頁尾標註（支援繁中與 {page}、{total}、{date} 動態變數及細分隔線）。"""
+    hdr_tpl = re.sub(r"[\x00-\x1f\x7f]+", " ", str(header_text or "")).strip()[:120]
+    ftr_tpl = re.sub(r"[\x00-\x1f\x7f]+", " ", str(footer_text or "")).strip()[:120]
+    if not hdr_tpl and not ftr_tpl:
+        raise ValueError("請至少輸入頁首文字或頁尾文字（支援 {page}、{total}、{date} 變數）。")
+
+    today_str = datetime.date.today().isoformat()
+    has_non_ascii = any(ord(ch) > 127 for ch in (hdr_tpl + ftr_tpl))
+    fontname = "china-t" if has_non_ascii else "helv"
+
+    doc = _open_pdf_unlocked(src_path, password)
+    try:
+        total = len(doc)
+        if total == 0:
+            raise ValueError("PDF 沒有任何頁面可供加上頁首頁尾。")
+        indices = sorted(set(parse_page_spec(page_range, total))) if page_range.strip() else list(range(total))
+        display_total = len(indices)
+
+        for seq, pno in enumerate(indices):
+            if job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
+            page = doc[pno]
+            rect = page.rect
+            margin_x = 32.0
+            vars_map = {
+                "{page}": str(seq + 1),
+                "{total}": str(display_total),
+                "{date}": today_str,
+            }
+
+            if hdr_tpl:
+                h_txt = hdr_tpl
+                for k, v in vars_map.items():
+                    h_txt = h_txt.replace(k, v)
+                hbox = fitz.Rect(margin_x, 12.0, rect.width - margin_x, 30.0)
+                page.insert_textbox(
+                    hbox,
+                    h_txt,
+                    fontsize=9.5,
+                    fontname=fontname,
+                    color=(0.30, 0.35, 0.42),
+                    align=fitz.TEXT_ALIGN_CENTER,
+                    overlay=True,
+                )
+                page.draw_line(
+                    fitz.Point(margin_x, 31.0),
+                    fitz.Point(rect.width - margin_x, 31.0),
+                    color=(0.78, 0.82, 0.88),
+                    width=0.5,
+                    overlay=True,
+                )
+
+            if ftr_tpl:
+                f_txt = ftr_tpl
+                for k, v in vars_map.items():
+                    f_txt = f_txt.replace(k, v)
+                fbox = fitz.Rect(margin_x, rect.height - 30.0, rect.width - margin_x, rect.height - 10.0)
+                page.draw_line(
+                    fitz.Point(margin_x, rect.height - 32.0),
+                    fitz.Point(rect.width - margin_x, rect.height - 32.0),
+                    color=(0.78, 0.82, 0.88),
+                    width=0.5,
+                    overlay=True,
+                )
+                page.insert_textbox(
+                    fbox,
+                    f_txt,
+                    fontsize=9.5,
+                    fontname=fontname,
+                    color=(0.30, 0.35, 0.42),
+                    align=fitz.TEXT_ALIGN_CENTER,
+                    overlay=True,
+                )
+
+            job.progress_pct = min(95, max(5, int(((seq + 1) / max(1, len(indices))) * 95)))
+
+        doc.save(str(output_path), garbage=4, deflate=True)
+        parts_lbl = "＋".join(x for x in ("頁首" if hdr_tpl else "", "頁尾" if ftr_tpl else "") if x)
+        return "PyMuPDF 向量頁首頁尾引擎", f"已為 {len(indices)} 頁加上{parts_lbl}標註"
+    finally:
+        doc.close()
+
+
 def _tool_booklet(
     src_path: Path,
     output_path: Path,
@@ -1527,6 +1669,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         "repair_clean": "_repaired",
         "interleave": "_interleaved",
         "normalize_a4": "_normalized",
+        "split_chunks": "_chunks",
+        "header_footer": "_hf",
         "images_to_pdf": "_bundle",
     }
 
@@ -1535,7 +1679,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         if img_fmt not in ("jpg", "png", "webp"):
             img_fmt = "jpg"
         out_ext = img_fmt
-    elif tool in ("to_images_zip", "extract_images", "extract_office_media"):
+    elif tool in ("to_images_zip", "extract_images", "extract_office_media", "split_chunks"):
         out_ext = "zip"
     elif tool in ("compare_diff", "flatten_text"):
         out_ext = "txt"
@@ -1666,6 +1810,25 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job.input_path,
             output_path,
             str(opts.get("paper_size") or "a4-auto"),
+            page_range,
+            password,
+            job,
+        )
+    elif tool == "split_chunks":
+        eng, note = _tool_split_chunks(
+            job.input_path,
+            output_path,
+            int(opts.get("chunk_size") or 1),
+            stem,
+            password,
+            job,
+        )
+    elif tool == "header_footer":
+        eng, note = _tool_header_footer(
+            job.input_path,
+            output_path,
+            str(opts.get("header_text") or ""),
+            str(opts.get("footer_text") or ""),
             page_range,
             password,
             job,

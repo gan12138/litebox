@@ -432,7 +432,7 @@
 
       <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
         <div class="tb-cat-pills">
-          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (26)</button>
+          <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (28)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
@@ -444,9 +444,11 @@
         <button type="button" class="pdf-tool-btn active" data-pdf-tool="merge" data-pdf-cat="pages" role="radio" aria-checked="true"><strong>合併 PDF</strong><span>2–20 份依序合併</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="interleave" data-pdf-cat="pages"><strong>雙面掃描交錯</strong><span>正面＋反轉背面組頁</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="split" data-pdf-cat="pages"><strong>拆分 / 刪頁</strong><span>支援 1-3, odd, !2</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="split_chunks" data-pdf-cat="pages"><strong>每 N 頁批次拆檔</strong><span>拆多份 PDF 打包 ZIP</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="rotate" data-pdf-cat="pages"><strong>旋轉頁面</strong><span>指定頁轉 90/180/270°</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="watermark" data-pdf-cat="security"><strong>加繁中浮水印</strong><span>斜向半透明向量防盜</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="page_numbers" data-pdf-cat="print"><strong>自動加頁碼</strong><span>底部自訂格式與起號</span></button>
+        <button type="button" class="pdf-tool-btn" data-pdf-tool="header_footer" data-pdf-cat="print"><strong>頁首 / 頁尾標註</strong><span>支援頁碼與日期變數</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="nup" data-pdf-cat="print"><strong>多頁合一縮印</strong><span>2合1／4合1 講義排版</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="booklet" data-pdf-cat="print"><strong>騎馬釘小冊子</strong><span>雙面列印對折自動拼版</span></button>
         <button type="button" class="pdf-tool-btn" data-pdf-tool="remove_blank" data-pdf-cat="pages"><strong>移除空白頁</strong><span>自動清除掃描全白頁</span></button>
@@ -611,6 +613,17 @@
             <option value="letter-portrait">US Letter 全部統一縱向</option>
           </select>
         </div>
+        <div id="pt-opt-chunks" class="form-field hidden">
+          <label class="field-label" for="pt-chunk-size">每幾頁拆成 1 份 PDF（1–200 頁，上限產出 100 檔）</label>
+          <input id="pt-chunk-size" type="number" class="text-input mono" min="1" max="200" value="2" />
+        </div>
+        <div id="pt-opt-hf" class="form-field hidden" style="grid-column: 1 / -1;">
+          <label class="field-label">自訂頁首／頁尾文字（支援 <span class="mono">{page}</span>、<span class="mono">{total}</span>、<span class="mono">{date}</span> 變數）</label>
+          <div class="form-grid">
+            <input id="pt-header-text" type="text" class="text-input" maxlength="120" placeholder="頁首文字（例：機密文件 · 僅供內部審閱）" />
+            <input id="pt-footer-text" type="text" class="text-input" maxlength="120" placeholder="頁尾文字（例：第 {page} / {total} 頁 · {date}）" />
+          </div>
+        </div>
       </div>
 
       <div id="pt-file-list" class="tb-mini-list empty-state">尚未選取檔案。</div>
@@ -723,6 +736,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=43"></script>
+  <script type="module" src="/static/app.js?v=44"></script>
 </body>
 </html>

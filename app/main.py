@@ -1188,6 +1188,9 @@ async def create_pdf_tool_job(
     meta_keywords: str = Form(""),
     reverse_second: bool = Form(True),
     paper_size: str = Form("a4-auto"),
+    chunk_size: int = Form(1),
+    header_text: str = Form(""),
+    footer_text: str = Form(""),
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
@@ -1344,7 +1347,7 @@ async def create_pdf_tool_job(
             clean_img_fmt = "jpg"
         if clean_tool == "to_image":
             out_ext = clean_img_fmt
-        elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media"):
+        elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media", "split_chunks"):
             out_ext = "zip"
         elif clean_tool in ("compare_diff", "flatten_text"):
             out_ext = "txt"
@@ -1404,6 +1407,9 @@ async def create_pdf_tool_job(
                 "meta_keywords": meta_keywords.strip()[:200],
                 "reverse_second": bool(reverse_second),
                 "paper_size": paper_size.strip()[:32],
+                "chunk_size": max(1, min(200, int(chunk_size or 1))),
+                "header_text": header_text.strip()[:120],
+                "footer_text": footer_text.strip()[:120],
             },
         )
         job_queue.enqueue(record, max_owner_pending=max_own_pending)

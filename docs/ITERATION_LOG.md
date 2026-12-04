@@ -921,6 +921,21 @@
   2. **自動化驗證（`tests/test_stage58_doc_pipeline_hardening.py`）**：實測加密 PDF 在全部 5 條文件轉換路徑均正確攔截、損毀 PDF 零路徑外洩、臺灣 Excel Big5 編碼 CSV 無亂碼轉 TXT/DOCX/PDF，以及含 `<script>/<style>` 的 HTML 轉 Word 零程式碼殘留。
 - **驗證結果**：全套 **147/147 測試通過**（35.65s）。
 
+---
+
+## Stage 59：PDF 瑞士刀擴充至 28 項（#27 每 N 頁批次拆檔打包 ZIP＋#28 專業頁首／頁尾向量標註）
+
+- **時間**：2026-12-05 05:46 (+08:00)
+- **備份分支**：`backup/stage-59-pdf-chunks-header-footer`
+- **目標**：補足長份合約／成績單按固定頁數批次切檔打包，以及公文／簡報加上專業頁首頁尾與動態變數的高頻需求，維持純 PyMuPDF 毫秒級超低負載。
+- **核心變更**：
+  1. **#27 每 N 頁批次拆檔打包 ZIP（`split_chunks`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：按 1–200 頁固定步長無損切分多份 PDF（命名 `_p001-002.pdf`）並以 `ZIP_STORED` 近零 CPU 打包，內建單次上限 100 份防爆碟提示。
+  2. **#28 專業繁中頁首／頁尾標註（`header_footer`）（`app/converters/pdf_tools.py`, `app/main.py`, `static/index.html`, `static/app.js`）**：支援繁中文字、`{page}`、`{total}`、`{date}` 動態變數與頂／底部微細向量分隔線，自動適配頁碼表達式與 `⌘K` 動態指令索引。
+  3. **快取與 PWA 資訊同步（`static/sw.js`, `static/index.html`, `static/manifest.json`）**：升級至 `litebox-shell-v46`（`app.js?v=44`），同步為「28 項 PDF 瑞士刀＋34 項本地零算力百寶箱」。
+  4. **自動化驗證（`tests/test_stage59_pdf_chunks_and_header_footer.py`）**：實測 5 頁每 2 頁拆分出 3 份無損 PDF ZIP、105 頁超百檔防爆碟攔截、動態日期／頁碼變數展開與空內容攔截。
+- **驗證結果**：15/15 測試通過（1.63s）。
+
+
 
 
 
