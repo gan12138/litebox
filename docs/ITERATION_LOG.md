@@ -268,6 +268,21 @@
   - JavaScriptCore 壓測 1×1 全透明畫布 BMP/PNG8、4-byte Emoji 於 QR/ZIP/Diff/字數統計、空 CSV/Diff 與 SVG XSS 過濾。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **45/45 通過**，快取版本同步至 `litebox-shell-v18`。
 
+---
+
+## Stage 16：0% VPS CPU 影像進階本地工具（隱私馬賽克打碼、社群比例裁切、IG 3×3 九宮格 ZIP 與主色調色卡）
+
+- **時間**：2026-12-05 03:49 (+08:00)
+- **備份分支**：`backup/stage-16-mosaic-crop-palette`
+- **目標**：將日常最敏感（證件／截圖個資遮蔽）與最高頻（社群圖片裁切、九宮格切圖、取色）影像需求 100% 留在瀏覽器完成，消耗 0% VPS 算力且絕不上傳原圖。
+- **核心變更**：
+  1. **純 JS 無 DOM 影像演算法（`static/local-engines.js`）**：新增 `pixelateRgbaRect`（原地區塊平均馬賽克與實心遮條，零額外大陣列分配）、`computeAspectCropRect`（精準比例＋偏移百分比裁切）、`extractDominantPaletteFromRgba`（快速量化抽取去重品牌主色調 6 色）。
+  2. **本地百寶箱升級至 12 項工具（`static/toolbox.js`）**：
+     - **隱私馬賽克打碼器**：支援滑鼠與觸控（Pointer Capture）即時框選打碼／實心遮條、格度可調（6–36px）、多步復原／還原與 PNG/JPG/WebP 匯出。
+     - **社群比例裁切・IG 3×3 九宮格 ZIP・主色調色卡**：一鍵切換 `1:1` / `16:9` / `9:16` / `4:3` / `3:4` 並即時微調水平／垂直位置，可單張下載或直接於本地切出 9 格以 `buildZipStoredBlob` 打包 ZIP；同時顯示可點擊複製 HEX 的主色調色卡。
+  3. **JSC 自動化實測與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：新增 `test_js_stage16_mosaic_crop_and_palette_extractor` 驗證像素平均精準度、遮條與裁切座標，並同步靜態資源版本至 `litebox-shell-v19`。
+- **驗證結果**：7/7 測試通過（1.19s），所有 JS 模組語法零錯誤。
+
 
 
 

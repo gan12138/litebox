@@ -363,3 +363,56 @@ print(JSON.stringify({
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
+
+def test_js_stage16_mosaic_crop_and_palette_extractor():
+    work_dir = _stage_ascii_js_dir()
+    try:
+        runner = work_dir / "_run_stage16.mjs"
+        runner.write_text(
+            """
+const eng = await import("./local-engines.js");
+
+// 建立 20x20 畫布：左半亮紅 (240, 20, 20)、右半亮藍 (20, 60, 240)
+const w = 20, h = 20;
+const rgba = new Uint8ClampedArray(w * h * 4);
+for (let y = 0; y < h; y++) {
+  for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (x < 10) { rgba[i] = 240; rgba[i+1] = 20; rgba[i+2] = 20; rgba[i+3] = 255; }
+    else { rgba[i] = 20; rgba[i+1] = 60; rgba[i+2] = 240; rgba[i+3] = 255; }
+  }
+}
+
+const palette = eng.extractDominantPaletteFromRgba(rgba, 4);
+
+// 對橫跨紅藍邊界的 (6..14, 0..8) 執行 8px 馬賽克 -> 區塊內像素應平均為一致的紫色調
+eng.pixelateRgbaRect(rgba, w, h, { x: 6, y: 0, w: 8, h: 8 }, { blockSize: 8, mode: "mosaic" });
+const pA = [rgba[(0 * w + 6) * 4], rgba[(0 * w + 6) * 4 + 1], rgba[(0 * w + 6) * 4 + 2]];
+const pB = [rgba[(7 * w + 13) * 4], rgba[(7 * w + 13) * 4 + 1], rgba[(7 * w + 13) * 4 + 2]];
+
+// 對左下角 (0..6, 14..20) 執行 blackout
+eng.pixelateRgbaRect(rgba, w, h, { x: 0, y: 14, w: 6, h: 6 }, { mode: "blackout" });
+const blk = [rgba[(16 * w + 2) * 4], rgba[(16 * w + 2) * 4 + 1], rgba[(16 * w + 2) * 4 + 2]];
+
+// 社群比例裁切：1920x1080 裁成 1:1 靠右 (100%) 應得 x=840, y=0, w=1080, h=1080
+const cropSq = eng.computeAspectCropRect(1920, 1080, 1, 1, 100, 50);
+const cropVert = eng.computeAspectCropRect(1920, 1080, 9, 16, 50, 50);
+
+print(JSON.stringify({ palette, pA, pB, blk, cropSq, cropVert }));
+""",
+            encoding="utf-8",
+        )
+        out = _run_jsc_in_dir(work_dir, "_run_stage16.mjs", module=True)
+        res = json.loads(out.strip().splitlines()[-1])
+
+        hexes = [c["hex"] for c in res["palette"]]
+        assert len(hexes) == 2
+        assert "#F01414" in hexes and "#143CF0" in hexes
+        assert res["pA"] == res["pB"] and res["pA"][0] == 130  # 紅藍各半平均 = (240+20)/2
+        assert res["blk"] == [15, 23, 42]
+        assert res["cropSq"] == {"x": 840, "y": 0, "w": 1080, "h": 1080}
+        assert res["cropVert"]["h"] == 1080 and res["cropVert"]["w"] == 608
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+

@@ -1380,3 +1380,131 @@ export async function compressVideoLocallyWebm(file, options = {}, onProgress = 
     cleanup();
   }
 }
+
+// === 純 JS 隱私馬賽克／塗黑、社群比例裁切與主色調色卡抽取（0% VPS CPU） ===
+
+/** 對 RGBA 緩衝區指定矩形執行區塊平均馬賽克或純黑遮罩（原地修改，不配置多餘大陣列）。 */
+export function pixelateRgbaRect(data, width, height, rect, { blockSize = 14, mode = "mosaic" } = {}) {
+  const x0 = Math.max(0, Math.min(width, Math.floor(rect.x)));
+  const y0 = Math.max(0, Math.min(height, Math.floor(rect.y)));
+  const x1 = Math.max(x0, Math.min(width, Math.ceil(rect.x + rect.w)));
+  const y1 = Math.max(y0, Math.min(height, Math.ceil(rect.y + rect.h)));
+  if (x1 <= x0 || y1 <= y0) return data;
+
+  if (mode === "blackout") {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        data[i] = 15;
+        data[i + 1] = 23;
+        data[i + 2] = 42;
+        data[i + 3] = 255;
+      }
+    }
+    return data;
+  }
+
+  const bs = Math.max(4, Math.min(64, Math.round(blockSize || 14)));
+  for (let by = y0; by < y1; by += bs) {
+    const byEnd = Math.min(y1, by + bs);
+    for (let bx = x0; bx < x1; bx += bs) {
+      const bxEnd = Math.min(x1, bx + bs);
+      let rSum = 0, gSum = 0, bSum = 0, aSum = 0, cnt = 0;
+      for (let y = by; y < byEnd; y++) {
+        for (let x = bx; x < bxEnd; x++) {
+          const i = (y * width + x) * 4;
+          rSum += data[i];
+          gSum += data[i + 1];
+          bSum += data[i + 2];
+          aSum += data[i + 3];
+          cnt++;
+        }
+      }
+      if (cnt === 0) continue;
+      const r = Math.round(rSum / cnt);
+      const g = Math.round(gSum / cnt);
+      const b = Math.round(bSum / cnt);
+      const a = Math.round(aSum / cnt);
+      for (let y = by; y < byEnd; y++) {
+        for (let x = bx; x < bxEnd; x++) {
+          const i = (y * width + x) * 4;
+          data[i] = r;
+          data[i + 1] = g;
+          data[i + 2] = b;
+          data[i + 3] = a;
+        }
+      }
+    }
+  }
+  return data;
+}
+
+/** 計算目標寬高比與偏移百分比（0–100%）對應的裁切矩形，保證完全落在原圖範圍內。 */
+export function computeAspectCropRect(srcW, srcH, ratioW, ratioH, offsetXPct = 50, offsetYPct = 50) {
+  const sw = Math.max(1, Math.floor(srcW));
+  const sh = Math.max(1, Math.floor(srcH));
+  if (!ratioW || !ratioH) return { x: 0, y: 0, w: sw, h: sh };
+  const targetRatio = ratioW / ratioH;
+  const curRatio = sw / sh;
+  let cw = sw;
+  let ch = sh;
+  if (curRatio > targetRatio) {
+    cw = Math.max(1, Math.round(sh * targetRatio));
+  } else {
+    ch = Math.max(1, Math.round(sw / targetRatio));
+  }
+  const ox = Math.max(0, Math.min(100, Number(offsetXPct ?? 50))) / 100;
+  const oy = Math.max(0, Math.min(100, Number(offsetYPct ?? 50))) / 100;
+  const x = Math.round((sw - cw) * ox);
+  const y = Math.round((sh - ch) * oy);
+  return { x, y, w: cw, h: ch };
+}
+
+/** 自 RGBA 畫布快速量化抽取代表性品牌主色調（預設 6 色，過濾近重複色相）。 */
+export function extractDominantPaletteFromRgba(data, maxColors = 6) {
+  const counts = new Map();
+  const step = Math.max(1, Math.floor(data.length / (4 * 12000)));
+  for (let i = 0; i < data.length; i += 4 * step) {
+    if (data[i + 3] < 128) continue;
+    const rq = data[i] >> 4;
+    const gq = data[i + 1] >> 4;
+    const bq = data[i + 2] >> 4;
+    const key = (rq << 8) | (gq << 4) | bq;
+    let bk = counts.get(key);
+    if (!bk) {
+      bk = { r: 0, g: 0, b: 0, n: 0 };
+      counts.set(key, bk);
+    }
+    bk.r += data[i];
+    bk.g += data[i + 1];
+    bk.b += data[i + 2];
+    bk.n++;
+  }
+
+  const sorted = [...counts.values()]
+    .sort((a, b) => b.n - a.n)
+    .map((bk) => ({
+      r: Math.round(bk.r / bk.n),
+      g: Math.round(bk.g / bk.n),
+      b: Math.round(bk.b / bk.n),
+      n: bk.n,
+    }));
+
+  const picked = [];
+  for (const cand of sorted) {
+    const tooClose = picked.some(
+      (p) => Math.hypot(p.r - cand.r, p.g - cand.g, p.b - cand.b) < 42
+    );
+    if (!tooClose) {
+      const hex =
+        "#" +
+        [cand.r, cand.g, cand.b]
+          .map((v) => v.toString(16).padStart(2, "0"))
+          .join("")
+          .toUpperCase();
+      picked.push({ ...cand, hex });
+      if (picked.length >= maxColors) break;
+    }
+  }
+  return picked;
+}

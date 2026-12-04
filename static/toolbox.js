@@ -1,17 +1,21 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
 import {
   buildImagesPdfBlob,
+  buildZipStoredBlob,
   captureVideoFrameLocally,
+  computeAspectCropRect,
   decodeImageBitmapSafe,
   drawWatermarkOnCanvas,
   encodeCanvasToIco,
   encodeCanvasToPng8,
+  extractDominantPaletteFromRgba,
   optimizeSvgText,
+  pixelateRgbaRect,
   processAudioToWavLocally,
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=4";
+} from "./local-engines.js?v=5";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
@@ -134,7 +138,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 10 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 12 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
@@ -142,6 +146,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
       <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
+      <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
+      <button type="button" class="tb-tab" data-tb="crop-grid">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab">SVG 精簡／轉圖</button>
       <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
@@ -206,6 +212,65 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           <div class="tb-compare-head"><strong>壓縮預覽</strong><span id="tb-sq-out-info" class="mono"></span></div>
           <img id="tb-sq-out-img" alt="壓縮後預覽" />
         </div>
+      </div>
+    </div>
+
+    <!-- 1.6 敏感個資隱私馬賽克／塗黑打碼器 -->
+    <div class="tb-pane hidden" data-tb-pane="mosaic">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇截圖／證件照打碼
+          <input type="file" id="tb-ms-input" accept="image/*" hidden />
+        </label>
+        <select id="tb-ms-mode" class="select-input select-sm">
+          <option value="mosaic">像素馬賽克</option>
+          <option value="blackout">深色實心遮條</option>
+        </select>
+        <label class="field-label" style="margin:0;">格度 <span id="tb-ms-size-val" class="mono">14px</span></label>
+        <input id="tb-ms-size" type="range" min="6" max="36" value="14" style="width:100px;" />
+        <button type="button" id="tb-ms-undo" class="btn btn-ghost btn-sm" disabled>復原一步</button>
+        <button type="button" id="tb-ms-reset" class="btn btn-ghost btn-sm" disabled>還原原圖</button>
+        <select id="tb-ms-fmt" class="select-input select-sm">
+          <option value="png">下載 .PNG</option>
+          <option value="jpg">下載 .JPG</option>
+          <option value="webp">下載 .WebP</option>
+        </select>
+        <button type="button" id="tb-ms-dl" class="btn btn-primary btn-sm" disabled>下載打碼圖</button>
+      </div>
+      <p id="tb-ms-hint" style="font-size:12px; color:var(--ink-muted); margin:6px 0;">在下方預覽圖上以滑鼠或手指拖曳框選敏感區域（個資、帳號、車牌、頭像），全程不離本機。</p>
+      <div id="tb-ms-wrap" class="tb-preview-box hidden">
+        <canvas id="tb-ms-canvas" class="tb-preview-canvas" style="cursor:crosshair; touch-action:none;"></canvas>
+      </div>
+    </div>
+
+    <!-- 1.7 社群比例智慧裁切・IG 3x3 九宮格打包 ZIP・品牌主色調色卡 -->
+    <div class="tb-pane hidden" data-tb-pane="crop-grid">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇圖片（裁切／九宮格／色卡）
+          <input type="file" id="tb-cg-input" accept="image/*" hidden />
+        </label>
+        <select id="tb-cg-ratio" class="select-input select-sm">
+          <option value="1:1">1:1（IG 方圖 / 頭像）</option>
+          <option value="16:9">16:9（YouTube / 簡報）</option>
+          <option value="9:16">9:16（限動 / Reels）</option>
+          <option value="4:3">4:3（經典比例）</option>
+          <option value="3:4">3:4（直式貼文）</option>
+          <option value="0:0">維持原圖比例</option>
+        </select>
+        <button type="button" id="tb-cg-dl" class="btn btn-primary btn-sm" disabled>下載裁切圖</button>
+        <button type="button" id="tb-cg-zip" class="btn btn-subtle btn-sm" disabled>切 3×3 九宮格 ZIP</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px;">
+        <label class="field-label" style="margin:0;">水平位置 <span id="tb-cg-ox-val" class="mono">50%</span></label>
+        <input id="tb-cg-ox" type="range" min="0" max="100" value="50" style="flex:1; min-width:90px;" />
+        <label class="field-label" style="margin:0;">垂直位置 <span id="tb-cg-oy-val" class="mono">50%</span></label>
+        <input id="tb-cg-oy" type="range" min="0" max="100" value="50" style="flex:1; min-width:90px;" />
+        <span id="tb-cg-meta" class="mono" style="font-size:12px; color:var(--ink-muted);"></span>
+      </div>
+      <div id="tb-cg-palette" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;"></div>
+      <div id="tb-cg-wrap" class="tb-preview-box hidden" style="margin-top:8px;">
+        <canvas id="tb-cg-canvas" class="tb-preview-canvas"></canvas>
       </div>
     </div>
 
@@ -1276,4 +1341,256 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   container.querySelector("#tb-clr-pick").addEventListener("input", (e) => refreshColor(e.target.value));
   container.querySelector("#tb-clr-hex").addEventListener("change", (e) => refreshColor(e.target.value));
   refreshColor("#1D4ED8");
+
+  // === 工具 11：隱私馬賽克／實心遮條打碼器 ===
+  let msFile = null;
+  let msBaseCanvas = null;
+  const msRects = [];
+  let msDragStart = null;
+  let msDragCur = null;
+  const msCanvas = container.querySelector("#tb-ms-canvas");
+  const msCtx = msCanvas.getContext("2d");
+
+  function redrawMosaic() {
+    if (!msBaseCanvas) return;
+    msCanvas.width = msBaseCanvas.width;
+    msCanvas.height = msBaseCanvas.height;
+    msCtx.drawImage(msBaseCanvas, 0, 0);
+    if (msRects.length > 0) {
+      const imgData = msCtx.getImageData(0, 0, msCanvas.width, msCanvas.height);
+      for (const r of msRects) {
+        pixelateRgbaRect(imgData.data, msCanvas.width, msCanvas.height, r, {
+          blockSize: r.blockSize,
+          mode: r.mode,
+        });
+      }
+      msCtx.putImageData(imgData, 0, 0);
+    }
+    if (msDragStart && msDragCur) {
+      const x = Math.min(msDragStart.x, msDragCur.x);
+      const y = Math.min(msDragStart.y, msDragCur.y);
+      const w = Math.abs(msDragCur.x - msDragStart.x);
+      const h = Math.abs(msDragCur.y - msDragStart.y);
+      msCtx.save();
+      msCtx.strokeStyle = "#2563eb";
+      msCtx.lineWidth = Math.max(2, Math.round(msCanvas.width / 320));
+      msCtx.setLineDash([6, 4]);
+      msCtx.strokeRect(x, y, w, h);
+      msCtx.restore();
+    }
+    container.querySelector("#tb-ms-undo").disabled = msRects.length === 0;
+    container.querySelector("#tb-ms-reset").disabled = msRects.length === 0;
+  }
+
+  function canvasPoint(ev) {
+    const bounds = msCanvas.getBoundingClientRect();
+    const sx = msCanvas.width / Math.max(1, bounds.width);
+    const sy = msCanvas.height / Math.max(1, bounds.height);
+    return {
+      x: Math.max(0, Math.min(msCanvas.width, (ev.clientX - bounds.left) * sx)),
+      y: Math.max(0, Math.min(msCanvas.height, (ev.clientY - bounds.top) * sy)),
+    };
+  }
+
+  container.querySelector("#tb-ms-size").addEventListener("input", (e) => {
+    container.querySelector("#tb-ms-size-val").textContent = `${e.target.value}px`;
+  });
+
+  container.querySelector("#tb-ms-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const rendered = await renderImageToCanvas(f, { maxDimension: 2200 });
+      msFile = f;
+      msBaseCanvas = rendered.canvas;
+      msRects.length = 0;
+      container.querySelector("#tb-ms-wrap").classList.remove("hidden");
+      container.querySelector("#tb-ms-dl").disabled = false;
+      redrawMosaic();
+      showToast(`已載入 ${rendered.width}×${rendered.height}，直接拖曳框選要打碼的區域`);
+    } catch (err) {
+      showToast(err.message || "無法載入圖片", true);
+    }
+  });
+
+  msCanvas.addEventListener("pointerdown", (ev) => {
+    if (!msBaseCanvas) return;
+    msCanvas.setPointerCapture(ev.pointerId);
+    msDragStart = canvasPoint(ev);
+    msDragCur = msDragStart;
+    redrawMosaic();
+  });
+  msCanvas.addEventListener("pointermove", (ev) => {
+    if (!msDragStart) return;
+    msDragCur = canvasPoint(ev);
+    redrawMosaic();
+  });
+  const finishMosaicDrag = () => {
+    if (!msDragStart || !msDragCur) return;
+    const x = Math.min(msDragStart.x, msDragCur.x);
+    const y = Math.min(msDragStart.y, msDragCur.y);
+    const w = Math.abs(msDragCur.x - msDragStart.x);
+    const h = Math.abs(msDragCur.y - msDragStart.y);
+    msDragStart = null;
+    msDragCur = null;
+    if (w >= 4 && h >= 4) {
+      msRects.push({
+        x,
+        y,
+        w,
+        h,
+        blockSize: Number(container.querySelector("#tb-ms-size").value) || 14,
+        mode: container.querySelector("#tb-ms-mode").value,
+      });
+    }
+    redrawMosaic();
+  };
+  msCanvas.addEventListener("pointerup", finishMosaicDrag);
+  msCanvas.addEventListener("pointercancel", finishMosaicDrag);
+
+  container.querySelector("#tb-ms-undo").addEventListener("click", () => {
+    msRects.pop();
+    redrawMosaic();
+  });
+  container.querySelector("#tb-ms-reset").addEventListener("click", () => {
+    msRects.length = 0;
+    redrawMosaic();
+  });
+  container.querySelector("#tb-ms-dl").addEventListener("click", () => {
+    if (!msBaseCanvas || !msFile) return;
+    const fmt = container.querySelector("#tb-ms-fmt").value;
+    const mime = fmt === "webp" ? "image/webp" : fmt === "jpg" ? "image/jpeg" : "image/png";
+    const stem = msFile.name.replace(/\.[^.]+$/, "");
+    msCanvas.toBlob(
+      (blob) => {
+        if (!blob) return showToast("匯出失敗", true);
+        downloadBlob(blob, `${stem}_redacted.${fmt}`);
+        recordLocalSavings(msFile.size);
+        onSavingsUpdate?.();
+        showToast("已下載隱私打碼圖（0% VPS 流量）");
+      },
+      mime,
+      0.92
+    );
+  });
+
+  // === 工具 12：社群比例裁切・IG 3×3 九宮格打包 ZIP・主色調色卡 ===
+  let cgFile = null;
+  let cgBaseCanvas = null;
+  const cgCanvas = container.querySelector("#tb-cg-canvas");
+  const cgCtx = cgCanvas.getContext("2d");
+
+  function getCgCrop() {
+    if (!cgBaseCanvas) return null;
+    const [rw, rh] = container.querySelector("#tb-cg-ratio").value.split(":").map(Number);
+    const ox = Number(container.querySelector("#tb-cg-ox").value) || 0;
+    const oy = Number(container.querySelector("#tb-cg-oy").value) || 0;
+    container.querySelector("#tb-cg-ox-val").textContent = `${ox}%`;
+    container.querySelector("#tb-cg-oy-val").textContent = `${oy}%`;
+    return computeAspectCropRect(cgBaseCanvas.width, cgBaseCanvas.height, rw, rh, ox, oy);
+  }
+
+  function redrawCropPreview() {
+    const rect = getCgCrop();
+    if (!rect || !cgBaseCanvas) return;
+    cgCanvas.width = rect.w;
+    cgCanvas.height = rect.h;
+    cgCtx.drawImage(cgBaseCanvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    container.querySelector("#tb-cg-meta").textContent = `裁切尺寸：${rect.w}×${rect.h}`;
+  }
+
+  container.querySelector("#tb-cg-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const rendered = await renderImageToCanvas(f, { maxDimension: 2400 });
+      cgFile = f;
+      cgBaseCanvas = rendered.canvas;
+      container.querySelector("#tb-cg-wrap").classList.remove("hidden");
+      container.querySelector("#tb-cg-dl").disabled = false;
+      container.querySelector("#tb-cg-zip").disabled = false;
+      redrawCropPreview();
+
+      // 同時抽取品牌主色調 6 色色卡（點擊即複製 HEX）
+      const rgba = cgBaseCanvas.getContext("2d").getImageData(0, 0, cgBaseCanvas.width, cgBaseCanvas.height).data;
+      const palette = extractDominantPaletteFromRgba(rgba, 6);
+      const palBox = container.querySelector("#tb-cg-palette");
+      palBox.innerHTML = palette
+        .map(
+          (c) =>
+            `<button type="button" class="chip-btn" data-copy-hex="${c.hex}" title="點擊複製 ${c.hex}" style="display:inline-flex; align-items:center; gap:6px;">
+              <span style="width:12px; height:12px; border-radius:3px; background:${c.hex}; border:1px solid rgba(0,0,0,0.2);"></span>
+              <span class="mono">${c.hex}</span>
+            </button>`
+        )
+        .join("");
+    } catch (err) {
+      showToast(err.message || "無法載入圖片", true);
+    }
+  });
+
+  container.querySelector("#tb-cg-palette").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-copy-hex]");
+    if (!btn) return;
+    try {
+      await navigator.clipboard.writeText(btn.dataset.copyHex);
+      showToast(`已複製色碼 ${btn.dataset.copyHex}`);
+    } catch {
+      showToast(btn.dataset.copyHex);
+    }
+  });
+
+  ["#tb-cg-ratio", "#tb-cg-ox", "#tb-cg-oy"].forEach((s) =>
+    container.querySelector(s).addEventListener("input", redrawCropPreview)
+  );
+
+  container.querySelector("#tb-cg-dl").addEventListener("click", () => {
+    if (!cgBaseCanvas || !cgFile) return;
+    const stem = cgFile.name.replace(/\.[^.]+$/, "");
+    cgCanvas.toBlob(
+      (blob) => {
+        if (!blob) return showToast("匯出失敗", true);
+        downloadBlob(blob, `${stem}_cropped_${cgCanvas.width}x${cgCanvas.height}.jpg`);
+        recordLocalSavings(cgFile.size);
+        onSavingsUpdate?.();
+        showToast("已下載裁切圖片（零上傳）");
+      },
+      "image/jpeg",
+      0.92
+    );
+  });
+
+  container.querySelector("#tb-cg-zip").addEventListener("click", async () => {
+    if (!cgBaseCanvas || !cgFile) return;
+    const tw = Math.floor(cgCanvas.width / 3);
+    const th = Math.floor(cgCanvas.height / 3);
+    if (tw < 16 || th < 16) return showToast("圖片尺寸過小，無法切分為 3×3 九宮格", true);
+    try {
+      const tileCanvas = document.createElement("canvas");
+      tileCanvas.width = tw;
+      tileCanvas.height = th;
+      const tCtx = tileCanvas.getContext("2d");
+      const entries = [];
+      let idx = 1;
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          tCtx.clearRect(0, 0, tw, th);
+          tCtx.drawImage(cgCanvas, c * tw, r * th, tw, th, 0, 0, tw, th);
+          const blob = await new Promise((res) => tileCanvas.toBlob(res, "image/jpeg", 0.92));
+          if (blob) entries.push({ name: `grid_${idx}_r${r + 1}c${c + 1}.jpg`, blob });
+          idx++;
+        }
+      }
+      const zipBlob = await buildZipStoredBlob(entries);
+      const stem = cgFile.name.replace(/\.[^.]+$/, "");
+      downloadBlob(zipBlob, `${stem}_3x3_grid.zip`);
+      recordLocalSavings(cgFile.size);
+      onSavingsUpdate?.();
+      showToast("已於本地完成 3×3 九宮格切圖並打包 ZIP！");
+    } catch (err) {
+      showToast(err.message || "九宮格打包失敗", true);
+    }
+  });
 }
