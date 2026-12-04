@@ -6,7 +6,8 @@
   <meta name="theme-color" content="#1D4ED8" />
   <title>管理控制台 — 輕匣 LiteBox</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <script src="/static/theme.js?v=1"></script>
 </head>
 <body>
   <!-- 管理員專屬登入閘道 -->
@@ -127,6 +128,7 @@
         <span id="admin-who-badge" class="badge badge-admin hidden">@admin</span>
       </div>
       <div class="storage-group">
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="切換淺色／深色／跟隨系統外觀">外觀：自動</button>
         <a href="/" class="btn btn-ghost btn-sm" style="text-decoration:none;">返回工作台</a>
         <button type="button" id="admin-refresh-btn" class="btn btn-subtle btn-sm">重新整理</button>
         <button type="button" id="admin-logout-btn" class="btn btn-ghost btn-sm">登出</button>

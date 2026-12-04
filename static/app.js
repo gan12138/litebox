@@ -9,6 +9,7 @@ import {
   processAudioJobLocally,
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
+  resetLocalSavings,
 } from "./local-engines.js?v=3";
 
 const FORMAT_CATALOG = {
@@ -116,6 +117,7 @@ const state = {
   uploadingJobs: [], // 點擊開始處理後立刻顯示上傳進度，杜絕大檔上傳期間畫面消失
   localJobs: [],
   serverJobs: [],
+  jobFilter: "all",
   pdfTool: "merge",
   pdfFiles: [],
   pollTimer: null,
@@ -195,9 +197,36 @@ function updateLocalSavingsBadge() {
   const s = getLocalSavings();
   if (s.count > 0) {
     chip.textContent = `已本地處理 ${s.count} 檔 · 省下 VPS ${formatBytes(s.savedBytes)} 流量`;
+    chip.title = "點擊可歸零本機省流統計";
     chip.classList.remove("hidden");
   } else {
     chip.classList.add("hidden");
+  }
+}
+
+const PREFS_STORAGE_KEY = "litebox_prefs_v1";
+function restoreUserPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (typeof p.burnAfter === "boolean" && $("#opt-burn-after")) $("#opt-burn-after").checked = p.burnAfter;
+    if (typeof p.localFirst === "boolean" && $("#opt-local-image")) $("#opt-local-image").checked = p.localFirst;
+  } catch {
+    // ignore storage errors
+  }
+}
+function saveUserPrefs() {
+  try {
+    localStorage.setItem(
+      PREFS_STORAGE_KEY,
+      JSON.stringify({
+        burnAfter: Boolean($("#opt-burn-after")?.checked),
+        localFirst: Boolean($("#opt-local-image")?.checked),
+      })
+    );
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -1144,7 +1173,53 @@ fileInput.addEventListener("change", () => {
   }
 });
 
-$("#opt-local-image").addEventListener("change", () => renderStaging());
+$("#opt-local-image").addEventListener("change", () => {
+  saveUserPrefs();
+  renderStaging();
+});
+$("#opt-burn-after")?.addEventListener("change", saveUserPrefs);
+$("#local-savings-chip")?.addEventListener("click", () => {
+  if (!window.confirm("要歸零此瀏覽器累計的「本地省流」統計嗎？")) return;
+  resetLocalSavings();
+  updateLocalSavingsBadge();
+  showToast("已歸零本地省流統計");
+});
+
+// 全視窗檔案拖曳遮罩（拖曳到視窗任一處放開即可直接加入佇列）
+let globalDragDepth = 0;
+const globalDropOverlay = $("#global-drop-overlay");
+function hasDraggedFiles(e) {
+  return Array.from(e.dataTransfer?.types || []).includes("Files");
+}
+window.addEventListener("dragenter", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  if (state.mode === "toolbox" || state.mode === "pdf-tools") return;
+  e.preventDefault();
+  globalDragDepth++;
+  globalDropOverlay?.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  if (state.mode === "toolbox" || state.mode === "pdf-tools") return;
+  e.preventDefault();
+});
+window.addEventListener("dragleave", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  globalDragDepth = Math.max(0, globalDragDepth - 1);
+  if (globalDragDepth === 0) globalDropOverlay?.classList.add("hidden");
+});
+window.addEventListener("drop", (e) => {
+  if (!hasDraggedFiles(e)) return;
+  globalDragDepth = 0;
+  globalDropOverlay?.classList.add("hidden");
+  if (state.mode === "toolbox" || state.mode === "pdf-tools") return;
+  // 若已由 dropzone 本身處理則避免重複加入
+  if (dropzone.contains(e.target)) return;
+  e.preventDefault();
+  if (e.dataTransfer?.files?.length) {
+    addFilesToStaging(Array.from(e.dataTransfer.files));
+  }
+});
 
 function addFilesToStaging(files) {
   const pol = currentPolicy();
@@ -1944,10 +2019,19 @@ function allCombinedJobs() {
   );
 }
 
+function matchesJobFilter(job, filter) {
+  if (filter === "active") return ["queued", "processing", "uploading", "upload_queued"].includes(job.status);
+  if (filter === "done") return job.status === "done";
+  if (filter === "local") return Boolean(job.isLocal);
+  if (filter === "error") return job.status === "error" || job.status === "cancelled";
+  return true;
+}
+
 function renderJobs() {
   const jobs = allCombinedJobs();
   const listEl = $("#jobs-list");
   const emptyEl = $("#jobs-empty");
+  const filterBar = $("#jobs-filter-bar");
   const doneJobs = jobs.filter((j) => j.status === "done");
 
   $("#jobs-count").textContent = String(jobs.length);
@@ -1957,14 +2041,48 @@ function renderJobs() {
     jobs.filter((j) => !["queued", "processing", "uploading", "upload_queued"].includes(j.status)).length === 0
   );
 
+  if (filterBar) {
+    filterBar.classList.toggle("hidden", jobs.length < 2);
+    const counts = {
+      all: jobs.length,
+      active: jobs.filter((j) => matchesJobFilter(j, "active")).length,
+      done: doneJobs.length,
+      local: jobs.filter((j) => Boolean(j.isLocal)).length,
+      error: jobs.filter((j) => matchesJobFilter(j, "error")).length,
+    };
+    const labels = { all: "全部", active: "進行中", done: "已完成", local: "本地零上傳", error: "失敗／中止" };
+    filterBar.querySelectorAll("[data-job-filter]").forEach((btn) => {
+      const f = btn.dataset.jobFilter;
+      btn.classList.toggle("active", state.jobFilter === f);
+      btn.textContent = counts[f] > 0 ? `${labels[f]} (${counts[f]})` : labels[f];
+    });
+  }
+
   if (jobs.length === 0) {
+    state.jobFilter = "all";
+    emptyEl.textContent = "尚未有處理任務。拖曳任何支援的文件、照片、語音或影片檔到上方即可開始。";
+    emptyEl.classList.remove("hidden");
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const visible = jobs.filter((j) => matchesJobFilter(j, state.jobFilter));
+  if (visible.length === 0) {
+    emptyEl.textContent = "目前篩選條件下沒有任務紀錄。";
     emptyEl.classList.remove("hidden");
     listEl.innerHTML = "";
     return;
   }
   emptyEl.classList.add("hidden");
-  listEl.innerHTML = jobs.map((job) => renderJobCard(job)).join("");
+  listEl.innerHTML = visible.map((job) => renderJobCard(job)).join("");
 }
+
+$("#jobs-filter-bar")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-job-filter]");
+  if (!btn) return;
+  state.jobFilter = btn.dataset.jobFilter || "all";
+  renderJobs();
+});
 
 function renderJobCard(job) {
   const isLocal = Boolean(job.isLocal);
@@ -2562,6 +2680,7 @@ detectClientCapabilities().then((caps) => {
   state.clientCaps = caps;
   renderStaging();
 });
+restoreUserPrefs();
 updateLocalSavingsBadge();
 syncPdfToolUi();
 updateAcceptAttr();

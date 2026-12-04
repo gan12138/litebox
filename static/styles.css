@@ -27,6 +27,65 @@
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
 }
 
+:root[data-theme="dark"] {
+  --bg-canvas: #0b1120;
+  --bg-surface: #111827;
+  --bg-recessed: #1e293b;
+  --bg-hover: #243247;
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --border-crisp: #2b394e;
+  --border-strong: #415572;
+  --accent-cobalt: #60a5fa;
+  --accent-cobalt-hover: #3b82f6;
+  --accent-cobalt-soft: rgba(59, 130, 246, 0.18);
+  --accent-mint: #2dd4bf;
+  --accent-mint-soft: rgba(20, 184, 166, 0.16);
+  --accent-amber: #fbbf24;
+  --accent-amber-soft: rgba(245, 158, 11, 0.16);
+  --accent-red: #f87171;
+  --accent-red-soft: rgba(239, 68, 68, 0.18);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45), 0 6px 18px rgba(0, 0, 0, 0.28);
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] .topbar {
+  background: rgba(17, 24, 39, 0.92);
+}
+
+:root[data-theme="dark"] .btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+:root[data-theme="dark"] .admin-table th,
+:root[data-theme="dark"] .admin-table td {
+  border-bottom-color: var(--border-crisp);
+}
+
+:root[data-theme="dark"] .admin-table tr:hover td {
+  background: rgba(59, 130, 246, 0.08);
+}
+
+:root[data-theme="dark"] .diff-line.add {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+
+:root[data-theme="dark"] .diff-line.del {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+
+:root[data-theme="dark"] .tb-compare-card img {
+  background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 14px 14px;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -1862,6 +1921,77 @@ button:focus-visible, input:focus-visible, select:focus-visible, .dropzone:focus
 .diff-txt {
   min-width: 0;
   flex: 1;
+}
+
+/* === 全視窗拖曳遮罩與工作匣篩選條 === */
+.global-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: none;
+}
+
+.global-drop-card {
+  border: 2px dashed var(--accent-cobalt);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border-radius: var(--radius-lg);
+  padding: 32px 44px;
+  text-align: center;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.28);
+  max-width: 92vw;
+}
+
+.global-drop-card strong {
+  display: block;
+  font-size: 18px;
+  margin-bottom: 6px;
+}
+
+.global-drop-card span {
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.jobs-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.filter-pill {
+  border: 1px solid var(--border-crisp);
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.filter-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.filter-pill.active {
+  background: var(--accent-cobalt-soft);
+  border-color: var(--accent-cobalt);
+  color: var(--accent-cobalt);
+}
+
+#local-savings-chip {
+  cursor: pointer;
 }
 
 /* === 響應式支援（手機 / iPhone Safari）=== */

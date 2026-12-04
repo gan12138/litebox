@@ -216,6 +216,21 @@
   3. **JSC 單元測試與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：新增 `test_js_text_tools_csv_diff_stats_password_and_color` 驗證全部純 JS 演算法，並同步靜態資源版本至 `litebox-shell-v16`。
 - **驗證結果**：JSC 跨語言與靜態測試全數通過（0.59s），所有 JS 模組語法零錯誤。
 
+---
+
+## Stage 13：高質感 UX 升級（CSP 零閃爍深色模式、全視窗拖曳遮罩、偏好持久化與工作匣狀態篩選）
+
+- **時間**：2026-12-05 03:41 (+08:00)
+- **備份分支**：`backup/stage-13-ux-darkmode`
+- **目標**：全面提升前後台日間／夜間操作質感、拖曳便利性與多檔工作流效率，且 100% 維持零外部依賴與嚴格 CSP。
+- **核心變更**：
+  1. **零閃爍三段式深色模式（`static/theme.js`, `static/styles.css`, `static/index.html`, `static/admin.html`）**：採用符合 `script-src 'self'` CSP 的極輕量外部同步腳本，於首幀繪製前即套用 `自動（跟隨系統）／深色／淺色` 主題與 `theme-color`，並精調深色卡片、Diff 視圖與表格對比度（QR 區塊維持白底確保掃描成功率）。
+  2. **全視窗拖曳遮罩（`static/index.html`, `static/app.js`, `static/styles.css`）**：在主工作台任何位置拖入檔案皆會顯示清晰半透明提示遮罩，放開立即入列，並以深度計數器杜絕滑過子元件時閃爍。
+  3. **偏好持久化與本地省流統計管理（`static/app.js`）**：自動記憶「閱後即焚」與「瀏覽器本地優先處理」開關狀態；點擊省流統計徽章可隨時歸零本機紀錄。
+  4. **工作匣多狀態篩選條（`static/index.html`, `static/app.js`）**：2 筆以上任務自動顯示 `全部 / 進行中 / 已完成 / 本地零上傳 / 失敗／中止` 即時篩選計數膠囊。
+  5. **快取版本與 JSC 驗證（`static/sw.js`, `tests/test_client_js_engines.py`）**：將 `theme.js` 納入 JSC 語法自動驗證並同步 PWA 快取至 `litebox-shell-v17`。
+- **驗證結果**：18/18 測試通過（3.98s），全部 JS 模組語法與安全標頭零異常。
+
 
 
 

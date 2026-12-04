@@ -48,7 +48,7 @@ def test_all_static_js_files_have_valid_es_syntax():
         names = [p.name for p in sorted(STATIC_DIR.glob("*.js"))]
         lines = []
         for name in names:
-            if name == "sw.js":
+            if name in ("sw.js", "theme.js"):
                 stmt = f'checkSyntax("{name}");'
             else:
                 stmt = f'checkModuleSyntax(readFile("{name}"));'

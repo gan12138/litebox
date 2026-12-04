@@ -10,9 +10,17 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <script src="/static/theme.js?v=1"></script>
 </head>
 <body>
+  <!-- 全視窗檔案拖放遮罩 -->
+  <div id="global-drop-overlay" class="global-drop-overlay hidden" aria-hidden="true">
+    <div class="global-drop-card">
+      <strong>放開滑鼠即可加入輕匣處理佇列</strong>
+      <span>自動辨識文件・照片・語音・影片，符合條件者優先於瀏覽器本地零上傳處理</span>
+    </div>
+  </div>
   <!-- 登入 / 註冊彈窗 -->
   <div id="auth-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="auth-card">
@@ -266,6 +274,9 @@
           </div>
         </div>
         <span id="ttl-chip" class="ttl-chip mono" title="未下載檔案的自動清除時限">TTL 20m</span>
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" title="切換淺色／深色／跟隨系統外觀">
+          外觀：自動
+        </button>
         <button type="button" id="purge-btn" class="btn btn-ghost btn-sm" title="清除非執行中的暫存檔">
           清空暫存
         </button>
@@ -546,6 +557,13 @@
           <button type="button" id="clear-done-btn" class="btn btn-ghost btn-sm hidden">移除已完成紀錄</button>
         </div>
       </div>
+      <div id="jobs-filter-bar" class="jobs-filter-bar hidden" role="tablist" aria-label="任務狀態篩選">
+        <button type="button" class="filter-pill active" data-job-filter="all">全部</button>
+        <button type="button" class="filter-pill" data-job-filter="active">進行中</button>
+        <button type="button" class="filter-pill" data-job-filter="done">已完成</button>
+        <button type="button" class="filter-pill" data-job-filter="local">本地零上傳</button>
+        <button type="button" class="filter-pill" data-job-filter="error">失敗／中止</button>
+      </div>
       <div id="jobs-empty" class="empty-state">
         尚未有處理任務。拖曳任何支援的文件、照片、語音或影片檔到上方即可開始。
       </div>
@@ -555,6 +573,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=14"></script>
+  <script type="module" src="/static/app.js?v=15"></script>
 </body>
 </html>
