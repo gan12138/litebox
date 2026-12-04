@@ -384,6 +384,20 @@
   4. **前後端整合與實測（`static/index.html`, `static/app.js`, `static/sw.js`, `tests/test_stage23_pdf_v4.py`）**：同步快取至 `litebox-shell-v25`，完整實測書籤 TOC、禁止列印／複製權限位元與雙檔差異報告。
 - **驗證結果**：12/12 測試通過（1.96s）。
 
+---
+
+## Stage 24：結構化繁中 HTML→PDF 排版引擎、PDF/OOXML 壓縮即時進度與智慧省 CPU 封裝
+
+- **時間**：2026-12-05 04:06 (+08:00)
+- **備份分支**：`backup/stage-24-doc-engine-pro`
+- **目標**：全面提升繁中網頁檔轉 PDF 的專業排版品質，並為文件壓縮管線補齊逐頁進度、即時中止與低 CPU 重封裝最佳化。
+- **核心變更**：
+  1. **結構化繁中 HTML → PDF 排版引擎（`app/converters/doc_conv.py`）**：實作 `_HtmlBlockParser` 與 `_render_structured_html_to_pdf`，完整呈現 `<h1>`–`<h3>` 標題層級（含主標題鈷藍底線）、項目符號清單 `<li>`、鈷藍左線引用區塊 `<blockquote>`、`<hr>` 分隔線與帶淡藍表頭＋斑馬紋的 `<table>` 原生格線表格。
+  2. **PDF 與 OOXML 壓縮即時進度＋中止支援（`app/converters/doc_conv.py`）**：於 `_compress_pdf_pymupdf` 與 `_compress_ooxml` 逐頁／逐項更新 `job.progress_pct` / `progress_detail` 並監聽 `job.is_cancelled()`。
+  3. **OOXML 智慧壓縮層級（`app/converters/doc_conv.py`）**：重封裝 `ZipInfo` 時對 XML／文字使用 `DEFLATED level 9`、對已壓縮圖片媒體改用 `ZIP_STORED`，節省 1C1G 無效重複壓縮 CPU。
+  4. **自動化驗證（`tests/test_stage24_doc_engine.py`）**：驗證 HTML 結構向量繪圖與防 XSS 剔除、DOCX 壓縮後體積縮減、ZIP 完整性與分層壓縮類型。
+- **驗證結果**：7/7 測試通過（2.35s）。
+
 
 
 

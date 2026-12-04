@@ -191,15 +191,24 @@ def _compress_pdf_ghostscript(src: Path, dst: Path, gs_setting: str) -> bool:
     return proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
 
 
-def _compress_pdf_pymupdf(src: Path, dst: Path, max_dpi: int, jpeg_q: int) -> None:
-    """純 PyMuPDF 低記憶體 PDF 壓縮：重取樣過大內嵌影像並進行流壓縮與垃圾回收。"""
+def _compress_pdf_pymupdf(
+    src: Path,
+    dst: Path,
+    max_dpi: int,
+    jpeg_q: int,
+    *,
+    job: JobRecord | None = None,
+) -> None:
+    """純 PyMuPDF 低記憶體 PDF 壓縮：重取樣過大內嵌影像並進行流壓縮與垃圾回收（支援即時進度與中止）。"""
     doc = fitz.open(str(src))
     try:
         processed_xrefs: set[int] = set()
-        # 粗估目標像素長邊上限（A4 長邊 11.7 吋 * dpi）
         max_px = max(600, int(11.7 * max_dpi))
+        total_pages = max(1, len(doc))
 
-        for page in doc:
+        for p_idx, page in enumerate(doc):
+            if job and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             for img_info in page.get_images(full=True):
                 xref = img_info[0]
                 smask = img_info[1]
@@ -227,6 +236,9 @@ def _compress_pdf_pymupdf(src: Path, dst: Path, max_dpi: int, jpeg_q: int) -> No
                             page.replace_image(xref, stream=new_bytes)
                 except Exception:
                     continue
+            if job is not None:
+                job.progress_pct = min(92, max(5, int(((p_idx + 1) / total_pages) * 92)))
+                job.progress_detail = f"已掃描壓縮第 {p_idx + 1} / {total_pages} 頁"
 
         doc.save(
             str(dst),
@@ -240,7 +252,13 @@ def _compress_pdf_pymupdf(src: Path, dst: Path, max_dpi: int, jpeg_q: int) -> No
         doc.close()
 
 
-def _compress_pdf(src: Path, dst: Path, preset_key: str) -> tuple[str, str | None]:
+def _compress_pdf(
+    src: Path,
+    dst: Path,
+    preset_key: str,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str | None]:
     cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
     orig_size = src.stat().st_size
 
@@ -252,7 +270,7 @@ def _compress_pdf(src: Path, dst: Path, preset_key: str) -> tuple[str, str | Non
         shutil.move(str(gs_candidate), str(dst))
     else:
         gs_candidate.unlink(missing_ok=True)
-        _compress_pdf_pymupdf(src, dst, cfg["dpi"], cfg["jpeg_q"])
+        _compress_pdf_pymupdf(src, dst, cfg["dpi"], cfg["jpeg_q"], job=job)
 
     # 若原檔已經是極精簡的純文字向量 PDF，壓完反而變大就自動保留較小版本
     if dst.stat().st_size >= orig_size:
@@ -261,23 +279,31 @@ def _compress_pdf(src: Path, dst: Path, preset_key: str) -> tuple[str, str | Non
     return engine, None
 
 
-def _compress_ooxml(src: Path, dst: Path, preset_key: str) -> tuple[str, str | None]:
-    """無損結構壓縮 DOCX/PPTX：內建 ZIP 炸彈與路徑穿越防禦，僅瘦身 word/media 或 ppt/media 內嵌圖片並高壓縮重新封裝。"""
+def _compress_ooxml(
+    src: Path,
+    dst: Path,
+    preset_key: str,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str | None]:
+    """無損結構壓縮 DOCX/PPTX：內建 ZIP 炸彈與路徑穿越防禦，僅瘦身內嵌媒體並以智慧壓縮層級重封裝。"""
     cfg = PDF_COMPRESS_PRESETS.get(preset_key, PDF_COMPRESS_PRESETS["balanced"])
     max_dim = cfg["ooxml_dim"]
     jpeg_q = cfg["ooxml_q"]
     media_compressed = 0
     total_uncompressed = 0
+    already_compressed_exts = {"jpg", "jpeg", "png", "webp", "gif", "mp3", "m4a", "mp4"}
 
     with zipfile.ZipFile(src, "r") as zin:
         infos = zin.infolist()
         if len(infos) > MAX_OOXML_ENTRIES:
             raise ValueError(f"檔案內部結構項目過多（超過 {MAX_OOXML_ENTRIES} 個），為保護伺服器安全已拒絕處理。")
 
-        with zipfile.ZipFile(
-            dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-        ) as zout:
-            for item in infos:
+        total_items = max(1, len(infos))
+        with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+            for idx, item in enumerate(infos):
+                if job and job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
                 norm_member = item.filename.replace("\\", "/")
                 if norm_member.startswith("/") or ".." in norm_member.split("/"):
                     raise ValueError("檔案封裝內含非法路徑（路徑穿越），已攔截處理。")
@@ -323,7 +349,18 @@ def _compress_ooxml(src: Path, dst: Path, preset_key: str) -> tuple[str, str | N
                                 media_compressed += 1
                     except Exception:
                         pass
-                zout.writestr(item, data)
+
+                # 已壓縮影像直接 ZIP_STORED 省去 1C1G 無效 CPU；XML／文字則走最高壓縮等級 9
+                zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                zi.compress_type = (
+                    zipfile.ZIP_STORED
+                    if (is_media and ext in already_compressed_exts)
+                    else zipfile.ZIP_DEFLATED
+                )
+                zout.writestr(zi, data)
+                if job is not None and (idx % 5 == 0 or idx == total_items - 1):
+                    job.progress_pct = min(95, max(5, int(((idx + 1) / total_items) * 95)))
+                    job.progress_detail = f"已處理封裝元件 {idx + 1} / {total_items}"
 
     if dst.stat().st_size >= src.stat().st_size:
         shutil.copy2(src, dst)
@@ -660,6 +697,213 @@ class _HtmlToTextParser(HTMLParser):
         return "\n".join(ln for ln in lines if ln)
 
 
+class _HtmlBlockParser(HTMLParser):
+    """將 HTML 解析為具語意結構的區塊清單（h1-h3 / p / li / blockquote / hr / table），供繁中 PDF 精準排版。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip = 0
+        self.blocks: list[dict[str, Any]] = []
+        self._cur_kind: str | None = None
+        self._buf: list[str] = []
+        self._in_table = False
+        self._cur_table: list[tuple[bool, list[str]]] = []
+        self._cur_row: list[str] = []
+        self._cur_row_is_hdr = False
+        self._in_cell = False
+        self._cell_buf: list[str] = []
+
+    def _flush_text(self) -> None:
+        txt = " ".join("".join(self._buf).split()).strip()
+        if txt:
+            self.blocks.append({"kind": self._cur_kind or "p", "text": txt})
+        self._buf = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "head", "title"):
+            self._skip += 1
+            return
+        if self._skip > 0:
+            return
+        if t == "table":
+            self._flush_text()
+            self._in_table = True
+            self._cur_table = []
+        elif self._in_table and t == "tr":
+            self._cur_row = []
+            self._cur_row_is_hdr = False
+        elif self._in_table and t in ("th", "td"):
+            self._in_cell = True
+            self._cell_buf = []
+            if t == "th":
+                self._cur_row_is_hdr = True
+        elif t == "hr":
+            self._flush_text()
+            self.blocks.append({"kind": "hr"})
+        elif t in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre"):
+            self._flush_text()
+            self._cur_kind = "h3" if t == "h4" else t
+        elif t == "br":
+            if self._in_cell:
+                self._cell_buf.append(" ")
+            else:
+                self._flush_text()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "head", "title"):
+            if self._skip > 0:
+                self._skip -= 1
+            return
+        if self._skip > 0:
+            return
+        if self._in_table and t in ("th", "td") and self._in_cell:
+            self._cur_row.append(" ".join("".join(self._cell_buf).split()).strip())
+            self._in_cell = False
+        elif self._in_table and t == "tr":
+            if self._cur_row:
+                self._cur_table.append((self._cur_row_is_hdr, self._cur_row))
+            self._cur_row = []
+        elif t == "table" and self._in_table:
+            if self._cur_table:
+                self.blocks.append({"kind": "table", "rows": self._cur_table})
+            self._in_table = False
+            self._cur_table = []
+        elif t in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre"):
+            self._flush_text()
+            self._cur_kind = None
+
+    def handle_data(self, data: str) -> None:
+        if self._skip > 0 or not data:
+            return
+        if self._in_cell:
+            self._cell_buf.append(data)
+        else:
+            self._buf.append(data)
+
+    def finish(self) -> list[dict[str, Any]]:
+        self._flush_text()
+        return self.blocks
+
+
+def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
+    """將繁中／多語系 HTML 依標題階層、清單、引用區塊、分隔線與原生表格格線排版為 A4 PDF。"""
+    parser = _HtmlBlockParser()
+    parser.feed(sanitized_html)
+    blocks = parser.finish()
+    if not blocks:
+        _render_lines_to_pdf([("(空白網頁文件)", 11.0)], dst)
+        return
+
+    cjk_font = _detect_cjk_font_file()
+    font_kwargs: dict[str, Any] = {"fontname": "china-t"}
+    if cjk_font and not cjk_font.endswith(".ttc"):
+        font_kwargs = {"fontname": "cjkf", "fontfile": cjk_font}
+
+    page_w, page_h = 595.28, 841.89
+    margin_x = 46.0
+    max_w = page_w - margin_x * 2
+    out_pdf = fitz.open()
+    try:
+        page = out_pdf.new_page(width=page_w, height=page_h)
+        y = 52.0
+
+        def _ensure_space(need_h: float) -> None:
+            nonlocal page, y
+            if y + need_h > page_h - 48.0:
+                page = out_pdf.new_page(width=page_w, height=page_h)
+                y = 52.0
+
+        def _wrap_text(txt: str, fsize: float, avail_w: float) -> list[str]:
+            est = max(12, int(avail_w / (fsize * 0.92)))
+            return [txt[i : i + est] for i in range(0, len(txt), est)] or [txt]
+
+        for blk in blocks:
+            kind = blk["kind"]
+            if kind == "hr":
+                _ensure_space(16.0)
+                page.draw_line((margin_x, y), (page_w - margin_x, y), color=(0.78, 0.82, 0.88), width=0.8)
+                y += 14.0
+                continue
+
+            if kind == "table":
+                trows: list[tuple[bool, list[str]]] = blk["rows"][:200]
+                ncols = max(1, min(10, max(len(r[1]) for r in trows)))
+                col_w = max_w / ncols
+                row_h = 20.0
+                fsize = 9.0
+                max_ch = max(5, int((col_w - 8) / (fsize * 0.78)))
+                y += 4.0
+                for r_i, (is_hdr, cells) in enumerate(trows):
+                    _ensure_space(row_h + 2.0)
+                    fill = (0.91, 0.94, 0.99) if (is_hdr or r_i == 0) else ((0.975, 0.985, 0.995) if r_i % 2 == 1 else (1.0, 1.0, 1.0))
+                    page.draw_rect(fitz.Rect(margin_x, y, margin_x + max_w, y + row_h), color=(0.8, 0.84, 0.9), fill=fill, width=0.5)
+                    for c in range(ncols):
+                        x0 = margin_x + c * col_w
+                        if c > 0:
+                            page.draw_line((x0, y), (x0, y + row_h), color=(0.8, 0.84, 0.9), width=0.5)
+                        val = cells[c] if c < len(cells) else ""
+                        if len(val) > max_ch:
+                            val = val[: max(1, max_ch - 1)] + "…"
+                        if val:
+                            page.insert_text((x0 + 4.0, y + row_h - 6.0), val, fontsize=fsize, color=(0.1, 0.14, 0.2), **font_kwargs)
+                    y += row_h
+                y += 10.0
+                continue
+
+            txt = blk["text"]
+            if kind in ("h1", "h2", "h3"):
+                fsize = 17.5 if kind == "h1" else (14.5 if kind == "h2" else 12.5)
+                y += 6.0 if y > 56.0 else 0.0
+                segs = _wrap_text(txt, fsize, max_w)
+                line_h = fsize * 1.45
+                _ensure_space(line_h * len(segs) + 10.0)
+                for seg in segs:
+                    page.insert_text((margin_x, y + fsize), seg, fontsize=fsize, color=(0.06, 0.12, 0.28), **font_kwargs)
+                    y += line_h
+                if kind == "h1":
+                    page.draw_line((margin_x, y + 2.0), (page_w - margin_x, y + 2.0), color=(0.11, 0.31, 0.85), width=1.1)
+                    y += 8.0
+                else:
+                    y += 4.0
+            elif kind == "blockquote":
+                fsize = 10.5
+                segs = _wrap_text(txt, fsize, max_w - 22.0)
+                line_h = fsize * 1.5
+                box_h = len(segs) * line_h + 10.0
+                _ensure_space(box_h + 6.0)
+                page.draw_rect(fitz.Rect(margin_x, y, margin_x + max_w, y + box_h), fill=(0.95, 0.97, 0.995), width=0)
+                page.draw_rect(fitz.Rect(margin_x, y, margin_x + 3.2, y + box_h), fill=(0.11, 0.31, 0.85), width=0)
+                ty = y + 5.0
+                for seg in segs:
+                    page.insert_text((margin_x + 12.0, ty + fsize), seg, fontsize=fsize, color=(0.24, 0.3, 0.4), **font_kwargs)
+                    ty += line_h
+                y += box_h + 8.0
+            elif kind == "li":
+                fsize = 10.8
+                segs = _wrap_text(f"•  {txt}", fsize, max_w - 14.0)
+                line_h = fsize * 1.5
+                for seg in segs:
+                    _ensure_space(line_h)
+                    page.insert_text((margin_x + 12.0, y + fsize), seg, fontsize=fsize, color=(0.12, 0.16, 0.22), **font_kwargs)
+                    y += line_h
+                y += 3.0
+            else:
+                fsize = 10.8
+                segs = _wrap_text(txt, fsize, max_w)
+                line_h = fsize * 1.52
+                for seg in segs:
+                    _ensure_space(line_h)
+                    page.insert_text((margin_x, y + fsize), seg, fontsize=fsize, color=(0.12, 0.16, 0.22), **font_kwargs)
+                    y += line_h
+                y += 5.0
+
+        out_pdf.save(str(dst), deflate=True)
+    finally:
+        out_pdf.close()
+
+
 def _render_lines_to_pdf(lines: list[tuple[str, float]], dst: Path) -> None:
     out_pdf = fitz.open()
     try:
@@ -882,11 +1126,8 @@ def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
             finally:
                 writer.close()
             return "PyMuPDF HTML Story 引擎", "已安全濾除腳本並排版為 A4 PDF"
-        parser = _HtmlToTextParser()
-        parser.feed(sanitized)
-        lines = [(ln, 11.0) for ln in parser.get_text().splitlines() if ln.strip()]
-        _render_lines_to_pdf(lines, dst)
-        return "PyMuPDF CJK HTML → PDF 引擎", "已以繁體中文字型排版為 A4 PDF"
+        _render_structured_html_to_pdf(sanitized, dst)
+        return "PyMuPDF 繁中結構化 HTML → PDF 引擎", "已保留標題、清單、引用與表格格線並排版為 A4 PDF"
 
     if src_ext == "csv":
         raw_csv = _read_text_smart(src)
@@ -956,9 +1197,9 @@ def process_document(job: JobRecord) -> dict[str, Any]:
         # 1) 同格式壓縮
         elif src_ext == target_ext:
             if src_ext == "pdf":
-                engine_used, note = _compress_pdf(job.input_path, output_path, preset)
+                engine_used, note = _compress_pdf(job.input_path, output_path, preset, job=job)
             elif src_ext in ("docx", "pptx"):
-                engine_used, note = _compress_ooxml(job.input_path, output_path, preset)
+                engine_used, note = _compress_ooxml(job.input_path, output_path, preset, job=job)
             elif src_ext == "doc":
                 mid_docx = work_dir / "mid.docx"
                 mid_comp = work_dir / "mid_comp.docx"
@@ -984,7 +1225,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
         elif target_ext == "pdf":
             pdf_out, engine_used, note = _office_to_pdf(job.input_path, src_ext, work_dir)
             if is_compress or opts.get("compress_output"):
-                comp_engine, comp_note = _compress_pdf(pdf_out, output_path, preset)
+                comp_engine, comp_note = _compress_pdf(pdf_out, output_path, preset, job=job)
                 engine_used = f"{engine_used} + {comp_engine}"
                 note = " · ".join(x for x in (note, comp_note) if x)
             else:
