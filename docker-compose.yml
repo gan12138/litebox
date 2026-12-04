@@ -2,6 +2,7 @@ services:
   litebox:
     build: .
     container_name: litebox
+    init: true
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:8000"

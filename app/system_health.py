@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import gc
 import os
 import resource
@@ -16,6 +17,33 @@ from pathlib import Path
 from typing import Any
 
 APP_START_TIME = time.time()
+_LIBC_MALLOC_TRIM: Any = None
+_LIBC_PROBED = False
+
+
+def trim_process_memory() -> bool:
+    """回收 Python 垃圾並於 Linux glibc 環境呼叫 malloc_trim(0)，把閒置堆積頁面立即歸還作業系統核心。"""
+    global _LIBC_MALLOC_TRIM, _LIBC_PROBED
+    gc.collect()
+    if sys.platform != "linux":
+        return False
+    if not _LIBC_PROBED:
+        _LIBC_PROBED = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            trim_fn = getattr(libc, "malloc_trim", None)
+            if trim_fn is not None:
+                trim_fn.argtypes = [ctypes.c_size_t]
+                trim_fn.restype = ctypes.c_int
+                _LIBC_MALLOC_TRIM = trim_fn
+        except Exception:
+            _LIBC_MALLOC_TRIM = None
+    if _LIBC_MALLOC_TRIM is not None:
+        try:
+            return bool(_LIBC_MALLOC_TRIM(0))
+        except Exception:
+            return False
+    return False
 
 
 def get_process_rss_mb() -> float:
@@ -52,19 +80,37 @@ def _read_int_file(path: Path) -> int | None:
     return None
 
 
-def _get_cgroup_memory() -> tuple[int, int] | None:
-    """於 Docker / 容器內讀取實際 cgroup 記憶體用量與上限（bytes）。"""
-    # cgroup v2
-    cur_v2 = _read_int_file(Path("/sys/fs/cgroup/memory.current"))
-    max_v2 = _read_int_file(Path("/sys/fs/cgroup/memory.max"))
-    if cur_v2 is not None and max_v2 is not None and 0 < max_v2 < (1 << 60):
-        return cur_v2, max_v2
+def _parse_stat_key(path: Path, key: str) -> int:
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == key and parts[1].isdigit():
+                return int(parts[1])
+    except OSError:
+        pass
+    return 0
 
-    # cgroup v1
-    cur_v1 = _read_int_file(Path("/sys/fs/cgroup/memory/memory.usage_in_bytes"))
-    max_v1 = _read_int_file(Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+
+def _get_cgroup_memory(
+    v2_root: Path = Path("/sys/fs/cgroup"),
+    v1_root: Path = Path("/sys/fs/cgroup/memory"),
+) -> tuple[int, int] | None:
+    """於 Docker / 容器內讀取真實 Working-Set 記憶體用量與上限（bytes），扣除可隨時回收的 inactive_file 頁快取以防誤判 503。"""
+    # cgroup v2（比照 Kubernetes memory.working_set_bytes = current - inactive_file）
+    cur_v2 = _read_int_file(v2_root / "memory.current")
+    max_v2 = _read_int_file(v2_root / "memory.max")
+    if cur_v2 is not None and max_v2 is not None and 0 < max_v2 < (1 << 60):
+        inactive = _parse_stat_key(v2_root / "memory.stat", "inactive_file")
+        working = max(0, cur_v2 - inactive)
+        return working, max_v2
+
+    # cgroup v1（working_set = usage_in_bytes - total_inactive_file）
+    cur_v1 = _read_int_file(v1_root / "memory.usage_in_bytes")
+    max_v1 = _read_int_file(v1_root / "memory.limit_in_bytes")
     if cur_v1 is not None and max_v1 is not None and 0 < max_v1 < (1 << 60):
-        return cur_v1, max_v1
+        inactive = _parse_stat_key(v1_root / "memory.stat", "total_inactive_file")
+        working = max(0, cur_v1 - inactive)
+        return working, max_v1
     return None
 
 
@@ -177,8 +223,8 @@ def check_memory_pressure(
     if pct < warn_pct and free_mb >= min_free_mb:
         return True, ""
 
-    # 先嘗試即時回收 Python 記憶體
-    gc.collect()
+    # 先嘗試即時回收 Python 記憶體與 Linux glibc 堆積歸還
+    trim_process_memory()
     snap2 = get_system_health()
     pct2 = snap2.get("memory_pct")
     used2 = snap2.get("memory_used_mb")

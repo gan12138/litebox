@@ -15,6 +15,7 @@ from typing import Any, Callable
 from app.config import Settings, settings as default_settings
 from app.runtime_config import runtime_config
 from app.storage import TempStorageManager, storage_manager as default_storage
+from app.system_health import trim_process_memory
 
 # 優先權數字越小越早執行（priority 模式下：管理員 > 註冊會員 > 訪客）
 ROLE_PRIORITY = {
@@ -723,7 +724,7 @@ class SerialJobQueue:
                 job.finished_at = time.time()
                 job.expires_at = job.finished_at + self._rt().file_ttl_seconds
                 self._current_job_id = None
-                gc.collect()
+                trim_process_memory()
                 self._prune_old_metadata()
 
 

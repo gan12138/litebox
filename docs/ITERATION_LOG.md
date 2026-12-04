@@ -622,6 +622,21 @@
   4. **自動化驗證（`tests/test_stage39_pdf_redaction_and_pii_mask.py`）**：實測 PDF 塗黑後底層 `get_text` 徹底查無敏感字元且記憶體已清空，並於 JSC 驗證 8 類個資與金鑰零洩漏遮蔽。
 - **驗證結果**：13/13 測試通過（1.46s）。
 
+---
+
+## Stage 40：Linux 1C1G Docker 生產記憶體調優（cgroup Working-Set 防誤判 503＋`malloc_trim(0)`＋tini PID 1）
+
+- **時間**：2026-12-05 04:48 (+08:00)
+- **備份分支**：`backup/stage-40-linux-1c1g-memory`
+- **目標**：解決真實 Linux Docker 1C1G VPS 運行時 `inactive_file` 檔案頁快取導致虛報 OOM 503 的風險，強化任務後堆積歸還與容器殭屍回收。
+- **核心變更**：
+  1. **cgroup v2 / v1 Working-Set 精準計算（`app/system_health.py`）**：比照 Kubernetes 記憶體計量公式，在 cgroup v2 扣除 `memory.stat` 的 `inactive_file`、cgroup v1 扣除 `total_inactive_file`，避免上傳大檔後頁快取觸發誤判 503，同時在真實記憶體逼近上限時仍精準保護不 OOM。
+  2. **Linux glibc `malloc_trim(0)` 主動歸還堆積（`app/system_health.py`, `app/queue_manager.py`）**：新增跨平台安全函式 `trim_process_memory()`，於每筆任務結束與記憶體警戒檢查時在 Linux glibc 主動呼叫 `malloc_trim(0)` 釋放閒置 arena 回核心。
+  3. **容器韌性強化（`Dockerfile`, `docker-compose.yml`）**：啟用 `init: true`（tini PID 1 回收孤兒進程），並於 Uvicorn 加上 `--timeout-keep-alive 5 --timeout-graceful-shutdown 10` 加速釋放低併發連線。
+  4. **自動化驗證（`tests/test_stage40_linux_1c1g_memory.py`）**：模擬 cgroup v2/v1 數據驗證 Working-Set 與真假高壓判斷，並驗證 Docker 1C1G 參數完整保留。
+- **驗證結果**：全套 89/89 測試通過（31.91s）。
+
+
 
 
 
