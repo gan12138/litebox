@@ -403,12 +403,54 @@ $("#ov-queue-live").addEventListener("click", async (e) => {
   }
 });
 
+async function loadUsageTrend() {
+  const box = $("#ov-trend-box");
+  if (!box) return;
+  try {
+    const res = await apiFetch("/api/admin/usage/trend?days=7");
+    const rows = res.trend || [];
+    const maxJobs = Math.max(1, ...rows.map((r) => r.server_jobs || 0));
+    box.innerHTML = rows
+      .map((r) => {
+        const pct = Math.round(((r.server_jobs || 0) / maxJobs) * 100);
+        return `
+          <div style="display:grid; grid-template-columns:86px minmax(0, 1fr) auto; align-items:center; gap:10px; font-size:12px;">
+            <span class="mono" style="color:var(--ink-muted);">${escapeHtml(r.day)}</span>
+            <div class="meter-track" style="height:8px;">
+              <div class="meter-fill" style="width:${r.server_jobs > 0 ? Math.max(4, pct) : 0}%;"></div>
+            </div>
+            <span class="mono" style="color:var(--ink-secondary); white-space:nowrap;">${r.server_jobs} 筆 · AI ${r.llm_pages} 頁 · ${formatBytes(r.bytes_uploaded)}</span>
+          </div>`;
+      })
+      .join("");
+  } catch {
+    box.innerHTML = `<div class="empty-state" style="padding:10px;">暫時無法載入近 7 日用量趨勢。</div>`;
+  }
+}
+
 async function loadOverview() {
   const data = await apiFetch("/api/admin/overview");
   state.overview = data;
   renderOverview(data);
   populateSettingsForms(data.settings);
+  await loadUsageTrend();
 }
+
+$("#ov-cfg-reset-btn")?.addEventListener("click", async () => {
+  if (!confirm("確定要將全站動態設定還原為初始預設值嗎？（已儲存的加密 AI API Key 會自動保留）")) return;
+  const btn = $("#ov-cfg-reset-btn");
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/admin/settings/reset-defaults?keep_llm_key=true", { method: "POST" });
+    populateSettingsForms(res.settings);
+    showToast("已還原系統設定至預設值（AI 金鑰已保留）");
+    await loadOverview();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // === 儲存系統設定 / 權限分級 / 預設大模型 ===
 $("#ov-purge-btn").addEventListener("click", async () => {

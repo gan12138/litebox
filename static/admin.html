@@ -230,6 +230,21 @@
           </div>
         </form>
       </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h3>近 7 日用量趨勢與線上熱備份</h3>
+            <span class="count-pill">零額外依賴 · WAL 原子備份</span>
+          </div>
+          <div class="panel-actions">
+            <a id="ov-db-backup-btn" href="/api/admin/db/backup" class="btn btn-subtle btn-sm" style="text-decoration:none;">下載 SQLite 熱備份 (.db)</a>
+            <a id="ov-cfg-export-btn" href="/api/admin/settings/export" class="btn btn-ghost btn-sm" style="text-decoration:none;">匯出設定 (.json)</a>
+            <button type="button" id="ov-cfg-reset-btn" class="btn btn-danger-ghost btn-sm">重設設定為預設值</button>
+          </div>
+        </div>
+        <div id="ov-trend-box" class="file-list"></div>
+      </section>
     </section>
 
     <!-- 2. 訪客與會員限額 -->
@@ -563,6 +578,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/admin.js?v=4"></script>
+  <script type="module" src="/static/admin.js?v=5"></script>
 </body>
 </html>

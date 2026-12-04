@@ -1045,6 +1045,73 @@ class Database:
             finally:
                 conn.close()
 
+    def backup_to_path(self, dst_path: Path) -> Path:
+        """使用 SQLite 原生線上備份 API（WAL 安全、不鎖死主服務）產生一致性熱備份檔案。"""
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            src = self._connect()
+            dst = sqlite3.connect(str(dst_path), timeout=10.0)
+            try:
+                src.backup(dst)
+                dst.commit()
+            finally:
+                dst.close()
+                src.close()
+        return dst_path
+
+    def clear_settings(self, *, keep_secret_keys: bool = True) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if keep_secret_keys:
+                    cur = conn.execute("DELETE FROM system_settings WHERE key != 'llm_api_key'")
+                else:
+                    cur = conn.execute("DELETE FROM system_settings")
+                return cur.rowcount
+            finally:
+                conn.close()
+
+    def get_usage_trend(self, days: int = 7) -> list[dict[str, Any]]:
+        """彙總最近 N 天每日後端任務數、預設 AI 頁數與上傳流量，供管理端趨勢檢視。"""
+        n = max(1, min(30, int(days)))
+        today = datetime.date.today()
+        day_list = [(today - datetime.timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
+        start_day = day_list[0]
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT day,
+                           COALESCE(SUM(server_jobs), 0) AS jobs,
+                           COALESCE(SUM(llm_jobs), 0) AS llm_jobs,
+                           COALESCE(SUM(llm_pages), 0) AS llm_pages,
+                           COALESCE(SUM(bytes_uploaded), 0) AS bytes_uploaded,
+                           COUNT(DISTINCT actor_key) AS active_subjects
+                    FROM daily_usage
+                    WHERE day >= ?
+                    GROUP BY day
+                    """,
+                    (start_day,),
+                ).fetchall()
+            finally:
+                conn.close()
+        by_day = {str(r["day"]): r for r in rows}
+        out: list[dict[str, Any]] = []
+        for d in day_list:
+            r = by_day.get(d)
+            out.append(
+                {
+                    "day": d,
+                    "server_jobs": int(r["jobs"]) if r else 0,
+                    "llm_jobs": int(r["llm_jobs"]) if r else 0,
+                    "llm_pages": int(r["llm_pages"]) if r else 0,
+                    "bytes_uploaded": int(r["bytes_uploaded"]) if r else 0,
+                    "active_subjects": int(r["active_subjects"]) if r else 0,
+                }
+            )
+        return out
+
     # ------------------------------------------------------------------
     # 輕量安全與管理操作審計日誌（自動上限 500 筆，硬碟佔用 < 100 KB）
     # ------------------------------------------------------------------

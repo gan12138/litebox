@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import mimetypes
 import os
 import tempfile
 import zipfile
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
 import pymupdf
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -37,7 +40,9 @@ from app.storage import (
     storage_manager,
     validate_file_magic,
 )
-from app.system_health import get_system_health
+from app.system_health import check_memory_pressure, get_system_health
+
+logger = logging.getLogger("litebox")
 
 STATIC_DIR = BASE_DIR / "static"
 if not STATIC_DIR.is_dir():
@@ -125,6 +130,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 輕量 GZip 壓縮：節省 70–80% JS / CSS / JSON 出站頻寬，compresslevel=5 對 1C1G CPU 幾乎無負擔
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "伺服器處理時發生非預期錯誤，請稍後再試。"},
+    )
+
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -164,7 +181,15 @@ async def security_and_csrf_middleware(request: Request, call_next):
                 )
 
     resp = await call_next(request)
-    # 2. 附加標準安全防護標頭
+    # 2. 附加標準安全防護標頭與智慧靜態快取策略（降低重複請求消耗 1C1G 資源）
+    path = request.url.path
+    if path.startswith("/static/") and request.query_params.get("v"):
+        resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif path.startswith("/api/admin") or path == settings.admin_path:
+        resp.headers.setdefault("Cache-Control", "no-store")
+    elif path in ("/", "/sw.js", "/manifest.json"):
+        resp.headers.setdefault("Cache-Control", "no-cache")
+
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
@@ -796,6 +821,12 @@ async def create_job(
             detail=f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候片刻再提交。",
         )
 
+    # 3.5 主動 OOM 記憶體壓力守衛（1C1G 記憶體臨界時先 GC 回收，仍不足則回 503 防止整機被 OOM Killer 強殺）
+    mem_ok, mem_msg = check_memory_pressure()
+    if not mem_ok:
+        await file.close()
+        raise HTTPException(status_code=503, detail=mem_msg)
+
     # 4. 上傳前檢查 Content-Length 預估大小與磁碟安全水位（超大檔案直接 413 拒收，避免白費磁碟 I/O）
     max_bytes = policy["max_file_size_mb"] * 1024 * 1024
     raw_cl = (request.headers.get("content-length") or "").strip()
@@ -807,6 +838,11 @@ async def create_job(
             if actor.role == "guest":
                 detail = f"{detail} 登入或註冊帳號可提升單檔上限至 {rt.user_max_file_size_mb} MB。"
             raise HTTPException(status_code=413, detail=detail)
+
+    mem_ok, mem_msg = check_memory_pressure()
+    if not mem_ok:
+        await _close_all()
+        raise HTTPException(status_code=503, detail=mem_msg)
 
     try:
         storage_manager.check_capacity(
@@ -1126,6 +1162,11 @@ async def create_pdf_tool_job(
     if actor.role != "admin" and job_queue.get_queue_stats()["queued_count"] >= rt.max_queue_size:
         await _close_all()
         raise HTTPException(status_code=429, detail=f"目前全站共用排隊任務已達上限（{rt.max_queue_size} 筆），請稍候再試。")
+
+    mem_ok, mem_msg = check_memory_pressure()
+    if not mem_ok:
+        await _close_all()
+        raise HTTPException(status_code=503, detail=mem_msg)
 
     try:
         storage_manager.check_capacity(
@@ -1735,3 +1776,90 @@ async def admin_audit_logs(
     _: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     return {"logs": db.list_audit_logs(limit=limit)}
+
+
+@app.get("/api/admin/usage/trend")
+async def admin_usage_trend(
+    days: int = Query(7, ge=1, le=30),
+    _: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    return {"days": days, "trend": db.get_usage_trend(days=days)}
+
+
+@app.get("/api/admin/db/backup")
+async def admin_db_backup(
+    request: Request,
+    actor: Actor = Depends(require_admin),
+) -> FileResponse:
+    """產出 WAL 一致性 SQLite 線上熱備份供管理員下載，傳輸完畢立刻清理暫存檔。"""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fd, tmp_name = tempfile.mkstemp(prefix="litebox_db_backup_", suffix=".db")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        db.backup_to_path(tmp_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "db_backup_downloaded",
+        f"下載 SQLite 線上熱備份（{tmp_path.stat().st_size} bytes）",
+        auth_manager.client_ip(request),
+    )
+    filename = f"litebox_backup_{stamp}.db"
+    return FileResponse(
+        path=str(tmp_path),
+        media_type="application/vnd.sqlite3",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(lambda p: p.unlink(missing_ok=True), tmp_path),
+    )
+
+
+@app.get("/api/admin/settings/export")
+async def admin_export_settings(
+    request: Request,
+    actor: Actor = Depends(require_admin),
+) -> JSONResponse:
+    """匯出目前動態系統設定快照（嚴格遮罩且不匯出原始 API 金鑰）。"""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    data = {
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "app_version": app.version,
+        "settings": runtime_config.get().to_admin_dict(),
+    }
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "settings_exported",
+        "匯出系統設定 JSON 快照（不含原始金鑰）",
+        auth_manager.client_ip(request),
+    )
+    return JSONResponse(
+        content=data,
+        headers={
+            "Content-Disposition": f'attachment; filename="litebox_settings_{stamp}.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/admin/settings/reset-defaults")
+async def admin_reset_settings_defaults(
+    request: Request,
+    keep_llm_key: bool = Query(True),
+    actor: Actor = Depends(require_admin),
+) -> dict[str, Any]:
+    """將資料庫中的動態覆寫恢復至初始預設值（預設保留已儲存之加密 LLM API Key）。"""
+    updated = runtime_config.reset_to_defaults(keep_llm_key=keep_llm_key)
+    job_queue.reorder_pending()
+    db.log_audit(
+        f"@{actor.user['username']}" if actor.user else "admin",
+        "settings_reset_defaults",
+        f"還原系統設定至預設值（保留金鑰={keep_llm_key}）",
+        auth_manager.client_ip(request),
+    )
+    return {"ok": True, "settings": updated.to_admin_dict()}

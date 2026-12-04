@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import gc
 import os
 import resource
 import sys
@@ -152,3 +153,43 @@ def get_system_health() -> dict[str, Any]:
         "uptime_seconds": max(0, int(time.time() - APP_START_TIME)),
         "ocr_isolated": not ("rapidocr" in sys.modules or "onnxruntime" in sys.modules),
     }
+
+
+def check_memory_pressure(
+    *,
+    warn_pct: float = 86.0,
+    critical_pct: float = 95.0,
+    min_free_mb: float = 48.0,
+) -> tuple[bool, str]:
+    """重載任務入列前的 1C1G OOM 主動守衛。
+
+    若容器／系統記憶體偏高先主動觸發 `gc.collect()` 回收 Python 堆積；
+    若回收後仍處於臨界缺口則優雅回絕（由呼叫端回 HTTP 503），避免 Linux OOM Killer 強殺整座容器。
+    """
+    snap = get_system_health()
+    pct = snap.get("memory_pct")
+    used = snap.get("memory_used_mb")
+    limit = snap.get("memory_limit_mb")
+    if pct is None or used is None or not limit:
+        return True, ""
+
+    free_mb = max(0.0, float(limit) - float(used))
+    if pct < warn_pct and free_mb >= min_free_mb:
+        return True, ""
+
+    # 先嘗試即時回收 Python 記憶體
+    gc.collect()
+    snap2 = get_system_health()
+    pct2 = snap2.get("memory_pct")
+    used2 = snap2.get("memory_used_mb")
+    limit2 = snap2.get("memory_limit_mb")
+    if pct2 is None or used2 is None or not limit2:
+        return True, ""
+    free2 = max(0.0, float(limit2) - float(used2))
+    if pct2 >= critical_pct or free2 < min_free_mb:
+        return (
+            False,
+            f"伺服器目前記憶體水位偏高（{pct2:.0f}%，剩餘約 {free2:.0f} MB），"
+            "為避免低配主機發生 OOM 當機已暫緩接收新任務，請稍候數秒或改用瀏覽器本地處理。",
+        )
+    return True, ""

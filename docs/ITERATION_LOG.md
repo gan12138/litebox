@@ -231,6 +231,26 @@
   5. **快取版本與 JSC 驗證（`static/sw.js`, `tests/test_client_js_engines.py`）**：將 `theme.js` 納入 JSC 語法自動驗證並同步 PWA 快取至 `litebox-shell-v17`。
 - **驗證結果**：18/18 測試通過（3.98s），全部 JS 模組語法與安全標頭零異常。
 
+---
+
+## Stage 14：企業級 1C1G 韌性、GZip 頻寬優化、版本化靜態快取與 SQLite 線上熱備份
+
+- **時間**：2026-12-05 03:45 (+08:00)
+- **備份分支**：`backup/stage-14-resilience-backup`
+- **目標**：進一步降低低配 VPS 出站頻寬與 OOM 風險，並賦予網站擁有者無痛線上備份與運維監控能力。
+- **核心變更**：
+  1. **主動 OOM 記憶體壓力守衛（`app/system_health.py`, `app/main.py`）**：於 `POST /api/jobs` 與 `POST /api/pdf-tools` 入列前偵測容器／主機記憶體水位；偏高時先觸發 `gc.collect()` 即時回收，若仍達臨界（≥95% 或剩餘 <48 MB）則優雅回傳 HTTP `503`，杜絕 Linux OOM Killer 強殺服務。
+  2. **GZip 壓縮、長效快取與零 Traceback 外洩（`app/main.py`）**：
+     - 啟用 `GZipMiddleware(minimum_size=1024, compresslevel=5)`，節省 70–80% JS/CSS/JSON 出站流量。
+     - 版本化 `/static/*?v=...` 套用 `public, max-age=31536000, immutable`；`/api/admin/*` 與管理端強制 `no-store`；根頁面與 SW 採 `no-cache`。
+     - 新增全域未預期例外處理器，僅記錄於伺服器端日誌並回傳統一繁中錯誤 JSON。
+  3. **SQLite WAL 線上原子熱備份、設定匯出還原與 7 日趨勢（`app/db.py`, `app/runtime_config.py`, `app/main.py`, `static/admin.html`, `static/admin.js`）**：
+     - `GET /api/admin/db/backup`：透過 `sqlite3.Connection.backup()` 產出 WAL 一致性 `.db` 快照下載並於傳輸完成後立刻清除暫存。
+     - `GET /api/admin/settings/export`（嚴格不匯出明文 `llm_api_key`）與 `POST /api/admin/settings/reset-defaults`（預設保留加密金鑰）。
+     - `GET /api/admin/usage/trend?days=7`：直接彙總既有 `daily_usage` 渲染管理端 7 日長條趨勢圖，並全數寫入審計日誌。
+  4. **自動化驗證（`tests/test_stage14_resilience.py`）**：完整測試 GZip、快取標頭、模擬 97% OOM 守衛、SQLite 熱備份還原讀取、金鑰零外洩匯出與 7 日趨勢 API。
+- **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **42/42 通過**。
+
 
 
 

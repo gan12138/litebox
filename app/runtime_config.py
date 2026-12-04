@@ -406,6 +406,13 @@ class RuntimeConfigManager:
             self._current = self._build_from_db()
             return self._current
 
+    def reset_to_defaults(self, *, keep_llm_key: bool = True) -> RuntimeConfig:
+        """清除資料庫中的動態覆寫並恢復至 .env／內建預設值（預設保留已加密的 LLM API Key）。"""
+        with self._lock:
+            self.db.clear_settings(keep_secret_keys=keep_llm_key)
+            self._current = self._build_from_db()
+            return self._current
+
 
 db = Database(default_settings.db_path, default_settings.app_secret_key)
 runtime_config = RuntimeConfigManager(db, default_settings)
