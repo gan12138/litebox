@@ -1,4 +1,4 @@
-// 輕匣 LiteBox — 零依賴純 JS ISO/IEC 18004 QR Code 編碼器（UTF-8 Byte 模式，ECC M，Version 1–10）
+// 輕匣 LiteBox — 零依賴純 JS ISO/IEC 18004 QR Code 編碼器（UTF-8 Byte 模式，ECC M，Version 1–14）
 
 const ALIGN_COORDS = {
   1: [],
@@ -11,6 +11,10 @@ const ALIGN_COORDS = {
   8: [6, 24, 42],
   9: [6, 26, 46],
   10: [6, 28, 50],
+  11: [6, 30, 54],
+  12: [6, 32, 58],
+  13: [6, 34, 62],
+  14: [6, 26, 46, 66],
 };
 
 // ECC Level M（15% 容錯）：[ecPerBlock, [[blockCount, dataBytes], ...]]
@@ -25,6 +29,10 @@ const VERSION_SPEC_M = {
   8: [22, [[2, 38], [2, 39]]],
   9: [22, [[3, 36], [2, 37]]],
   10: [26, [[4, 43], [1, 44]]],
+  11: [30, [[1, 50], [4, 51]]],
+  12: [22, [[6, 36], [2, 37]]],
+  13: [22, [[8, 37], [1, 38]]],
+  14: [24, [[4, 40], [5, 41]]],
 };
 
 // GF(256) 本原多項式 0x11d 查表
@@ -95,7 +103,7 @@ function bchVersionInfo(ver) {
 }
 
 function chooseVersion(byteLen) {
-  for (let v = 1; v <= 10; v++) {
+  for (let v = 1; v <= 14; v++) {
     const [, groups] = VERSION_SPEC_M[v];
     const totalData = groups.reduce((s, [cnt, d]) => s + cnt * d, 0);
     const countBits = v <= 9 ? 8 : 16;
@@ -103,7 +111,38 @@ function chooseVersion(byteLen) {
     const neededBits = 4 + countBits + byteLen * 8;
     if (neededBits <= totalBits) return { version: v, totalData, countBits };
   }
-  throw new Error("文字內容過長（離線 QR 上限約 213 位元組），請精簡文字或改用短網址。");
+  throw new Error("文字內容過長（離線 QR 上限約 362 位元組），請精簡文字或改用短網址。");
+}
+
+function encodeUtf8Bytes(str) {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(str);
+  }
+  const out = [];
+  for (let i = 0; i < str.length; i++) {
+    let cp = str.codePointAt(i);
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function safeSvgColor(color, fallback) {
+  const s = String(color || "").trim();
+  return /^#[0-9a-fA-F]{3,8}$|^(?:rgb|hsl)a?\([0-9.,%\s/]+\)$|^[a-zA-Z]{3,20}$/.test(s) ? s : fallback;
 }
 
 function buildCodewords(utf8Bytes, version, totalData, countBits) {
@@ -324,6 +363,32 @@ function penaltyScore(modules, size) {
       }
     }
   }
+  // Rule 3: finder-like 1:1:3:1:1 patterns (10111010000 or 00001011101)
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c <= size - 11; c++) {
+      const row = modules[r];
+      if (
+        (row[c] === 1 && row[c + 1] === 0 && row[c + 2] === 1 && row[c + 3] === 1 && row[c + 4] === 1 &&
+          row[c + 5] === 0 && row[c + 6] === 1 && row[c + 7] === 0 && row[c + 8] === 0 && row[c + 9] === 0 && row[c + 10] === 0) ||
+        (row[c] === 0 && row[c + 1] === 0 && row[c + 2] === 0 && row[c + 3] === 0 && row[c + 4] === 1 &&
+          row[c + 5] === 0 && row[c + 6] === 1 && row[c + 7] === 1 && row[c + 8] === 1 && row[c + 9] === 0 && row[c + 10] === 1)
+      ) {
+        score += 40;
+      }
+    }
+  }
+  for (let c = 0; c < size; c++) {
+    for (let r = 0; r <= size - 11; r++) {
+      if (
+        (modules[r][c] === 1 && modules[r + 1][c] === 0 && modules[r + 2][c] === 1 && modules[r + 3][c] === 1 && modules[r + 4][c] === 1 &&
+          modules[r + 5][c] === 0 && modules[r + 6][c] === 1 && modules[r + 7][c] === 0 && modules[r + 8][c] === 0 && modules[r + 9][c] === 0 && modules[r + 10][c] === 0) ||
+        (modules[r][c] === 0 && modules[r + 1][c] === 0 && modules[r + 2][c] === 0 && modules[r + 3][c] === 0 && modules[r + 4][c] === 1 &&
+          modules[r + 5][c] === 0 && modules[r + 6][c] === 1 && modules[r + 7][c] === 1 && modules[r + 8][c] === 1 && modules[r + 9][c] === 0 && modules[r + 10][c] === 1)
+      ) {
+        score += 40;
+      }
+    }
+  }
   // Rule 4: dark ratio balance
   let dark = 0;
   for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) dark += modules[r][c];
@@ -332,9 +397,9 @@ function penaltyScore(modules, size) {
   return score;
 }
 
-/** 將文字編碼為 QR Code 二維矩陣（0/1），回傳 `{ size, version, modules }`。 */
+/** 將文字編碼為 QR Code 二維矩陣（0/1），回傳 `{ size, version, mask, modules }`。 */
 export function encodeQrMatrix(text) {
-  const bytes = new TextEncoder().encode(String(text || ""));
+  const bytes = encodeUtf8Bytes(String(text || ""));
   if (bytes.length === 0) throw new Error("請輸入要產生 QR Code 的內容。");
   const { version, totalData, countBits } = chooseVersion(bytes.length);
   const size = 17 + 4 * version;
@@ -366,6 +431,8 @@ export function encodeQrMatrix(text) {
 }
 
 export function renderQrToSvg(qr, quietZone = 4, fg = "#0f172a", bg = "#ffffff") {
+  const safeFg = safeSvgColor(fg, "#0f172a");
+  const safeBg = safeSvgColor(bg, "#ffffff");
   const dim = qr.size + quietZone * 2;
   const rects = [];
   for (let r = 0; r < qr.size; r++) {
@@ -377,8 +444,8 @@ export function renderQrToSvg(qr, quietZone = 4, fg = "#0f172a", bg = "#ffffff")
   }
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges">` +
-    `<rect width="${dim}" height="${dim}" fill="${bg}"/>` +
-    `<g fill="${fg}">${rects.join("")}</g></svg>`
+    `<rect width="${dim}" height="${dim}" fill="${safeBg}"/>` +
+    `<g fill="${safeFg}">${rects.join("")}</g></svg>`
   );
 }
 

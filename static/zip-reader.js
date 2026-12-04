@@ -7,6 +7,30 @@ const SIG_LFH = 0x04034b50;
 
 const MAX_SAFE_ENTRY_BYTES = 256 * 1024 * 1024;
 const MAX_SAFE_RATIO = 120;
+const RATIO_CHECK_MIN_BYTES = 5 * 1024 * 1024;
+
+// IEEE 802.3 標準 CRC-32 查表（用於驗證 ZIP 抽出資料完整性）
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+/** 計算位元組陣列的標準 IEEE 802.3 CRC-32（無號 32-bit 整數）。 */
+export function computeCrc32(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let crc = 0xffffffff;
+  for (let i = 0; i < arr.length; i++) {
+    crc = CRC32_TABLE[(crc ^ arr[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 
 function decodeUtf8OrLatin1(bytes, isUtf8Flag) {
   if (typeof TextDecoder !== "undefined") {
@@ -25,11 +49,28 @@ function decodeUtf8OrLatin1(bytes, isUtf8Flag) {
   return s;
 }
 
-/** 淨化 ZIP 內部路徑，移除 ../ 與前導斜線，防止匯出檔名異常。 */
+/** 淨化 ZIP 內部路徑，移除 ../、BiDi 偽裝控制字元與跨平台非法檔名字元。 */
 export function safeZipEntryBasename(rawPath) {
-  const clean = String(rawPath || "entry").replace(/\\/g, "/").replace(/\x00/g, "");
+  const clean = String(rawPath || "entry")
+    .replace(/\\/g, "/")
+    // 移除 C0/C1 控制字元與 Unicode BiDi/RTLO 偽裝副檔名控制碼
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
   const parts = clean.split("/").filter((p) => p && p !== "." && p !== "..");
-  return parts[parts.length - 1] || "file.bin";
+  let base = (parts[parts.length - 1] || "")
+    .replace(/[:*?"<>|]/g, "_")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  if (!base || /^\.+$/.test(base)) return "file.bin";
+  if (base.length > 180) {
+    const dot = base.lastIndexOf(".");
+    if (dot > 0 && base.length - dot <= 16) {
+      const ext = base.slice(dot);
+      base = base.slice(0, 180 - ext.length) + ext;
+    } else {
+      base = base.slice(0, 180);
+    }
+  }
+  return base;
 }
 
 /** 解析 ZIP 二進位緩衝區的中央目錄（不立即解壓，毫秒級列出全部項目、壓縮率與風險標記）。 */
@@ -79,6 +120,7 @@ export function inspectZipArchive(arrayBuffer) {
     const extraLen = view.getUint16(ptr + 30, true);
     const commentLen = view.getUint16(ptr + 32, true);
     const localHeaderOff = view.getUint32(ptr + 42, true);
+    if (ptr + 46 + nameLen + extraLen + commentLen > len) break;
 
     const nameBytes = bytes.subarray(ptr + 46, ptr + 46 + nameLen);
     const isUtf8 = Boolean(flags & 0x0800);
@@ -86,7 +128,7 @@ export function inspectZipArchive(arrayBuffer) {
     const isDir = name.endsWith("/");
     const encrypted = Boolean(flags & 0x0001);
     const ratio = compSize > 0 ? uncompSize / compSize : 1;
-    const suspicious = !isDir && (uncompSize > MAX_SAFE_ENTRY_BYTES || (uncompSize > 5 * 1024 * 1024 && ratio > MAX_SAFE_RATIO));
+    const suspicious = !isDir && (uncompSize > MAX_SAFE_ENTRY_BYTES || (uncompSize > RATIO_CHECK_MIN_BYTES && ratio > MAX_SAFE_RATIO));
 
     if (!isDir) {
       totalCompressed += compSize;
@@ -120,11 +162,85 @@ export function inspectZipArchive(arrayBuffer) {
   };
 }
 
-/** 自 ZIP 緩衝區安全解壓單一指定項目，回傳 Uint8Array。 */
-export async function extractZipEntryBytes(arrayBuffer, entry) {
+/**
+ * 以串流方式解壓 deflate-raw，並行寫入與讀取防止超過高水位背壓死鎖，
+ * 並於超過安全位元組上限或異常膨脹比時立即中止（防偽造標頭的 ZIP 炸彈 OOM）。
+ */
+export async function decompressDeflateRawBounded(
+  compressed,
+  {
+    maxBytes = MAX_SAFE_ENTRY_BYTES,
+    compressedBytes = 0,
+    maxRatio = MAX_SAFE_RATIO,
+    ratioMinBytes = RATIO_CHECK_MIN_BYTES,
+    streamFactory = null,
+  } = {}
+) {
+  let ds;
+  if (typeof streamFactory === "function") {
+    ds = streamFactory();
+  } else {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("此瀏覽器不支援原生 DecompressionStream('deflate-raw')，請改用新版 Chrome / Safari / Edge / Firefox。");
+    }
+    ds = new DecompressionStream("deflate-raw");
+  }
+  const writer = ds.writable.getWriter();
+  const reader = ds.readable.getReader();
+
+  // 並行寫入與讀取，避免壓縮資料大於 64 KB 時 writable 背壓與 readable 互鎖
+  const writePromise = (async () => {
+    try {
+      await writer.write(compressed);
+      await writer.close();
+    } catch {
+      // 讀取端中止或串流損毀時由讀取端負責拋錯
+    }
+  })();
+
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel("size-limit-exceeded"); } catch {}
+        try { await writer.abort("size-limit-exceeded"); } catch {}
+        throw new Error("解壓後資料超過瀏覽器安全上限，已即時中止以防壓縮炸彈。");
+      }
+      if (compressedBytes > 0 && total > ratioMinBytes && total / compressedBytes > maxRatio) {
+        try { await reader.cancel("ratio-limit-exceeded"); } catch {}
+        try { await writer.abort("ratio-limit-exceeded"); } catch {}
+        throw new Error("解壓串流膨脹比異常過高，已即時中止以防偽造標頭壓縮炸彈。");
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  await writePromise;
+
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const ch of chunks) {
+    out.set(ch, pos);
+    pos += ch.byteLength;
+  }
+  return out;
+}
+
+/** 自 ZIP 緩衝區安全解壓單一指定項目並校驗 CRC-32，回傳 Uint8Array。 */
+export async function extractZipEntryBytes(arrayBuffer, entry, options = {}) {
   if (!entry || entry.isDir) throw new Error("此項目為資料夾，無檔案內容可解壓。");
   if (entry.encrypted) throw new Error("此 ZIP 項目已加密，瀏覽器免上傳檢視器暫不支援密碼解壓。");
   if (entry.suspicious) throw new Error("偵測到異常膨脹比或超大項目，已阻擋解壓以保護瀏覽器記憶體。");
+
+  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_SAFE_ENTRY_BYTES;
+  const verifyCrc = options.verifyCrc !== false;
 
   const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -139,23 +255,29 @@ export async function extractZipEntryBytes(arrayBuffer, entry) {
   if (dataEnd > bytes.byteLength) throw new Error("ZIP 項目資料區段不完整。");
 
   const compressed = bytes.subarray(dataStart, dataEnd);
+  let out;
   if (entry.method === 0) {
-    return new Uint8Array(compressed);
-  }
-  if (entry.method === 8) {
-    if (typeof DecompressionStream === "undefined") {
-      throw new Error("此瀏覽器不支援原生 DecompressionStream('deflate-raw')，請改用新版 Chrome / Safari / Edge / Firefox。");
+    if (compressed.byteLength > maxBytes) {
+      throw new Error("解壓後資料超過瀏覽器安全上限，已即時中止。");
     }
-    const ds = new DecompressionStream("deflate-raw");
-    const writer = ds.writable.getWriter();
-    writer.write(compressed);
-    writer.close();
-    const ab = await new Response(ds.readable).arrayBuffer();
-    const out = new Uint8Array(ab);
-    if (out.byteLength > MAX_SAFE_ENTRY_BYTES) {
-      throw new Error("解壓後資料超過瀏覽器安全上限，已中止。");
-    }
-    return out;
+    out = new Uint8Array(compressed);
+  } else if (entry.method === 8) {
+    out = await decompressDeflateRawBounded(compressed, {
+      maxBytes,
+      compressedBytes: entry.compressedSize,
+      streamFactory: options.streamFactory,
+    });
+  } else {
+    throw new Error(`不支援的 ZIP 壓縮演算法（method=${entry.method}），僅支援 STORE(0) 與 DEFLATE(8)。`);
   }
-  throw new Error(`不支援的 ZIP 壓縮演算法（method=${entry.method}），僅支援 STORE(0) 與 DEFLATE(8)。`);
+
+  if (verifyCrc && typeof entry.crc32 === "number") {
+    const actualCrc = computeCrc32(out);
+    if (actualCrc !== (entry.crc32 >>> 0)) {
+      throw new Error(
+        `ZIP 項目 CRC-32 校驗失敗（預期 0x${(entry.crc32 >>> 0).toString(16).padStart(8, "0")}，實得 0x${actualCrc.toString(16).padStart(8, "0")}），檔案可能損毀或遭竄改。`
+      );
+    }
+  }
+  return out;
 }

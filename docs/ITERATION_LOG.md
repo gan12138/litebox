@@ -1192,6 +1192,25 @@
   4. **自動化驗證（`tests/test_stage74_pdf_spread_and_margins.py`）**：實測直向封面保留＋橫向跨頁左→右／右→左拆分精準分離文字與頁寬，以及右側筆記欄擴邊後可選文字完好且非範圍頁不受影響。
 - **驗證結果**：19/19 測試通過（2.37s）。
 
+---
+
+## Stage 75：客戶端二進位引擎強化（ZIP 串流解壓防炸彈與 CRC-32 校驗＋離線 QR Code 擴容至 Version 14）
+
+- **時間**：2026-12-05 06:44 (+08:00)
+- **備份分支**：`backup/stage-75-zip-stream-and-qr-v14`
+- **目標**：修補純瀏覽器 ZIP 解壓面對「偽造標頭壓縮炸彈」與大於 64 KB 背壓死鎖的隱患、補上提取期 CRC-32 完整性驗證與 BiDi 偽裝檔名防護，並將零依賴離線 QR Code 編碼器容量一口氣擴充 70%（213 B → 362 B）。
+- **核心變更**：
+  1. **ZIP 串流防炸彈／防背壓死鎖、CRC-32 與 BiDi 淨化（`static/zip-reader.js?v=2`）**：
+     - 新增 `decompressDeflateRawBounded()` 採並行寫入＋逐塊 `reader.read()`，徹底根除超過內部緩衝區高水位時的 TransformStream 死鎖，且一旦串流輸出超過 `MAX_SAFE_ENTRY_BYTES` 或偽造標頭膨脹比超標即刻 `reader.cancel()`＋`writer.abort()`，不等整份載入 RAM；
+     - 新增標準 IEEE 802.3 `computeCrc32()` 並於 `extractZipEntryBytes()` 自動校驗 STORE／DEFLATE 抽出資料，即時攔截損毀或竄改檔案；
+     - 強化 `safeZipEntryBasename()` 剝除 Unicode BiDi/RTLO（`\u202e` 等副檔名偽裝控制碼）、C0/C1 控制字元與 Windows 非法字元，並為中央目錄讀取補上嚴格邊界檢查。
+  2. **離線 QR Code Version 11–14 擴容（+70%）與掃描強化（`static/qr.js?v=2`）**：
+     - 完整擴充 ISO/IEC 18004 ECC Level M 對齊圖樣與 Reed-Solomon 分塊規格至 Version 14（`73×73`，上限自 213 位元組提升至 **362 UTF-8 位元組**，長 Wi-Fi / vCard / UTM 連結皆可零上傳生成）；
+     - 補上 ISO 18004 遮罩評分 Rule 3（避開資料區類定位圖樣提升高密度條碼掃描率）、無 `TextEncoder` 環境的純 JS UTF-8 編碼後備，以及 `renderQrToSvg()` 顏色屬性防注入消毒。
+  3. **快取版本同步（`static/toolbox.js?v=32`, `static/app.js?v=53`, `static/index.html`, `static/sw.js`）**：同步升級至 `litebox-shell-v56`。
+  4. **自動化驗證（`tests/test_stage75_zip_stream_and_qr_v14.py`）**：實測 `computeCrc32` 與 Python `zlib.crc32` 逐位一致、1-bit 竄改攔截、RTLO 檔名剝除、串流炸彈第 3 塊立即中止，並以獨立純 Python ISO/IEC 18004 解碼器對 JS 產出的 V1／V7／V10／V11／V12／V13／V14 QR 矩陣逐塊驗算全部 Reed-Solomon 症候群全為 0 且還原原始 UTF-8 中文與 Emoji 100% 無誤。
+- **驗證結果**：25/25 測試通過（1.66s）。
+
 
 
 

@@ -36,7 +36,7 @@ import {
   renderImageToCanvas,
   renderSvgFileToCanvas,
 } from "./local-engines.js?v=19";
-import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
+import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   buildFaviconKitMeta,
   buildStandaloneMarkdownHtml,
@@ -75,7 +75,7 @@ import {
   shiftSubtitles,
   smartJoinPdfLineBreaks,
 } from "./text-tools.js?v=15";
-import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
+import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
   return String(s ?? "")
