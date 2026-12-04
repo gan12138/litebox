@@ -5,6 +5,7 @@ import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
   captureVideoFrameLocally,
+  clampCanvasDimensions,
   computeAspectCropRect,
   computeAutoTrimBounds,
   computeCollageLayout,
@@ -24,10 +25,11 @@ import {
   pixelateRgbaRect,
   processAudioToWavLocally,
   recordLocalSavings,
+  releaseCanvas,
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=12";
+} from "./local-engines.js?v=13";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -1250,29 +1252,45 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           for (const f of bundleFiles) bmps.push(await decodeImageBitmapSafe(f));
           const maxW = Math.min(2000, Math.max(...bmps.map((b) => b.width)));
           const gap = 8;
-          const dims = bmps.map((b) => {
+          const rawDims = bmps.map((b) => {
             const sc = b.width > maxW ? maxW / b.width : 1;
             return { w: Math.round(b.width * sc), h: Math.round(b.height * sc) };
           });
-          const totalH = dims.reduce((s, d, i) => s + d.h + (i > 0 ? gap : 0), 0);
+          const rawTotalH = rawDims.reduce((s, d, i) => s + d.h + (i > 0 ? gap : 0), 0);
+          // 行動端／Safari 16MP 面積與 16384 高度防爆保護
+          const clamped = clampCanvasDimensions(maxW, rawTotalH, 0);
+          const scOut = clamped.scale;
+          const outW = clamped.width;
+          const outGap = Math.max(0, Math.round(gap * scOut));
+          const dims = rawDims.map((d) => ({
+            w: Math.max(1, Math.round(d.w * scOut)),
+            h: Math.max(1, Math.round(d.h * scOut)),
+          }));
+          const outH = dims.reduce((s, d, i) => s + d.h + (i > 0 ? outGap : 0), 0);
           const canvas = document.createElement("canvas");
-          canvas.width = maxW;
-          canvas.height = totalH;
-          const ctx = canvas.getContext("2d");
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, maxW, totalH);
-          let y = 0;
-          bmps.forEach((b, i) => {
-            const x = Math.floor((maxW - dims[i].w) / 2);
-            ctx.drawImage(b, x, y, dims[i].w, dims[i].h);
-            y += dims[i].h + gap;
-          });
-          const isPng = mode === "stitch-png";
-          const blob = await new Promise((res) => canvas.toBlob(res, isPng ? "image/png" : "image/jpeg", 0.88));
-          downloadBlob(blob, `LiteBox_拼接長圖.${isPng ? "png" : "jpg"}`);
-          recordLocalSavings(totalBytes);
-          onSavingsUpdate?.();
-          showToast(`已於本地拼接 ${bundleFiles.length} 張長圖（${maxW}×${totalH}，零上傳）`);
+          canvas.width = outW;
+          canvas.height = outH;
+          try {
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, outW, outH);
+            let y = 0;
+            bmps.forEach((b, i) => {
+              const x = Math.floor((outW - dims[i].w) / 2);
+              ctx.drawImage(b, x, y, dims[i].w, dims[i].h);
+              y += dims[i].h + outGap;
+            });
+            const isPng = mode === "stitch-png";
+            const blob = await new Promise((res) => canvas.toBlob(res, isPng ? "image/png" : "image/jpeg", 0.88));
+            if (!blob) throw new Error("瀏覽器畫布記憶體不足，請減少張數或改輸出 PDF");
+            downloadBlob(blob, `LiteBox_拼接長圖.${isPng ? "png" : "jpg"}`);
+            recordLocalSavings(totalBytes);
+            onSavingsUpdate?.();
+            const safeNote = clamped.cappedBySafeLimit ? "・已套用安全像素上限" : "";
+            showToast(`已於本地拼接 ${bundleFiles.length} 張長圖（${outW}×${outH}${safeNote}，零上傳）`);
+          } finally {
+            releaseCanvas(canvas);
+          }
         } finally {
           bmps.forEach((b) => b.close());
         }
@@ -2270,17 +2288,24 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         c.width = outW;
         c.height = outH;
         const ctx = c.getContext("2d", { willReadFrequently: true });
-        for (let i = 0; i < gifImageFiles.length; i++) {
-          inputBytes += gifImageFiles[i].size;
-          const bmp = await decodeImageBitmapSafe(gifImageFiles[i]);
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, outW, outH);
-          const sc = Math.min(outW / bmp.width, outH / bmp.height);
-          const dw = bmp.width * sc;
-          const dh = bmp.height * sc;
-          ctx.drawImage(bmp, (outW - dw) / 2, (outH - dh) / 2, dw, dh);
-          bmp.close?.();
-          frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs });
+        try {
+          for (let i = 0; i < gifImageFiles.length; i++) {
+            inputBytes += gifImageFiles[i].size;
+            const bmp = await decodeImageBitmapSafe(gifImageFiles[i]);
+            try {
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, outW, outH);
+              const sc = Math.min(outW / bmp.width, outH / bmp.height);
+              const dw = bmp.width * sc;
+              const dh = bmp.height * sc;
+              ctx.drawImage(bmp, (outW - dw) / 2, (outH - dh) / 2, dw, dh);
+              frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs });
+            } finally {
+              bmp.close?.();
+            }
+          }
+        } finally {
+          releaseCanvas(c);
         }
       } else if (gifVideoFile) {
         inputBytes = gifVideoFile.size;
@@ -2304,15 +2329,19 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
           c.height = outH;
           const ctx = c.getContext("2d", { willReadFrequently: true });
           const stepDelay = Math.round((dur * 1000) / frameCount);
-          for (let i = 0; i < frameCount; i++) {
-            const t = Math.min(Math.max(0, (i / frameCount) * dur), Math.max(0, (video.duration || dur) - 0.05));
-            await new Promise((res) => {
-              video.onseeked = res;
-              video.currentTime = t;
-            });
-            ctx.drawImage(video, 0, 0, outW, outH);
-            frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs: stepDelay });
-            gifStatus.textContent = `本地抽幀中 ${i + 1} / ${frameCount}…`;
+          try {
+            for (let i = 0; i < frameCount; i++) {
+              const t = Math.min(Math.max(0, (i / frameCount) * dur), Math.max(0, (video.duration || dur) - 0.05));
+              await new Promise((res) => {
+                video.onseeked = res;
+                video.currentTime = t;
+              });
+              ctx.drawImage(video, 0, 0, outW, outH);
+              frames.push({ rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, outW, outH).data), delayMs: stepDelay });
+              gifStatus.textContent = `本地抽幀中 ${i + 1} / ${frameCount}…`;
+            }
+          } finally {
+            releaseCanvas(c);
           }
         } finally {
           URL.revokeObjectURL(url);
@@ -3014,18 +3043,20 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   collageInput.addEventListener("change", async () => {
     const files = [...(collageInput.files || [])].slice(0, 4);
     if (!files.length) return;
+    const decoded = [];
     try {
-      collageEntries.forEach((e) => e.bitmap?.close?.());
-      collageEntries = [];
       for (const f of files) {
         const bitmap = await decodeImageBitmapSafe(f);
-        collageEntries.push({ bitmap, name: f.name, size: f.size });
+        decoded.push({ bitmap, name: f.name, size: f.size });
       }
+      collageEntries.forEach((e) => e.bitmap?.close?.());
+      collageEntries = decoded;
       // 依照片張數智慧預選最適版型
       if (collageEntries.length === 2 && collageLayoutSel.value === "2x2") collageLayoutSel.value = "2x1";
       else if (collageEntries.length === 3 && collageLayoutSel.value === "2x2") collageLayoutSel.value = "3x1";
       renderCollagePreview();
     } catch (err) {
+      decoded.forEach((e) => e.bitmap?.close?.());
       showToast(err.message || "讀取照片失敗", true);
     }
     collageInput.value = "";

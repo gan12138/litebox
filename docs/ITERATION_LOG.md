@@ -739,5 +739,20 @@
   5. **自動化壓測驗證（`tests/test_stage46_deep_edge_cases.py`）**：涵蓋 RTL 偽裝、損毀 PDF/PNG/DOCX 零路徑外洩、加密 PDF 阻擋與帶密碼合併、全透明空白簽名攔截、極端尺寸／色彩模式（`1×1`、`2000×4`、`P+tRNS`、`CMYK`）與靜音影片變速＋翻轉＋裁切。
 - **驗證結果**：全套 117/117 測試通過（32.92s）。
 
+---
+
+## Stage 47：前端本地引擎防爆記憶體與 iOS Safari 16MP 畫布防閃退保護
+
+- **時間**：2026-12-05 05:15 (+08:00)
+- **備份分支**：`backup/stage-47-client-memory-safari-guard`
+- **目標**：杜絕行動端（特別是 iPhone Safari 16.7 MP 畫布天花板）在處理 48MP 照片、多張超長截圖拼接或批次轉檔時的空白輸出與 GPU 記憶體洩漏閃退。
+- **核心變更**：
+  1. **16MP 面積＋16384 單邊雙重安全上限（`static/local-engines.js`）**：新增零 DOM 純函式 `clampCanvasDimensions()` 與 `releaseCanvas()`，自動等比縮放超規畫布並於結果備註標示；於 `renderImageToCanvas`、`processImageLocally`、`buildImagesPdfBlob`、`encodeCanvasToTargetKb`、`encodeCanvasToIco` 與去白邊替換路徑全面以 `try...finally { releaseCanvas(...) }` 即時歸零釋放暫存 GPU 緩衝。
+  2. **百寶箱長圖拼接／GIF／拼圖韌性升級（`static/toolbox.js`）**：長圖拼接套用安全像素與高度上限（防止 10 張長截圖超過 32,767 px 導致 `toBlob` 回傳 `null`），並為 GIF 多圖／影片抽幀與拼圖解碼補齊中途異常的 `ImageBitmap.close()` 與 `releaseCanvas()` 釋放。
+  3. **快取版本同步（`static/sw.js`, `static/index.html`, `static/app.js`）**：同步升級至 `litebox-shell-v40`（`app.js?v=38`, `local-engines.js?v=13`, `toolbox.js?v=21`）。
+  4. **自動化驗證（`tests/test_stage47_client_memory_and_safari_guard.py`）**：透過 JSC 實測 48MP 照片與 `2000×40000` 超長拼接縮放精準度、`releaseCanvas` 歸零行為，並新增全站 10 份 JS 模組永久語法防呆檢查。
+- **驗證結果**：17/17 測試通過（1.45s）。
+
+
 
 

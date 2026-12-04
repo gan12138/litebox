@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=12";
+} from "./local-engines.js?v=13";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1093,7 +1093,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=20");
+        const mod = await import("./toolbox.js?v=21");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,

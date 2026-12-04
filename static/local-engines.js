@@ -12,6 +12,62 @@ const AUDIO_PRESET_LOCAL = {
 
 const SAVINGS_KEY = "litebox_local_savings_v1";
 
+/** 行動端瀏覽器（特別是 iOS Safari 16.7 MP）安全畫布上限，避免 48MP 照片或超長拼接導致空白或閃退。 */
+export const MAX_SAFE_CANVAS_PIXELS = 16_000_000;
+export const MAX_SAFE_CANVAS_EDGE = 16384;
+
+/** 計算安全畫布尺寸（同時尊重使用者 maxDim、像素總面積與單邊長度上限，純函式零 DOM）。 */
+export function clampCanvasDimensions(
+  rawW,
+  rawH,
+  maxDim = 0,
+  maxPixels = MAX_SAFE_CANVAS_PIXELS,
+  maxEdge = MAX_SAFE_CANVAS_EDGE
+) {
+  const origW = Math.max(1, Math.round(Number(rawW) || 1));
+  const origH = Math.max(1, Math.round(Number(rawH) || 1));
+  let w = origW;
+  let h = origH;
+  const dimLimit = Math.max(0, Math.round(Number(maxDim) || 0));
+  if (dimLimit > 0 && Math.max(w, h) > dimLimit) {
+    const sc = dimLimit / Math.max(w, h);
+    w = Math.max(1, Math.round(w * sc));
+    h = Math.max(1, Math.round(h * sc));
+  }
+  let cappedBySafeLimit = false;
+  const edgeLimit = Math.max(64, Math.round(Number(maxEdge) || MAX_SAFE_CANVAS_EDGE));
+  if (Math.max(w, h) > edgeLimit) {
+    const sc = edgeLimit / Math.max(w, h);
+    w = Math.max(1, Math.round(w * sc));
+    h = Math.max(1, Math.round(h * sc));
+    cappedBySafeLimit = true;
+  }
+  const pxLimit = Math.max(4096, Math.round(Number(maxPixels) || MAX_SAFE_CANVAS_PIXELS));
+  if (w * h > pxLimit) {
+    const sc = Math.sqrt(pxLimit / (w * h));
+    w = Math.max(1, Math.floor(w * sc));
+    h = Math.max(1, Math.floor(h * sc));
+    cappedBySafeLimit = true;
+  }
+  return {
+    width: w,
+    height: h,
+    cappedBySafeLimit,
+    scale: Math.min(w / origW, h / origH),
+  };
+}
+
+/** 立即歸零暫存 Canvas 尺寸以釋放瀏覽器 GPU／Backing Store 記憶體，防止行動端批次轉檔爆記憶體。 */
+export function releaseCanvas(canvas) {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // ignore
+  }
+}
+
 let _capsPromise = null;
 
 /** 探測目前瀏覽器原生的離線編解碼能力（僅檢測一次並快取）。 */
@@ -182,18 +238,23 @@ export async function encodeCanvasToIco(srcCanvas) {
     const sq = document.createElement("canvas");
     sq.width = side;
     sq.height = side;
-    const sctx = sq.getContext("2d");
-    sctx.imageSmoothingEnabled = true;
-    sctx.imageSmoothingQuality = "high";
+    let pngBlob = null;
+    try {
+      const sctx = sq.getContext("2d");
+      sctx.imageSmoothingEnabled = true;
+      sctx.imageSmoothingQuality = "high";
 
-    const scale = Math.min(side / srcCanvas.width, side / srcCanvas.height);
-    const dw = Math.max(1, Math.round(srcCanvas.width * scale));
-    const dh = Math.max(1, Math.round(srcCanvas.height * scale));
-    const dx = Math.floor((side - dw) / 2);
-    const dy = Math.floor((side - dh) / 2);
-    sctx.drawImage(srcCanvas, dx, dy, dw, dh);
+      const scale = Math.min(side / srcCanvas.width, side / srcCanvas.height);
+      const dw = Math.max(1, Math.round(srcCanvas.width * scale));
+      const dh = Math.max(1, Math.round(srcCanvas.height * scale));
+      const dx = Math.floor((side - dw) / 2);
+      const dy = Math.floor((side - dh) / 2);
+      sctx.drawImage(srcCanvas, dx, dy, dw, dh);
 
-    const pngBlob = await new Promise((resolve) => sq.toBlob(resolve, "image/png"));
+      pngBlob = await new Promise((resolve) => sq.toBlob(resolve, "image/png"));
+    } finally {
+      releaseCanvas(sq);
+    }
     if (!pngBlob) continue;
     const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
     frames.push({ side, bytes: pngBytes });
@@ -245,17 +306,15 @@ export async function buildImagesPdfBlob(imageEntries, options = {}) {
 
     if (!jpegBytes) {
       let canvas = entry.canvas;
+      let ownedCanvas = false;
       if (!canvas && entry.file) {
         const bmp = await decodeImageBitmapSafe(entry.file);
         try {
-          let w = bmp.width;
-          let h = bmp.height;
-          if (maxDim > 0 && Math.max(w, h) > maxDim) {
-            const sc = maxDim / Math.max(w, h);
-            w = Math.max(1, Math.round(w * sc));
-            h = Math.max(1, Math.round(h * sc));
-          }
+          const clamped = clampCanvasDimensions(bmp.width, bmp.height, maxDim);
+          const w = clamped.width;
+          const h = clamped.height;
           canvas = document.createElement("canvas");
+          ownedCanvas = true;
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
@@ -269,7 +328,12 @@ export async function buildImagesPdfBlob(imageEntries, options = {}) {
       if (!canvas) continue;
       pxW = canvas.width;
       pxH = canvas.height;
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", jpegQuality));
+      let blob = null;
+      try {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", jpegQuality));
+      } finally {
+        if (ownedCanvas) releaseCanvas(canvas);
+      }
       if (!blob) continue;
       jpegBytes = new Uint8Array(await blob.arrayBuffer());
     }
@@ -837,15 +901,11 @@ export async function renderImageToCanvas(file, options = {}) {
   try {
     const rotate = ((Number(options.rotateDeg) || 0) % 360 + 360) % 360;
     const swapWH = rotate === 90 || rotate === 270;
-    let w = swapWH ? bitmap.height : bitmap.width;
-    let h = swapWH ? bitmap.width : bitmap.height;
-
-    const maxDim = Number(options.maxDim) || 0;
-    if (maxDim > 0 && Math.max(w, h) > maxDim) {
-      const scale = maxDim / Math.max(w, h);
-      w = Math.max(1, Math.round(w * scale));
-      h = Math.max(1, Math.round(h * scale));
-    }
+    const rawW = swapWH ? bitmap.height : bitmap.width;
+    const rawH = swapWH ? bitmap.width : bitmap.height;
+    const clamped = clampCanvasDimensions(rawW, rawH, Number(options.maxDim) || 0);
+    const w = clamped.width;
+    const h = clamped.height;
 
     const canvas = document.createElement("canvas");
     canvas.width = w;
@@ -885,6 +945,7 @@ export async function renderImageToCanvas(file, options = {}) {
         tc.width = b.w;
         tc.height = b.h;
         tc.getContext("2d").drawImage(finalCanvas, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+        releaseCanvas(finalCanvas);
         finalCanvas = tc;
         finalW = b.w;
         finalH = b.h;
@@ -906,6 +967,7 @@ export async function renderImageToCanvas(file, options = {}) {
       origWidth: bitmap.width,
       origHeight: bitmap.height,
       trimmed,
+      cappedBySafeLimit: clamped.cappedBySafeLimit,
     };
   } finally {
     bitmap.close();
@@ -965,88 +1027,94 @@ export async function processImageLocally(item, caps, helpers = {}) {
     watermarkText: item.watermarkText || "",
   });
 
-  const { canvas, width: w, height: h, trimmed: wasTrimmed } = rendered;
+  const { canvas, width: w, height: h, trimmed: wasTrimmed, cappedBySafeLimit } = rendered;
   let blob = null;
   let engineLabel = "瀏覽器 Canvas（本地零上傳）";
   const notes = [];
 
   const targetKb = Math.max(0, Math.min(20480, Number(item.targetKb) || 0));
 
-  if (targetExt === "jpg") {
-    if (targetKb > 0) {
-      const res = await encodeCanvasToTargetKb(canvas, "image/jpeg", targetKb);
-      if (!res) return null;
-      blob = res.blob;
-      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
-      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
-    } else {
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-      if (!blob || blob.type !== "image/jpeg") return null;
-    }
-  } else if (targetExt === "webp") {
-    if (!caps?.canvasWebp) return null;
-    if (targetKb > 0) {
-      const res = await encodeCanvasToTargetKb(canvas, "image/webp", targetKb);
-      if (!res) return null;
-      blob = res.blob;
-      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
-      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
-    } else {
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
-      if (!blob || blob.type !== "image/webp") return null;
-    }
-  } else if (targetExt === "avif") {
-    if (!caps?.canvasAvif) return null;
-    if (targetKb > 0) {
-      const res = await encodeCanvasToTargetKb(canvas, "image/avif", targetKb);
-      if (!res) return null;
-      blob = res.blob;
-      notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
-      if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
-    } else {
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/avif", quality));
-      if (!blob || blob.type !== "image/avif") return null;
-    }
-    engineLabel = "瀏覽器原生 AVIF（本地零上傳）";
-  } else if (targetExt === "png") {
-    const losslessBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!losslessBlob || losslessBlob.type !== "image/png") return null;
-    blob = losslessBlob;
-
-    // 壓縮模式或省空間等級自動在瀏覽器端執行 Median-Cut 256/128 色調色盤量化並取最小檔
-    const wantQuant = item.action === "compress" || item.preset === "small" || item.preset === "balanced";
-    if (wantQuant && caps?.compressionStream) {
-      const colors = item.preset === "small" ? 128 : 256;
-      try {
-        const qBlob = await encodeCanvasToPng8(canvas, colors);
-        if (qBlob && qBlob.size < blob.size) {
-          blob = qBlob;
-          engineLabel = "瀏覽器 PNG8 智慧調色盤（本地零上傳）";
-          notes.push(`已於本地套用 ${colors} 色調色盤瘦身`);
-        }
-      } catch {
-        // 退回標準 PNG
+  try {
+    if (targetExt === "jpg") {
+      if (targetKb > 0) {
+        const res = await encodeCanvasToTargetKb(canvas, "image/jpeg", targetKb);
+        if (!res) return null;
+        blob = res.blob;
+        notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+        if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+      } else {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+        if (!blob || blob.type !== "image/jpeg") return null;
       }
+    } else if (targetExt === "webp") {
+      if (!caps?.canvasWebp) return null;
+      if (targetKb > 0) {
+        const res = await encodeCanvasToTargetKb(canvas, "image/webp", targetKb);
+        if (!res) return null;
+        blob = res.blob;
+        notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+        if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+      } else {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+        if (!blob || blob.type !== "image/webp") return null;
+      }
+    } else if (targetExt === "avif") {
+      if (!caps?.canvasAvif) return null;
+      if (targetKb > 0) {
+        const res = await encodeCanvasToTargetKb(canvas, "image/avif", targetKb);
+        if (!res) return null;
+        blob = res.blob;
+        notes.push(`本地精準控量 ≤ ${targetKb} KB（實測 ${(blob.size / 1024).toFixed(1)} KB · Q${Math.round(res.quality * 100)}）`);
+        if (res.resized) notes.push(`自動微縮至 ${res.resized.w}×${res.resized.h}`);
+      } else {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/avif", quality));
+        if (!blob || blob.type !== "image/avif") return null;
+      }
+      engineLabel = "瀏覽器原生 AVIF（本地零上傳）";
+    } else if (targetExt === "png") {
+      const losslessBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!losslessBlob || losslessBlob.type !== "image/png") return null;
+      blob = losslessBlob;
+
+      // 壓縮模式或省空間等級自動在瀏覽器端執行 Median-Cut 256/128 色調色盤量化並取最小檔
+      const wantQuant = item.action === "compress" || item.preset === "small" || item.preset === "balanced";
+      if (wantQuant && caps?.compressionStream) {
+        const colors = item.preset === "small" ? 128 : 256;
+        try {
+          const qBlob = await encodeCanvasToPng8(canvas, colors);
+          if (qBlob && qBlob.size < blob.size) {
+            blob = qBlob;
+            engineLabel = "瀏覽器 PNG8 智慧調色盤（本地零上傳）";
+            notes.push(`已於本地套用 ${colors} 色調色盤瘦身`);
+          }
+        } catch {
+          // 退回標準 PNG
+        }
+      }
+    } else if (targetExt === "bmp") {
+      blob = encodeCanvasToBmp(canvas);
+      engineLabel = "瀏覽器 BMP 編碼器（本地零上傳）";
+    } else if (targetExt === "gif") {
+      if (typeof helpers.encodeFramesToGifBlob !== "function") return null;
+      const rgba = canvas.getContext("2d").getImageData(0, 0, w, h).data;
+      blob = helpers.encodeFramesToGifBlob([{ rgba }], { width: w, height: h, dither: true });
+      engineLabel = "瀏覽器 GIF89a LZW 編碼器（本地零上傳）";
+    } else if (targetExt === "ico") {
+      blob = await encodeCanvasToIco(canvas);
+      engineLabel = "瀏覽器多尺寸 ICO 編碼器（本地零上傳）";
+      notes.push("已產生多尺寸透明正方形 ICO");
+    } else if (targetExt === "pdf") {
+      blob = await buildImagesPdfBlob([{ canvas }], { pageMode: "a4", quality });
+      engineLabel = "瀏覽器 PDF 產生器（本地零上傳）";
+      notes.push("已封裝為標準 A4 PDF");
+    } else {
+      return null;
     }
-  } else if (targetExt === "bmp") {
-    blob = encodeCanvasToBmp(canvas);
-    engineLabel = "瀏覽器 BMP 編碼器（本地零上傳）";
-  } else if (targetExt === "gif") {
-    if (typeof helpers.encodeFramesToGifBlob !== "function") return null;
-    const rgba = canvas.getContext("2d").getImageData(0, 0, w, h).data;
-    blob = helpers.encodeFramesToGifBlob([{ rgba }], { width: w, height: h, dither: true });
-    engineLabel = "瀏覽器 GIF89a LZW 編碼器（本地零上傳）";
-  } else if (targetExt === "ico") {
-    blob = await encodeCanvasToIco(canvas);
-    engineLabel = "瀏覽器多尺寸 ICO 編碼器（本地零上傳）";
-    notes.push("已產生多尺寸透明正方形 ICO");
-  } else if (targetExt === "pdf") {
-    blob = await buildImagesPdfBlob([{ canvas }], { pageMode: "a4", quality });
-    engineLabel = "瀏覽器 PDF 產生器（本地零上傳）";
-    notes.push("已封裝為標準 A4 PDF");
-  } else {
-    return null;
+  } finally {
+    releaseCanvas(canvas);
   }
+
+  if (cappedBySafeLimit) notes.push(`已自動套用行動端 16MP 安全像素上限 (${w}×${h})`);
 
   // 若為單純壓縮且無旋轉／縮放／浮水印／去白邊／掃描增強／目標 KB 限制，結果反而大於原檔則直接保留原檔
   if (
@@ -1708,34 +1776,39 @@ export async function encodeCanvasToTargetKb(canvas, mime, targetKb) {
     return { blob: fitBlob, quality: fitQ, resized: null };
   }
 
-  // 若最低畫質仍超標，進行最多 4 次 0.78x 溫和縮圖
+  // 若最低畫質仍超標，進行最多 4 次 0.78x 溫和縮圖，並即時釋放每步暫存畫布避免記憶體堆疊
   let cur = canvas;
   let resized = null;
-  for (let step = 0; step < 4; step++) {
-    const nw = Math.max(240, Math.round(cur.width * 0.78));
-    const nh = Math.max(240, Math.round(cur.height * 0.78));
-    if (nw >= cur.width && nh >= cur.height) break;
-    const next = document.createElement("canvas");
-    next.width = nw;
-    next.height = nh;
-    const ctx = next.getContext("2d");
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(cur, 0, 0, nw, nh);
-    cur = next;
-    resized = { w: nw, h: nh };
+  try {
+    for (let step = 0; step < 4; step++) {
+      const nw = Math.max(240, Math.round(cur.width * 0.78));
+      const nh = Math.max(240, Math.round(cur.height * 0.78));
+      if (nw >= cur.width && nh >= cur.height) break;
+      const next = document.createElement("canvas");
+      next.width = nw;
+      next.height = nh;
+      const ctx = next.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(cur, 0, 0, nw, nh);
+      if (cur !== canvas) releaseCanvas(cur);
+      cur = next;
+      resized = { w: nw, h: nh };
 
-    for (const qTry of [0.64, 0.42, 0.24]) {
-      const b = await encode(cur, qTry);
-      if (!b) continue;
-      if (b.size < bestBlob.size) {
-        bestBlob = b;
-        bestQ = qTry;
-      }
-      if (b.size <= targetBytes) {
-        return { blob: b, quality: qTry, resized };
+      for (const qTry of [0.64, 0.42, 0.24]) {
+        const b = await encode(cur, qTry);
+        if (!b) continue;
+        if (b.size < bestBlob.size) {
+          bestBlob = b;
+          bestQ = qTry;
+        }
+        if (b.size <= targetBytes) {
+          return { blob: b, quality: qTry, resized };
+        }
       }
     }
+  } finally {
+    if (cur !== canvas) releaseCanvas(cur);
   }
 
   return { blob: bestBlob, quality: bestQ, resized };
