@@ -1296,6 +1296,25 @@
   4. **自動化驗證（`tests/test_stage80_storage_magic_and_checkpoint.py`）**：完成全套 `pytest` 210/210＋Stage 80 新增 3 項安全回歸（合計 213 項）與 `litebox check`/`doctor`/`stats` 全綠驗證。
 - **驗證結果**：10/10 測試通過（1.95s），全站冷啟動 RSS 維持 **44.8 MB**（OCR 100% 隔離）。
 
+---
+
+## Stage 81：擴大客戶端零算力分流（純 JS OOXML `.DOCX` 引擎、Big5 智慧解碼、HTML 安全精簡與剪輯區間分鏡）
+
+- **時間**：2026-12-05 07:01 (+08:00)
+- **備份分支**：`backup/stage-81-client-docx-and-offload`
+- **目標**：將主工作台高頻的 `.TXT → .DOCX` 與 `.CSV → .DOCX` 轉換徹底下放客戶端瀏覽器執行（0% VPS CPU／零上傳／免扣每日次數），同步修復臺灣 Big5 編碼檔案於瀏覽器端亂碼與 HTML 本地壓縮效能，並放寬影片 3×3 分鏡海報支援剪輯區間。
+- **核心變更**：
+  1. **純 JS 零依賴 OOXML Word（`.docx`）封裝引擎（`static/local-engines.js?v=20`, `static/app.js?v=56`）**：
+     - 抽出支援保留內部斜線路徑的同步 `buildZipStoredBytes()`，並實作 `buildDocxBytesFromText()` 與 `buildDocxBytesFromCsv()`（內建 RFC 4180 CSV 解析器與非法 XML 1.0 控制字元淨化）；
+     - 完整遵循 ISO/IEC 29500 WordprocessingML 規範（含 `word/styles.xml` 繁中字型預設、`A4` 版面與 `<w:tblGrid>` 格線定義——跨語言 `python-docx` 測試即時捕獲並補齊 `<w:tblGrid>` 必備節點），讓 `≤ 4 MB` 的 `TXT`/`CSV` 轉 `.docx` 於 5 毫秒內在瀏覽器直接完成。
+  2. **臺灣 Big5／GB18030／UTF-16 智慧編碼解碼與 HTML 安全精簡（`static/local-engines.js`）**：
+     - 新增 `decodeTextBytesSmart()` 自動依序嘗試 UTF-16 BOM → UTF-8 (fatal) → Big5 (fatal) → GB18030 (fatal)，解決原 `file.text()` 導致臺灣 Excel Big5 `.csv` 變亂碼問題，並補齊無 `TextDecoder` 環境之純 JS UTF-8 解碼後備；
+     - 新增 `minifyHtmlSafe()` 於本地壓縮 `.html` 時以安全佔位符保護 `<pre>`/`<script>`/`<style>`/`<textarea>` 原樣不動，同時移除註解與冗餘空白。
+  3. **影片 3×3 分鏡縮圖海報支援本地剪輯區間（`static/local-engines.js`, `static/app.js`）**：擴充 `computeStoryboardTimestamps(dur, count, startSec, endSec)`，即使指定了影片剪輯起迄時間，轉 3×3 `.JPG` 分鏡海報依然 100% 走瀏覽器本地執行。
+  4. **快取版本同步（`static/toolbox.js?v=34`, `static/index.html`, `static/sw.js`）**：升級至 `litebox-shell-v60`。
+  5. **跨語言自動化驗證（`tests/test_stage81_client_docx_and_offload.py`）**：於 JSC 生成原始 `.docx` 位元組並跨語言交由 Python `python-docx` 實地開啟驗收繁中段落、XML 特殊字元／控制字元淨化與原生 Word 3×3 表格，同步驗證 HTML 安全精簡與剪輯區間分鏡時間戳。
+- **驗證結果**：22/22 測試通過（1.58s）。
+
 
 
 

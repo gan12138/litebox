@@ -15,7 +15,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=19";
+} from "./local-engines.js?v=20";
 import {
   applyQuickScenarioPreset,
   copyTextSafe,
@@ -332,6 +332,9 @@ function canRunInBrowser(item) {
     const tgt = item.action === "compress" ? item.normExt : item.target;
     if (item.normExt === "html" && tgt === "txt") return true;
     if (item.normExt === "csv" && tgt === "txt") return true;
+    if ((item.normExt === "txt" || item.normExt === "csv") && tgt === "docx" && item.file.size <= 4 * 1024 * 1024) {
+      return true;
+    }
     if (item.action === "compress" && ["txt", "csv", "html"].includes(item.normExt)) return true;
     return false;
   }
@@ -343,10 +346,9 @@ function canRunInBrowser(item) {
       Number(item.videoRotate || 0) !== 0 ||
       Boolean(item.videoAspect) ||
       Boolean(item.videoFlip);
-    const hasTrim = Boolean((item.trimStart || "").trim() || (item.trimEnd || "").trim());
 
-    // 1) 影片 → 3×3 分鏡縮圖海報（.JPG）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
-    if (item.action === "convert" && tgt === "jpg" && !hasSpatialEdits && !hasTrim) {
+    // 1) 影片 → 3×3 分鏡縮圖海報（.JPG，含剪輯區間）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
+    if (item.action === "convert" && tgt === "jpg" && !hasSpatialEdits) {
       return true;
     }
     // 2) 影片 → 提取音軌（.WAV，≤ 80 MB）：直接於瀏覽器 Web Audio 原生解碼音軌！
@@ -1147,7 +1149,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=33");
+        const mod = await import("./toolbox.js?v=34");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1868,7 +1870,11 @@ async function processItemLocally(item) {
     const tgt = item.action === "compress" ? item.normExt : item.target;
     if (item.action === "convert" && tgt === "jpg") {
       const qMap = { high: 0.92, balanced: 0.86, small: 0.76, tiny: 0.72, remux: 0.86 };
-      const res = await createVideoStoryboardLocally(item.file, { quality: qMap[item.preset] || 0.86 });
+      const res = await createVideoStoryboardLocally(item.file, {
+        quality: qMap[item.preset] || 0.86,
+        startSec: parseClientTimecodeSec(item.trimStart) || 0,
+        endSec: parseClientTimecodeSec(item.trimEnd) || 0,
+      });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}_storyboard.jpg`;
       const blobUrl = URL.createObjectURL(res.blob);

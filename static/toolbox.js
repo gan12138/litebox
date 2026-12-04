@@ -35,7 +35,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=19";
+} from "./local-engines.js?v=20";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   buildCssGradient,

@@ -465,16 +465,31 @@ export function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-// === 純 JS 瀏覽器端免壓縮 ZIP_STORED 批次打包器（支援 UTF-8 繁中檔名，0% VPS 流量） ===
-export async function buildZipStoredBlob(entries) {
-  // entries: Array<{ name: string, blob?: Blob, bytes?: Uint8Array }>
-  const enc = new TextEncoder();
+function _utf8Bytes(str) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(String(str));
+  const s = String(str);
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    let cp = s.codePointAt(i);
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) out.push(cp);
+    else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+  }
+  return new Uint8Array(out);
+}
+
+/** 純 JS 同步 ZIP_STORED 位元組建構器（可選擇保留內部斜線路徑以封裝標準 OOXML .docx）。 */
+export function buildZipStoredBytes(entries, { preservePaths = false } = {}) {
   const seen = new Map();
   const prepared = [];
 
   for (const ent of entries) {
-    const rawBytes = ent.bytes ? ent.bytes : new Uint8Array(await ent.blob.arrayBuffer());
-    const origName = (ent.name || "file").replace(/[\\/]+/g, "_");
+    const rawBytes = ent.bytes instanceof Uint8Array ? ent.bytes : new Uint8Array(ent.bytes || []);
+    const origName = preservePaths
+      ? String(ent.name || "file").replace(/\\+/g, "/").replace(/^\/+/, "")
+      : String(ent.name || "file").replace(/[\\/]+/g, "_");
     const key = origName.toLowerCase();
     let finalName = origName;
     if (seen.has(key)) {
@@ -486,7 +501,7 @@ export async function buildZipStoredBlob(entries) {
       seen.set(key, 1);
     }
     prepared.push({
-      nameBytes: enc.encode(finalName),
+      nameBytes: _utf8Bytes(finalName),
       data: rawBytes,
       crc: crc32(rawBytes),
     });
@@ -500,15 +515,14 @@ export async function buildZipStoredBlob(entries) {
     const nLen = item.nameBytes.length;
     const dLen = item.data.length;
 
-    // Local file header (30 bytes + filename)
     const lh = new Uint8Array(30 + nLen);
     const lv = new DataView(lh.buffer);
-    lv.setUint32(0, 0x04034b50, true); // signature
-    lv.setUint16(4, 20, true); // version needed 2.0
-    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
-    lv.setUint16(8, 0, true); // method = 0 (STORE)
-    lv.setUint16(10, 0, true); // mod time
-    lv.setUint16(12, 0x5421, true); // mod date
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
     lv.setUint32(14, item.crc, true);
     lv.setUint32(18, dLen, true);
     lv.setUint32(22, dLen, true);
@@ -516,7 +530,6 @@ export async function buildZipStoredBlob(entries) {
     lv.setUint16(28, 0, true);
     lh.set(item.nameBytes, 30);
 
-    // Central directory header (46 bytes + filename)
     const ch = new Uint8Array(46 + nLen);
     const cv = new DataView(ch.buffer);
     cv.setUint32(0, 0x02014b50, true);
@@ -543,14 +556,9 @@ export async function buildZipStoredBlob(entries) {
     offset += lh.length + dLen;
   }
 
-  const cdOffset = offset;
   let cdSize = 0;
-  for (const ch of cdParts) {
-    parts.push(ch);
-    cdSize += ch.length;
-  }
+  for (const ch of cdParts) cdSize += ch.length;
 
-  // End of central directory (22 bytes)
   const eocd = new Uint8Array(22);
   const ev = new DataView(eocd.buffer);
   ev.setUint32(0, 0x06054b50, true);
@@ -559,11 +567,33 @@ export async function buildZipStoredBlob(entries) {
   ev.setUint16(8, prepared.length, true);
   ev.setUint16(10, prepared.length, true);
   ev.setUint32(12, cdSize, true);
-  ev.setUint32(16, cdOffset, true);
+  ev.setUint32(16, offset, true);
   ev.setUint16(20, 0, true);
-  parts.push(eocd);
 
-  return new Blob(parts, { type: "application/zip" });
+  const totalLen = offset + cdSize + 22;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.length;
+  }
+  for (const ch of cdParts) {
+    out.set(ch, pos);
+    pos += ch.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
+// === 純 JS 瀏覽器端免壓縮 ZIP_STORED 批次打包器（支援 UTF-8 繁中檔名，0% VPS 流量） ===
+export async function buildZipStoredBlob(entries) {
+  // entries: Array<{ name: string, blob?: Blob, bytes?: Uint8Array }>
+  const materialized = [];
+  for (const ent of entries) {
+    const rawBytes = ent.bytes ? ent.bytes : new Uint8Array(await ent.blob.arrayBuffer());
+    materialized.push({ name: ent.name, bytes: rawBytes });
+  }
+  return new Blob([buildZipStoredBytes(materialized, { preservePaths: false })], { type: "application/zip" });
 }
 
 // === 純 JS Median-Cut 索引色 PNG8 調色盤壓縮器（搭配原生 CompressionStream zlib，省 50–75% 體積） ===
@@ -2270,7 +2300,223 @@ export function removeBackgroundRgba(rgba, width, height, opts = {}) {
   return { clearedPixels, totalPixels };
 }
 
-// === 純 JS 零算力文字／HTML／CSV 本地轉換引擎（0% VPS CPU，零 DOM 可測試） ===
+// === 純 JS 零算力文字／HTML／CSV／OOXML DOCX 本地轉換引擎（0% VPS CPU，零 DOM 可測試） ===
+function _decodeUtf8Fallback(bytes) {
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+      const b1 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      const b3 = bytes[i++];
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      out += String.fromCodePoint(cp);
+    } else {
+      out += "\uFFFD";
+    }
+  }
+  return out.replace(/^\uFEFF/, "");
+}
+
+export function decodeTextBytesSmart(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input || []);
+  if (bytes.length === 0) return "";
+  if (typeof TextDecoder === "undefined") {
+    return _decodeUtf8Fallback(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    try { return new TextDecoder("utf-16le").decode(bytes); } catch {}
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try { return new TextDecoder("utf-16be").decode(bytes); } catch {}
+  }
+  for (const enc of ["utf-8", "big5", "gb18030"]) {
+    try {
+      return new TextDecoder(enc, { fatal: true }).decode(bytes).replace(/^\uFEFF/, "");
+    } catch {
+      // 換下一個編碼嘗試
+    }
+  }
+  return new TextDecoder("utf-8").decode(bytes).replace(/^\uFEFF/, "");
+}
+
+export function minifyHtmlSafe(htmlText) {
+  const raw = String(htmlText || "");
+  const saved = [];
+  let s = raw.replace(/<(pre|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => {
+    const idx = saved.length;
+    saved.push(m);
+    return `\uE000PRE${idx}\uE001`;
+  });
+  s = s
+    .replace(/<!--(?!\[if)[\s\S]*?-->/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/>\s+</g, "><")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+  return s.replace(/\uE000PRE(\d+)\uE001/g, (_, idx) => saved[Number(idx)] ?? "");
+}
+
+function _xmlEscapeClean(text) {
+  return String(text ?? "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function _packOoxmlDocxBytes(bodyXml) {
+  const contentTypes =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    "</Types>";
+
+  const rels =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    "</Relationships>";
+
+  const docRels =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    "</Relationships>";
+
+  const stylesXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr>' +
+    '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' +
+    '<w:sz w:val="22"/><w:szCs w:val="22"/>' +
+    "</w:rPr></w:rPrDefault></w:docDefaults>" +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    "</w:styles>";
+
+  const documentXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    bodyXml +
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>' +
+    "</w:body></w:document>";
+
+  return buildZipStoredBytes(
+    [
+      { name: "[Content_Types].xml", bytes: _utf8Bytes(contentTypes) },
+      { name: "_rels/.rels", bytes: _utf8Bytes(rels) },
+      { name: "word/_rels/document.xml.rels", bytes: _utf8Bytes(docRels) },
+      { name: "word/styles.xml", bytes: _utf8Bytes(stylesXml) },
+      { name: "word/document.xml", bytes: _utf8Bytes(documentXml) },
+    ],
+    { preservePaths: true }
+  );
+}
+
+/** 純 JS RFC 4180 CSV 解析器（支援引號逗號、跳脫雙引號與換行），供 CSV → DOCX 零算力轉檔使用。 */
+export function parseCsvRowsForDocx(csvText, maxRows = 500, maxCols = 20) {
+  const s = String(csvText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      if (row.length < maxCols) row.push(field);
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && s[i + 1] === "\n") i++;
+      if (row.length < maxCols) row.push(field);
+      field = "";
+      if (row.some((c) => c.trim() !== "")) rows.push(row);
+      row = [];
+      if (rows.length >= maxRows) break;
+    } else {
+      field += ch;
+    }
+  }
+  if ((field.length > 0 || row.length > 0) && rows.length < maxRows) {
+    if (row.length < maxCols) row.push(field);
+    if (row.some((c) => c.trim() !== "")) rows.push(row);
+  }
+  return rows;
+}
+
+/** 純 JS 將純文字轉成 100% 標準 OOXML .docx 位元組（0% VPS CPU）。 */
+export function buildDocxBytesFromText(rawText) {
+  const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n").slice(0, 10000);
+  const paras = lines.map((ln) => {
+    const clean = _xmlEscapeClean(ln);
+    if (!clean) return "<w:p/>";
+    return `<w:p><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">${clean}</w:t></w:r></w:p>`;
+  });
+  return _packOoxmlDocxBytes(paras.join(""));
+}
+
+/** 純 JS 將 CSV 轉成含原生表頭底色與細格線的標準 OOXML .docx 位元組（0% VPS CPU）。 */
+export function buildDocxBytesFromCsv(csvText) {
+  const rows = parseCsvRowsForDocx(csvText, 500, 20);
+  if (rows.length === 0) return buildDocxBytesFromText(csvText);
+  const colCount = Math.max(1, ...rows.map((r) => r.length));
+  const colWidthDxa = Math.max(800, Math.floor(9026 / colCount));
+  const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colWidthDxa}"/>`.repeat(colCount)}</w:tblGrid>`;
+  const tblPr =
+    '<w:tblPr><w:tblW w:w="5000" w:type="pct"/>' +
+    '<w:tblBorders>' +
+    '<w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>' +
+    "</w:tblBorders>" +
+    '<w:tblCellMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>' +
+    "</w:tblPr>";
+
+  const trList = rows.map((r, rIdx) => {
+    const isHdr = rIdx === 0;
+    const cells = [];
+    for (let c = 0; c < colCount; c++) {
+      const val = _xmlEscapeClean(r[c] ?? "");
+      const shd = isHdr ? '<w:shd w:val="clear" w:color="auto" w:fill="E8F0FE"/>' : "";
+      const rPr = isHdr ? "<w:rPr><w:b/></w:rPr>" : "";
+      cells.push(`<w:tc><w:tcPr><w:tcW w:w="${colWidthDxa}" w:type="dxa"/>${shd}</w:tcPr><w:p><w:r>${rPr}<w:t xml:space="preserve">${val}</w:t></w:r></w:p></w:tc>`);
+    }
+    return `<w:tr>${isHdr ? "<w:trPr><w:tblHeader/></w:trPr>" : ""}${cells.join("")}</w:tr>`;
+  });
+  return _packOoxmlDocxBytes(`<w:tbl>${tblPr}${tblGrid}${trList.join("")}</w:tbl><w:p/>`);
+}
+
 export function extractPlainTextFromHtml(htmlText) {
   let s = String(htmlText || "");
   s = s.replace(/<!--[\s\S]*?-->/g, "");
@@ -2322,29 +2568,43 @@ export function normalizeTextDocument(rawText) {
 
 export async function processTextDocumentLocally(item) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
-  const raw = await item.file.text();
-  let outputText = "";
-  let mime = "text/plain;charset=utf-8";
+  const rawBytes = new Uint8Array(await item.file.arrayBuffer());
+  const raw = decodeTextBytesSmart(rawBytes);
+  let outBlob = null;
   let engineLabel = "瀏覽器純文字精簡引擎（本地零上傳）";
   let note = "已於本地正規化 UTF-8 並清除多餘空白 · 零上傳不扣額度";
 
-  if (item.normExt === "html" && targetExt === "txt") {
-    outputText = extractPlainTextFromHtml(raw);
+  const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+  if (item.normExt === "txt" && targetExt === "docx") {
+    const docxBytes = buildDocxBytesFromText(raw);
+    outBlob = new Blob([docxBytes], { type: DOCX_MIME });
+    engineLabel = "瀏覽器純 JS OOXML Word 引擎（本地零上傳）";
+    note = "已於瀏覽器原生成立繁中友善 Word (.DOCX) · 零上傳不扣額度";
+  } else if (item.normExt === "csv" && targetExt === "docx") {
+    const docxBytes = buildDocxBytesFromCsv(raw);
+    outBlob = new Blob([docxBytes], { type: DOCX_MIME });
+    engineLabel = "瀏覽器純 JS CSV → Word 表格引擎（本地零上傳）";
+    note = "已自動辨識編碼並產出帶表頭樣式 Word 表格 (.DOCX) · 零上傳不扣額度";
+  } else if (item.normExt === "html" && targetExt === "txt") {
+    outBlob = new Blob([extractPlainTextFromHtml(raw)], { type: "text/plain;charset=utf-8" });
     engineLabel = "瀏覽器 HTML → 純文字提取（本地零上傳）";
     note = "已於瀏覽器移除標籤與腳本並保留段落結構 · 零上傳不扣額度";
   } else if (item.normExt === "csv" && targetExt === "txt") {
-    outputText = normalizeTextDocument(raw);
+    outBlob = new Blob([normalizeTextDocument(raw)], { type: "text/plain;charset=utf-8" });
     engineLabel = "瀏覽器 CSV → 純文字轉換（本地零上傳）";
-    note = "已於瀏覽器轉換為純文字 UTF-8 · 零上傳不扣額度";
-  } else if (item.action === "compress" && ["txt", "csv", "html"].includes(item.normExt)) {
-    outputText = normalizeTextDocument(raw);
-    if (item.normExt === "csv") mime = "text/csv;charset=utf-8";
-    else if (item.normExt === "html") mime = "text/html;charset=utf-8";
+    note = "已自動辨識 UTF-8/Big5 並轉為純文字 · 零上傳不扣額度";
+  } else if (item.action === "compress" && item.normExt === "html") {
+    outBlob = new Blob([minifyHtmlSafe(raw)], { type: "text/html;charset=utf-8" });
+    engineLabel = "瀏覽器 HTML 安全精簡引擎（本地零上傳）";
+    note = "已安全移除註解與冗餘空白（完整保留 pre/script/style）· 零上傳不扣額度";
+  } else if (item.action === "compress" && ["txt", "csv"].includes(item.normExt)) {
+    const mime = item.normExt === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8";
+    outBlob = new Blob([normalizeTextDocument(raw)], { type: mime });
   } else {
     return null;
   }
 
-  let outBlob = new Blob([outputText], { type: mime });
   if (item.action === "compress" && targetExt === item.normExt && outBlob.size >= item.file.size) {
     outBlob = item.file;
     note = "原始文字檔已相當精簡，自動保留最小版本 · 零上傳不扣額度";
@@ -2379,18 +2639,22 @@ export async function processTextDocumentLocally(item) {
   };
 }
 
-// === 純 JS 影片 3×3 分鏡縮圖海報（0% VPS CPU、免上傳數十 MB 影片） ===
-export function computeStoryboardTimestamps(durationSec, count = 9) {
+// === 純 JS 影片 3×3 分鏡縮圖海報（0% VPS CPU、免上傳數十 MB 影片，支援剪輯區間） ===
+export function computeStoryboardTimestamps(durationSec, count = 9, startSec = 0, endSec = 0) {
   const n = Math.max(1, Math.min(16, Math.round(Number(count) || 9)));
   const dur = Number(durationSec);
   if (!Number.isFinite(dur) || dur <= 0.1) {
     return Array.from({ length: n }, () => 0);
   }
-  const safeEnd = Math.max(0.05, dur - 0.08);
+  const safeMax = Math.max(0.05, dur - 0.08);
+  const s0 = Math.max(0, Math.min(safeMax - 0.05, Number(startSec) || 0));
+  const rawEnd = Number(endSec) || 0;
+  const s1 = rawEnd > s0 + 0.05 ? Math.min(safeMax, rawEnd) : safeMax;
+  const span = Math.max(0.05, s1 - s0);
   const stamps = [];
   for (let i = 0; i < n; i++) {
-    const t = ((i + 0.5) / n) * safeEnd;
-    stamps.push(Number(Math.max(0, Math.min(safeEnd, t)).toFixed(3)));
+    const t = s0 + ((i + 0.5) / n) * span;
+    stamps.push(Number(Math.max(s0, Math.min(s1, t)).toFixed(3)));
   }
   return stamps;
 }
@@ -2462,7 +2726,7 @@ export async function createVideoStoryboardLocally(file, options = {}) {
     ctx.fillText(`${vw}×${vh} · ${_fmtStamp(dur)} · 3×3 分鏡`, totalW - pad, 28);
     ctx.textAlign = "left";
 
-    const stamps = computeStoryboardTimestamps(dur, count);
+    const stamps = computeStoryboardTimestamps(dur, count, options.startSec || 0, options.endSec || 0);
     for (let i = 0; i < stamps.length; i++) {
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
