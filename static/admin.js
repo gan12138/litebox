@@ -73,7 +73,16 @@ async function apiFetch(url, opts = {}) {
   return data;
 }
 
+function stopQueuePolling() {
+  if (state.queuePollTimer) {
+    clearInterval(state.queuePollTimer);
+    state.queuePollTimer = null;
+  }
+}
+
 function showAdminLoginGate(msg = "") {
+  stopQueuePolling();
+  state.adminUser = null;
   $("#admin-main").classList.add("hidden");
   $("#admin-who-badge").classList.add("hidden");
   $("#admin-login-overlay").classList.remove("hidden");
@@ -249,6 +258,19 @@ function renderSystemHealth(h) {
       ? `總計 ${h.memory_limit_mb} MB`
       : "—";
   const loadText = Array.isArray(h.load_avg) ? h.load_avg.join(" / ") : "—";
+  const swapText =
+    h.swap_total_mb != null && h.swap_total_mb > 0
+      ? `${h.swap_used_mb ?? 0} / ${h.swap_total_mb} MB`
+      : null;
+  const memPct = Number(h.memory_pct ?? 0);
+  const ramBadge =
+    h.memory_pct == null
+      ? ""
+      : memPct >= 92
+      ? `<span class="badge badge-err">記憶體臨界 ${memPct}%</span>`
+      : memPct >= 82
+      ? `<span class="badge badge-warn">記憶體偏高 ${memPct}%</span>`
+      : "";
   const ocrBadge = h.ocr_isolated
     ? `<span class="badge badge-local">OCR 子行程隔離正常</span>`
     : `<span class="badge badge-warn">主行程已載入 OCR</span>`;
@@ -256,8 +278,10 @@ function renderSystemHealth(h) {
     <span class="badge badge-cat">1C1G 系統即時健康度</span>
     <span class="health-metric">主行程 RSS：<strong class="mono">${h.process_rss_mb ?? 0} MB</strong></span>
     <span class="health-metric">記憶體：<strong class="mono">${escapeHtml(ramText)}</strong></span>
+    ${swapText ? `<span class="health-metric">Swap：<strong class="mono">${escapeHtml(swapText)}</strong></span>` : ""}
     <span class="health-metric">CPU Load：<strong class="mono">${escapeHtml(loadText)}</strong>（${h.cpu_count || 1} 核）</span>
     <span class="health-metric">運行時間：<strong class="mono">${formatUptime(h.uptime_seconds)}</strong></span>
+    ${ramBadge}
     ${ocrBadge}
   `;
   strip.classList.remove("hidden");
@@ -1185,11 +1209,19 @@ async function bootAdmin() {
     $("#admin-who-badge").classList.remove("hidden");
     hideAdminLoginGate();
     await loadOverview();
-    if (state.queuePollTimer) clearInterval(state.queuePollTimer);
+    stopQueuePolling();
     state.queuePollTimer = setInterval(refreshAdminQueueOnly, 3000);
   } catch (err) {
     showAdminLoginGate(err.message || "無法連線至伺服器");
   }
 }
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeEditUserModal();
+    closeResetPwModal();
+  }
+});
+window.addEventListener("pagehide", stopQueuePolling);
 
 bootAdmin();

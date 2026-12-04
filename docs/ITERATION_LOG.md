@@ -1605,6 +1605,26 @@
   3. **自動化驗證（`tests/test_stage97_storage_amr_and_queue_hardening.py`）**：實測合法 AMR 上傳回 202、假 `.amr` Shell 腳本被攔截、5 類影音檔頭驗證、symlink 不計入暫存大小，以及失敗任務零路徑洩漏＋`remaining_seconds == 0`（並於實測階段攔截並根治失敗轉 `expired` 連鎖反應）。
 - **驗證結果**：9/9 測試通過（0.69s）。
 
+---
+
+## Stage 98：管理控制台輪詢安全收口、1C1G Swap／記憶體高壓預警＋全套 268 項回歸檢查點
+
+- **時間**：2026-12-05 07:45 (+08:00)
+- **備份分支**：`backup/stage-98-admin-lifecycle-and-268-checkpoint`
+- **目標**：修補管理控制台登出／會話失效後背景輪詢持續觸發 401 的連線資源洩漏、補齊 1C1G Swap 與記憶體壓力燈號及無障礙分頁屬性，並完成全套 268 項測試大檢查點。
+- **核心變更**：
+  1. **管理端輪詢定時器安全收口與鍵盤體驗（`static/admin.js`）**：
+     - 新增 `stopQueuePolling()`，於 `showAdminLoginGate()`（登出或 401/403 踢回登入閘道）立即清空 `state.adminUser = null` 並停止每 3 秒 `/api/admin/queue` 輪詢，杜絕無效 401 迴圈；同步掛載 `pagehide` 回收與 `Escape` 關閉編輯／重設密碼彈窗。
+  2. **1C1G 系統健康度條補齊 Swap 與高壓預警（`static/admin.js`）**：
+     - `renderSystemHealth()` 新增顯示主機 Swap 已用／總量，並在記憶體水位達 `≥ 82%`／`≥ 92%` 時亮出醒目警告與臨界徽章。
+  3. **無障礙分頁屬性與前後端模型清單一致化（`static/admin.html`, `static/app.js`, `static/index.html`, `static/sw.js`）**：
+     - 6 個管理端分頁補齊 `role="tab"` 與初始 `aria-selected`；修正 `app.js` 筆誤 `claude-opus-4-8` 統一為 `["claude-sonnet-4-6", "claude-opus-4-6"]`；同步升級至 `admin.js?v=11`（不入 SW 快取）、`app.js?v=67` 與 `litebox-shell-v71`。
+  4. **自動化驗證與全套回歸大檢查點（`tests/test_stage98_admin_lifecycle_and_health.py` + 全套 `tests/`）**：
+     - 全套 **268/268 測試通過**（42.65s，0 失敗、0 略過）；
+     - `litebox check` 正常、`litebox doctor` **0 fail / 0 warn**，冷啟動主行程 RSS **43.6 MB**、`ocr_isolated: true`。
+- **驗證結果**：268/268 全套測試通過（42.65s）。
+
+
 
 
 

@@ -90,7 +90,7 @@ const LLM_PROVIDER_DEFAULTS = {
   },
   anthropic: {
     baseUrl: "https://api.anthropic.com",
-    models: ["claude-opus-4-8", "claude-sonnet-4-6"],
+    models: ["claude-sonnet-4-6", "claude-opus-4-6"],
   },
 };
 

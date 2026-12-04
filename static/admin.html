@@ -140,12 +140,12 @@
   <main id="admin-main" class="admin-shell hidden">
     <!-- 分頁導覽 -->
     <nav class="admin-nav" role="tablist" aria-label="管理端功能分頁">
-      <button type="button" class="admin-nav-btn active" data-tab="overview">總覽與系統設定</button>
-      <button type="button" class="admin-nav-btn" data-tab="tiers">訪客與會員限額</button>
-      <button type="button" class="admin-nav-btn" data-tab="llm">預設大模型服務</button>
-      <button type="button" class="admin-nav-btn" data-tab="users">使用者管理</button>
-      <button type="button" class="admin-nav-btn" data-tab="invites">邀請碼管理</button>
-      <button type="button" class="admin-nav-btn" data-tab="audit">安全與操作日誌</button>
+      <button type="button" class="admin-nav-btn active" data-tab="overview" role="tab" aria-selected="true">總覽與系統設定</button>
+      <button type="button" class="admin-nav-btn" data-tab="tiers" role="tab" aria-selected="false">訪客與會員限額</button>
+      <button type="button" class="admin-nav-btn" data-tab="llm" role="tab" aria-selected="false">預設大模型服務</button>
+      <button type="button" class="admin-nav-btn" data-tab="users" role="tab" aria-selected="false">使用者管理</button>
+      <button type="button" class="admin-nav-btn" data-tab="invites" role="tab" aria-selected="false">邀請碼管理</button>
+      <button type="button" class="admin-nav-btn" data-tab="audit" role="tab" aria-selected="false">安全與操作日誌</button>
     </nav>
 
     <!-- 1. 總覽與系統設定 -->
@@ -611,6 +611,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/admin.js?v=10"></script>
+  <script type="module" src="/static/admin.js?v=11"></script>
 </body>
 </html>
