@@ -137,6 +137,11 @@ def _cmd_db_backup(*, out_path: str | None = None, keep: int = 7, as_json: bool 
         target = backup_dir / f"litebox-{stamp}.db"
 
     saved = db.backup_to_path(target)
+    if using_default_dir and os.name == "posix":
+        try:
+            os.chmod(saved.parent, 0o700)
+        except OSError:
+            pass
     size_bytes = saved.stat().st_size if saved.is_file() else 0
     pruned: list[str] = []
 
@@ -191,6 +196,113 @@ def _cmd_db_optimize(*, as_json: bool = False) -> int:
     return 0 if res["quick_check_ok"] else 1
 
 
+def _cmd_db_restore(*, src_path: str | None, as_json: bool = False) -> int:
+    """安全驗證並還原 SQLite 熱備份：先檢查表結構與 quick_check、自動留存還原前快照、清除殘留 WAL 防止覆寫損毀。"""
+    import secrets
+    import sqlite3
+    from app.config import settings
+    from app.runtime_config import db
+
+    def _fail(msg: str) -> int:
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[FAIL] 還原中止：{msg}", file=sys.stderr)
+        return 1
+
+    if not src_path or not src_path.strip():
+        return _fail("請透過 --from 指定要還原的 SQLite 備份檔路徑（例如 litebox db-restore --from data/db/backups/litebox-xxx.db）。")
+
+    backup_file = Path(src_path).expanduser().resolve()
+    target_db = Path(settings.db_path).resolve()
+    if not backup_file.is_file():
+        return _fail(f"找不到指定的備份檔：{backup_file}")
+    if backup_file == target_db:
+        return _fail("來源備份檔不可與目前作用中資料庫路徑相同。")
+
+    # 1. 驗證備份檔完整性與核心資料表存在
+    required_tables = {"users", "system_settings", "daily_usage", "audit_logs"}
+    try:
+        conn = sqlite3.connect(f"file:{backup_file}?mode=ro", uri=True, timeout=5.0)
+        try:
+            qc = conn.execute("PRAGMA quick_check;").fetchone()
+            if not qc or str(qc[0]).lower() != "ok":
+                return _fail("備份檔 PRAGMA quick_check 未通過，檔案可能已損毀。")
+            found_tables = {
+                str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            missing = sorted(required_tables - found_tables)
+            if missing:
+                return _fail(f"此檔案不是有效的輕匣 LiteBox 資料庫（缺少資料表：{', '.join(missing)}）。")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return _fail(f"無法開啟備份檔進行 SQLite 驗證：{exc}")
+
+    # 2. 自動對現有資料庫建立還原前安全快照
+    pre_snap: Path | None = None
+    if target_db.is_file():
+        snap_dir = target_db.parent / "backups"
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        pre_snap = db.backup_to_path(snap_dir / f"pre-restore-{stamp}.db")
+        if os.name == "posix":
+            try:
+                os.chmod(snap_dir, 0o700)
+            except OSError:
+                pass
+
+    # 3. 透過 SQLite 原生 backup API 原子寫入 0600 暫存檔，清除舊 -wal/-shm 後原子覆蓋
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    tmp_restore = target_db.with_name(f".{target_db.name}.restore.{os.getpid()}.{secrets.token_hex(4)}")
+    if os.name == "posix":
+        try:
+            fd = os.open(str(tmp_restore), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+        except OSError:
+            pass
+
+    try:
+        src_conn = sqlite3.connect(str(backup_file), timeout=10.0)
+        dst_conn = sqlite3.connect(str(tmp_restore), timeout=10.0)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.commit()
+            qc2 = dst_conn.execute("PRAGMA quick_check;").fetchone()
+            if not qc2 or str(qc2[0]).lower() != "ok":
+                raise RuntimeError("還原後暫存資料庫完整性驗證失敗")
+        finally:
+            dst_conn.close()
+            src_conn.close()
+        if os.name == "posix":
+            try:
+                os.chmod(tmp_restore, 0o600)
+            except OSError:
+                pass
+        for suffix in ("-wal", "-shm"):
+            Path(f"{target_db}{suffix}").unlink(missing_ok=True)
+        os.replace(tmp_restore, target_db)
+    except Exception as exc:
+        tmp_restore.unlink(missing_ok=True)
+        return _fail(f"寫入還原檔失敗：{exc}")
+
+    restored_ok = db.quick_check()
+    payload = {
+        "ok": restored_ok,
+        "restored_from": str(backup_file),
+        "target_db": str(target_db),
+        "pre_restore_snapshot": str(pre_snap) if pre_snap else None,
+        "quick_check_ok": restored_ok,
+    }
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if restored_ok else 1
+
+    print(f"[OK] SQLite 資料庫還原完成：{backup_file} → {target_db}（PRAGMA quick_check 通過）")
+    if pre_snap:
+        print(f"     已自動留存還原前安全快照：{pre_snap}")
+    return 0 if restored_ok else 1
+
+
 def _detect_system_cjk_font() -> str | None:
     """純標準函式庫偵測系統繁體中文字型，避免匯入 PyMuPDF／docx 增加主行程常駐記憶體。"""
     candidates = (
@@ -229,7 +341,7 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
         "PRAGMA quick_check 通過" if db_ok else "資料庫檢查異常，請立即執行熱備份並排查磁碟",
     )
 
-    # 2. POSIX 資料庫權限檢查
+    # 2. POSIX 資料庫與 .secret_key 權限＋密鑰熵值檢查
     db_file = Path(settings.db_path)
     if os.name == "posix" and db_file.is_file():
         mode = stat.S_IMODE(db_file.stat().st_mode)
@@ -237,6 +349,13 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
             add("db_permissions", "ok", "資料庫權限隔離", f"{db_file.name} 權限 {oct(mode)}（僅擁有者可讀寫）")
         else:
             add("db_permissions", "warn", "資料庫權限過寬", f"{db_file.name} 目前權限 {oct(mode)}，建議 chmod 600")
+    key_file = db_file.parent / ".secret_key"
+    if os.name == "posix" and key_file.is_file():
+        kmode = stat.S_IMODE(key_file.stat().st_mode)
+        if kmode & 0o077 != 0:
+            add("secret_key_permissions", "warn", "簽章密鑰權限過寬", f".secret_key 權限 {oct(kmode)}，建議 chmod 600")
+    if len(settings.app_secret_key or "") < 32:
+        add("secret_key_strength", "warn", "簽章密鑰長度偏短", "APP_SECRET_KEY 少於 32 字元，建議改為 64 碼高熵十六進位字串")
 
     # 3. OCR 隔離與主行程 RSS
     health = get_system_health()
@@ -388,16 +507,17 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="serve",
-        choices=["serve", "check", "doctor", "stats", "db-backup", "db-optimize"],
-        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；stats：近 N 日用量與安全摘要；db-backup：熱備份資料庫；db-optimize：資料庫壓實與 WAL 截斷",
+        choices=["serve", "check", "doctor", "stats", "db-backup", "db-restore", "db-optimize"],
+        help="serve（預設）：啟動服務；check：引擎與健康自檢；doctor：1C1G 安全深度診斷；stats：近 N 日用量與安全摘要；db-backup：熱備份資料庫；db-restore：安全驗證並還原備份；db-optimize：資料庫壓實與 WAL 截斷",
     )
     parser.add_argument("--host", default=None, help="監聽位址（預設 127.0.0.1，部署 VPS 可設 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None, help="監聽埠號（預設讀 .env PORT 或 8000）")
     parser.add_argument("--no-open", action="store_true", help="啟動後不自動開啟瀏覽器")
     parser.add_argument("--reload", action="store_true", help="開發模式自動重載")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / stats / db-backup / db-optimize）")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / stats / db-backup / db-restore / db-optimize）")
     parser.add_argument("--days", type=int, default=7, help="stats 統計天數（1–30，預設 7）")
     parser.add_argument("--out", default=None, help="db-backup 輸出路徑（省略時自動寫入 data/backups/ 並自動輪替）")
+    parser.add_argument("--from", dest="restore_from", default=None, help="db-restore 來源備份檔路徑（自動先檢核結構並保留還原前快照）")
     parser.add_argument("--keep", type=int, default=7, help="db-backup 使用預設目錄時保留最新份數（預設 7，設 0 不刪舊檔）")
     return parser
 
@@ -412,13 +532,18 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_stats(days=args.days, as_json=args.as_json)
     if args.command == "db-backup":
         return _cmd_db_backup(out_path=args.out, keep=args.keep, as_json=args.as_json)
+    if args.command == "db-restore":
+        return _cmd_db_restore(src_path=args.restore_from, as_json=args.as_json)
     if args.command == "db-optimize":
         return _cmd_db_optimize(as_json=args.as_json)
 
     from app.config import settings
 
     host = args.host or os.environ.get("HOST") or "127.0.0.1"
-    port = args.port or settings.port
+    port = args.port if args.port is not None else settings.port
+    if not (1 <= int(port) <= 65535):
+        print(f"[FAIL] 無效的監聽埠號：{port}（合法範圍 1–65535）", file=sys.stderr)
+        return 2
     browser_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     url = f"http://{browser_host}:{port}"
 

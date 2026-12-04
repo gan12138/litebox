@@ -1370,6 +1370,24 @@
   4. **自動化驗證（`tests/test_stage84_sig_stamp_and_date_calc.py`）**：於 JSC 實測傳統私章右起直排座標、閏年跨月、週五 +1 工作天跳週一、多格式片長加總與 78 項跨檔完整度守衛。
 - **驗證結果**：23/23 測試通過（1.60s）。
 
+---
+
+## Stage 85：CLI 安全資料庫還原閉環（`litebox db-restore`）、密鑰熵值診斷與動態設定布林注入防禦
+
+- **時間**：2026-12-05 07:09 (+08:00)
+- **備份分支**：`backup/stage-85-cli-restore-and-runtime-bounds`
+- **目標**：補齊 1C1G VPS 災難復原最後一哩路（安全無 WAL 損毀的 `litebox db-restore`），並修復 `RuntimeConfigManager` 的 Python `bool` 轉 `int` 隱藏邊界漏洞與控制字元淨化。
+- **核心變更**：
+  1. **安全 SQLite 還原指令 `litebox db-restore --from <path> [--json]`（`app/cli.py`）**：
+     - 還原前先以唯讀模式驗證來源檔 `PRAGMA quick_check` 與 4 張輕匣核心表存在，拒收任意外來／損毀檔案；
+     - 自動為作用中資料庫建立 `pre-restore-<timestamp>.db` 安全快照，再透過 SQLite `.backup()` 原子寫入 `0600` 暫存檔並主動清除舊 `-wal`/`-shm` 防止殘留 WAL 重播損毀資料；
+     - 同步為 `litebox db-backup` 預設備份目錄加上 POSIX `0700` 權限收緊、`litebox doctor` 補齊 `.secret_key` 權限與 `APP_SECRET_KEY` 長度健檢，以及 `litebox serve --port` 合法範圍驗證（1–65535）。
+  2. **動態設定防布林轉整數與控制字元淨化（`app/runtime_config.py`）**：
+     - `_clamp_int()` 嚴格拒收 `bool`（防 JSON 傳入 `{"guest_daily_jobs": false}` 被轉為 `0` 導致訪客每日無上限）；
+     - 新增 `_clean_text_field()` 清除 `site_announcement` 與 `llm_model` 中的控制碼與 BiDi 覆寫字元。
+  3. **自動化驗證（`tests/test_stage85_cli_restore_and_runtime_bounds.py`）**：實測布林拒收、控制字元剝除、`db-backup → 寫入 WAL → 外來檔拒收 → db-restore（含 pre-restore 快照驗證與 0600 權限）`、弱密鑰警告與無效埠號攔截。
+- **驗證結果**：11/11 測試通過（1.92s）。
+
 
 
 

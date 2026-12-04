@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,14 +17,22 @@ ALL_CATEGORIES = ("document", "image", "audio", "video")
 VALID_REG_MODES = ("open", "invite", "closed")
 VALID_LLM_PROVIDERS = ("openai", "gemini", "anthropic")
 VALID_QUEUE_MODES = ("fifo", "priority")
+_UI_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def _clamp_int(val: Any, default: int, minimum: int, maximum: int) -> int:
+    # Python 的 bool 是 int 子類；嚴格拒收 bool，防止 {"guest_daily_jobs": false} 誤變 0（無上限）
+    if isinstance(val, bool):
+        return default
     try:
         n = int(val)
     except (TypeError, ValueError):
         return default
     return max(minimum, min(maximum, n))
+
+
+def _clean_text_field(val: Any, max_len: int) -> str:
+    return _UI_CTRL_RE.sub("", str(val or "")).strip()[:max_len]
 
 
 def _coerce_bool(val: Any, default: bool) -> bool:
@@ -286,7 +295,7 @@ class RuntimeConfigManager:
             llm_provider=provider,
             llm_base_url=str(raw.get("llm_base_url", base.llm_base_url) or "").strip(),
             llm_api_key=llm_api_key,
-            llm_model=str(raw.get("llm_model", base.llm_model) or "").strip(),
+            llm_model=_clean_text_field(raw.get("llm_model", base.llm_model), 120),
             llm_max_pages=_clamp_int(raw.get("llm_max_pages"), base.llm_max_pages, 1, 100),
             llm_timeout_seconds=_clamp_int(raw.get("llm_timeout_seconds"), base.llm_timeout_seconds, 15, 300),
             file_ttl_minutes=_clamp_int(raw.get("file_ttl_minutes"), base.file_ttl_minutes, 1, 1440),
@@ -299,7 +308,7 @@ class RuntimeConfigManager:
             queue_public_status=_coerce_bool(raw.get("queue_public_status"), True),
             guest_max_pending_jobs=_clamp_int(raw.get("guest_max_pending_jobs"), 1, 1, 10),
             user_max_pending_jobs=_clamp_int(raw.get("user_max_pending_jobs"), 4, 0, 20),
-            site_announcement=str(raw.get("site_announcement", "") or "").strip()[:300],
+            site_announcement=_clean_text_field(raw.get("site_announcement", ""), 300),
         )
 
     def get(self) -> RuntimeConfig:
@@ -391,10 +400,10 @@ class RuntimeConfigManager:
                 updates["llm_base_url"] = burl
 
             if "llm_model" in payload and payload["llm_model"] is not None:
-                updates["llm_model"] = str(payload["llm_model"]).strip()[:120]
+                updates["llm_model"] = _clean_text_field(payload["llm_model"], 120)
 
             if "site_announcement" in payload and payload["site_announcement"] is not None:
-                updates["site_announcement"] = str(payload["site_announcement"]).strip()[:300]
+                updates["site_announcement"] = _clean_text_field(payload["site_announcement"], 300)
 
             # API Key 處理：明確傳 clear_llm_api_key=True 時清空；傳非空 llm_api_key 時加密更新；留空則維持原狀
             if _coerce_bool(payload.get("clear_llm_api_key"), False):
