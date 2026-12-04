@@ -1227,6 +1227,24 @@
   6. **自動化驗證（`tests/test_stage76_db_and_config_hardening.py`）**：實測重設設定後管理員新密碼不受重啟影響、LIKE 跳脫、停用備用管理員存在時仍攔截刪除最後啟用管理員、8 執行緒同時搶註冊 `max_uses=1` 邀請碼精準放行 1 筆、4 執行緒並發 0600 熱備份與 `.env`/`.secret_key` 測試。
 - **驗證結果**：23/23 測試通過（1.51s）。
 
+---
+
+## Stage 77：零算力百寶箱擴充至 42 項（#41 離線 RFC 6238 TOTP 2FA 驗證碼＋#42 WCAG 2.1 無障礙色彩對比度與漸層工坊）
+
+- **時間**：2026-12-05 06:49 (+08:00)
+- **備份分支**：`backup/stage-77-totp-and-wcag`
+- **目標**：將本地零算力百寶箱推升至 **42 項**（全站累積 **32 項 PDF 瑞士刀＋42 項零算力百寶箱＝74 項專精工具**），提供自架族／開發者免把 2FA 密鑰貼上網的純本地 TOTP 驗證器與設計師高頻的無障礙色彩對比／CSS 漸層工作台（0% VPS 負擔）。
+- **核心變更**：
+  1. **#41 離線 2FA 動態驗證碼 TOTP 計算／除錯器（`totp-auth`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 純原生實作 RFC 4648 `decodeBase32`/`encodeBase32`、FIPS 180-4 `sha1Bytes`、RFC 2104 `hmacSha1Bytes` 與 RFC 6238 `computeTotp()`，不依賴 `crypto.subtle`，因此在內網純 HTTP（如 `http://192.168.x.x:8000`）同樣 100% 離線運作；
+     - 支援貼入原始 Base32 密鑰或完整 `otpauth://totp/...` URI、即時顯示當前驗證碼／下一期預覽與倒數秒數（僅於該分頁顯示且頁面可見時才更新，切走零耗電）、一鍵複製驗證碼與 `otpauth://` URI（經由 `copyTextSafe()`），密鑰絕不傳送亦不寫入 `localStorage`。
+  2. **#42 WCAG 2.1 無障礙色彩對比度檢測・CSS 漸層工坊（`color-wcag`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 新增 `computeWcagContrast()` 精準計算 sRGB 相對亮度與對比度（即時顯示 AA 內文 ≥4.5 / AA 大字 ≥3.0 / AAA ≥7.0 等級）；
+     - 新增 `suggestAccessibleColor()` 以二分搜尋最小色偏自動修正文字色通過 AA 4.5:1，並內建線性／放射 CSS 漸層預覽與一鍵複製程式碼。
+  3. **⌘K 指令清單、PWA 清單與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 42 項，升級至 `litebox-shell-v57`（`app.js?v=54`, `toolbox.js?v=33`, `text-tools.js?v=16`）。
+  4. **自動化驗證（`tests/test_stage77_totp_and_wcag.py`）**：於 JSC 以 RFC 6238 Appendix B 全部 6 組官方 SHA-1 測試向量（`t=59` 至 `t=20000000000`）逐筆驗證 100% 一致，並實測 WCAG 淺／深背景自動修色與 74 項工具完整同步。
+- **驗證結果**：20/20 測試通過（1.45s）。
+
 
 
 

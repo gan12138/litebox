@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=15";
+} from "./text-tools.js?v=16";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1147,7 +1147,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=32");
+        const mod = await import("./toolbox.js?v=33");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3220,6 +3220,8 @@ const CMDK_LOCAL_TOOLS = [
   { id: "config-conv", title: "ENV / JSON / YAML 互轉", desc: "離線轉換 .env、JSON、Docker Compose YAML 與 Query 參數", kw: "env json yaml docker compose query 設定檔 互轉" },
   { id: "json-studio", title: "JSON 語意 Diff・型別", desc: "忽略鍵序深度比對 JSON，或一鍵產生 TypeScript / Python 型別", kw: "json diff 比對 typescript interface python dataclass 型別 路徑" },
   { id: "barcode-gen", title: "標準條碼產生器", desc: "純本地產生 ISO 標準 Code 128-B / EAN-13 條碼並下載 SVG / PNG", kw: "條碼 barcode code128 ean13 isbn 商品 物流 標籤 svg png" },
+  { id: "totp-auth", title: "離線 2FA TOTP 驗證碼", desc: "純前端 RFC 6238 動態驗證碼計算／除錯，支援 otpauth://，密鑰絕不離機", kw: "2fa totp otp authenticator 驗證碼 兩步驟 base32 otpauth 安全" },
+  { id: "color-wcag", title: "WCAG 對比度・漸層工坊", desc: "無障礙 AA/AAA 對比度檢測、一鍵自動修色與 CSS 線性／放射漸層產生", kw: "wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

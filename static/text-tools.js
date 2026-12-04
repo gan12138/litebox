@@ -2215,3 +2215,351 @@ export function prioritizeRecentCommands(catalog, recentList, query, limit = 18)
   }
   return [...pinned, ...rest].slice(0, limit);
 }
+
+// === 工具 41：純 JS RFC 4648 Base32 + RFC 2104 HMAC-SHA1 + RFC 6238 TOTP 離線 2FA 引擎（內網 HTTP 可用，0% VPS） ===
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+export function decodeBase32(input) {
+  const clean = String(input || "")
+    .toUpperCase()
+    .replace(/[\s-]+/g, "")
+    .replace(/=+$/g, "");
+  if (!clean) throw new Error("請輸入 Base32 密鑰或 otpauth:// 連結。");
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(clean[i]);
+    if (idx < 0) {
+      throw new Error(`Base32 密鑰包含非法字元「${clean[i]}」（僅允許 A–Z 與 2–7）。`);
+    }
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  if (out.length === 0) throw new Error("Base32 密鑰長度不足。");
+  return new Uint8Array(out);
+}
+
+export function encodeBase32(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (let i = 0; i < arr.length; i++) {
+    value = (value << 8) | arr[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31];
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+export function sha1Bytes(data) {
+  const msg = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const len = msg.length;
+  const bitLen = len * 8;
+  const totalLen = ((len + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(totalLen);
+  buf.set(msg);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(totalLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+
+  for (let off = 0; off < totalLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 80; i++) {
+      const t = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+      w[i] = ((t << 1) | (t >>> 31)) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    for (let i = 0; i < 80; i++) {
+      let f;
+      let k;
+      if (i < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5a827999;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ed9eba1;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8f1bbcdc;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xca62c1d6;
+      }
+      const temp = ((((a << 5) | (a >>> 27)) >>> 0) + f + e + k + w[i]) >>> 0;
+      e = d;
+      d = c;
+      c = ((b << 30) | (b >>> 2)) >>> 0;
+      b = a;
+      a = temp;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+
+  const out = new Uint8Array(20);
+  const ov = new DataView(out.buffer);
+  ov.setUint32(0, h0, false);
+  ov.setUint32(4, h1, false);
+  ov.setUint32(8, h2, false);
+  ov.setUint32(12, h3, false);
+  ov.setUint32(16, h4, false);
+  return out;
+}
+
+export function hmacSha1Bytes(keyBytes, msgBytes) {
+  let key = keyBytes instanceof Uint8Array ? keyBytes : new Uint8Array(keyBytes);
+  const msg = msgBytes instanceof Uint8Array ? msgBytes : new Uint8Array(msgBytes);
+  if (key.length > 64) key = sha1Bytes(key);
+  const blockKey = new Uint8Array(64);
+  blockKey.set(key);
+
+  const inner = new Uint8Array(64 + msg.length);
+  for (let i = 0; i < 64; i++) inner[i] = blockKey[i] ^ 0x36;
+  inner.set(msg, 64);
+  const innerHash = sha1Bytes(inner);
+
+  const outer = new Uint8Array(64 + 20);
+  for (let i = 0; i < 64; i++) outer[i] = blockKey[i] ^ 0x5c;
+  outer.set(innerHash, 64);
+  return sha1Bytes(outer);
+}
+
+export function parseOtpAuthUri(raw) {
+  const s = String(raw || "").trim();
+  if (!s) throw new Error("請輸入 Base32 密鑰或 otpauth://totp/... 連結。");
+  if (/^otpauth:\/\//i.test(s)) {
+    const m = /^otpauth:\/\/([a-z]+)\/([^?]+)(?:\?(.*))?$/i.exec(s);
+    if (!m) throw new Error("otpauth:// URI 格式不正確。");
+    const kind = m[1].toLowerCase();
+    if (kind !== "totp") {
+      throw new Error(`目前僅支援 otpauth://totp/...（收到 ${kind}）。`);
+    }
+    const label = decodeURIComponent(m[2] || "").trim();
+    const qs = m[3] || "";
+    const params = {};
+    for (const part of qs.split("&")) {
+      if (!part) continue;
+      const eq = part.indexOf("=");
+      const k = decodeURIComponent((eq >= 0 ? part.slice(0, eq) : part).trim()).toLowerCase();
+      const v = decodeURIComponent((eq >= 0 ? part.slice(eq + 1) : "").trim());
+      params[k] = v;
+    }
+    if (!params.secret) throw new Error("otpauth URI 缺少 secret 參數。");
+    const algo = (params.algorithm || "SHA1").toUpperCase();
+    if (algo !== "SHA1") {
+      throw new Error(`此離線計算器目前支援標準 SHA1（URI 指定 ${algo}）。`);
+    }
+    const digits = params.digits === "8" ? 8 : 6;
+    const periodNum = Number(params.period || 30);
+    const period = Number.isFinite(periodNum) && periodNum >= 10 && periodNum <= 120 ? Math.round(periodNum) : 30;
+    const issuer = params.issuer || (label.includes(":") ? label.split(":")[0].trim() : "");
+    return {
+      secretBase32: params.secret.toUpperCase().replace(/[\s-]+/g, "").replace(/=+$/g, ""),
+      digits,
+      period,
+      issuer,
+      label,
+    };
+  }
+  return {
+    secretBase32: s.toUpperCase().replace(/[\s-]+/g, "").replace(/=+$/g, ""),
+    digits: 6,
+    period: 30,
+    issuer: "",
+    label: "",
+  };
+}
+
+export function computeHotpSha1(secretBytes, counter, digits = 6) {
+  const c = Math.max(0, Math.floor(Number(counter) || 0));
+  const cBuf = new Uint8Array(8);
+  const view = new DataView(cBuf.buffer);
+  view.setUint32(0, Math.floor(c / 0x100000000), false);
+  view.setUint32(4, c >>> 0, false);
+  const digest = hmacSha1Bytes(secretBytes, cBuf);
+  const offset = digest[19] & 0x0f;
+  const binCode =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  const d = digits === 8 ? 8 : 6;
+  return String(binCode % 10 ** d).padStart(d, "0");
+}
+
+export function computeTotp(rawSecretOrUri, nowMs = Date.now(), opts = {}) {
+  const parsed = parseOtpAuthUri(rawSecretOrUri);
+  const digits = opts.digits === 8 || (!opts.digits && parsed.digits === 8) ? 8 : 6;
+  const rawPeriod = Number(opts.period ?? parsed.period ?? 30);
+  const period = Number.isFinite(rawPeriod) && rawPeriod >= 10 && rawPeriod <= 120 ? Math.round(rawPeriod) : 30;
+  const secretBytes = decodeBase32(parsed.secretBase32);
+  const unixSec = Math.floor(Number(nowMs) / 1000);
+  const counter = Math.floor(unixSec / period);
+  const elapsed = ((unixSec % period) + period) % period;
+  const remainingSec = period - elapsed;
+  const code = computeHotpSha1(secretBytes, counter, digits);
+  const nextCode = computeHotpSha1(secretBytes, counter + 1, digits);
+  const issuer = parsed.issuer || "LiteBox";
+  const account = parsed.label || "Account";
+  const otpauthUri =
+    `otpauth://totp/${encodeURIComponent(account)}?secret=${parsed.secretBase32}` +
+    `&issuer=${encodeURIComponent(issuer)}&digits=${digits}&period=${period}`;
+  return {
+    code,
+    nextCode,
+    remainingSec,
+    period,
+    digits,
+    counter,
+    issuer: parsed.issuer,
+    label: parsed.label,
+    secretBase32: parsed.secretBase32,
+    otpauthUri,
+  };
+}
+
+// === 工具 42：WCAG 2.1 無障礙色彩對比度檢測、自動修正與漸層 CSS 工坊（0% VPS） ===
+export function parseHexColor(hex) {
+  let s = String(hex || "").trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(s)) {
+    s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;
+  const n = parseInt(s, 16);
+  return {
+    r: (n >> 16) & 255,
+    g: (n >> 8) & 255,
+    b: n & 255,
+    hex: `#${s.toLowerCase()}`,
+  };
+}
+
+function rgbToHexStr(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    "#" +
+    clamp(r).toString(16).padStart(2, "0") +
+    clamp(g).toString(16).padStart(2, "0") +
+    clamp(b).toString(16).padStart(2, "0")
+  );
+}
+
+function relativeLuminance({ r, g, b }) {
+  const lin = (c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function computeWcagContrast(fgHex, bgHex) {
+  const fg = parseHexColor(fgHex);
+  const bg = parseHexColor(bgHex);
+  if (!fg || !bg) throw new Error("請輸入合法的 3 碼或 6 碼 HEX 色碼（如 #1D4ED8）。");
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  const aaNormal = ratio >= 4.5;
+  const aaLarge = ratio >= 3.0;
+  const aaaNormal = ratio >= 7.0;
+  const aaaLarge = ratio >= 4.5;
+  const grade = aaaNormal ? "AAA" : aaNormal ? "AA" : aaLarge ? "AA 大字" : "未通過";
+  return {
+    fg: fg.hex,
+    bg: bg.hex,
+    ratio: Number(ratio.toFixed(2)),
+    aaNormal,
+    aaLarge,
+    aaaNormal,
+    aaaLarge,
+    grade,
+  };
+}
+
+export function suggestAccessibleColor(fgHex, bgHex, targetRatio = 4.5) {
+  const fg = parseHexColor(fgHex);
+  const bg = parseHexColor(bgHex);
+  if (!fg || !bg) throw new Error("請輸入合法的 HEX 色碼。");
+  const base = computeWcagContrast(fg.hex, bg.hex);
+  if (base.ratio >= targetRatio) return { hex: fg.hex, ratio: base.ratio, changed: false };
+
+  const searchDir = (targetVal) => {
+    let lo = 0;
+    let hi = 1;
+    let best = null;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2;
+      const candHex = rgbToHexStr(
+        fg.r + (targetVal - fg.r) * mid,
+        fg.g + (targetVal - fg.g) * mid,
+        fg.b + (targetVal - fg.b) * mid
+      );
+      const r = computeWcagContrast(candHex, bg.hex).ratio;
+      if (r >= targetRatio) {
+        best = { hex: candHex, ratio: r, drift: mid };
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return best;
+  };
+
+  const darker = searchDir(0);
+  const lighter = searchDir(255);
+  if (darker && lighter) {
+    const pick = darker.drift <= lighter.drift ? darker : lighter;
+    return { hex: pick.hex, ratio: pick.ratio, changed: true };
+  }
+  if (darker) return { hex: darker.hex, ratio: darker.ratio, changed: true };
+  if (lighter) return { hex: lighter.hex, ratio: lighter.ratio, changed: true };
+
+  const blackR = computeWcagContrast("#000000", bg.hex).ratio;
+  const whiteR = computeWcagContrast("#ffffff", bg.hex).ratio;
+  return blackR >= whiteR
+    ? { hex: "#000000", ratio: blackR, changed: true }
+    : { hex: "#ffffff", ratio: whiteR, changed: true };
+}
+
+export function buildCssGradient(type = "linear", angle = 135, stops = ["#1d4ed8", "#7c3aed"]) {
+  const cleanStops = (Array.isArray(stops) ? stops : [])
+    .map((s) => parseHexColor(s)?.hex)
+    .filter(Boolean);
+  if (cleanStops.length < 2) throw new Error("漸層至少需要 2 個合法色碼。");
+  const deg = Math.max(0, Math.min(360, Math.round(Number(angle) || 0)));
+  const stopText = cleanStops
+    .map((hex, i) => `${hex} ${Math.round((i * 100) / (cleanStops.length - 1))}%`)
+    .join(", ");
+  const value = type === "radial" ? `radial-gradient(circle, ${stopText})` : `linear-gradient(${deg}deg, ${stopText})`;
+  return {
+    value,
+    css: `background: ${value};`,
+  };
+}

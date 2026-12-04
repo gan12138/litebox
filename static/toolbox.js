@@ -38,12 +38,15 @@ import {
 } from "./local-engines.js?v=19";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
+  buildCssGradient,
   buildFaviconKitMeta,
   buildStandaloneMarkdownHtml,
   cleanAndSortLines,
   computePrintSize,
   computeTextStats,
+  computeTotp,
   computeVideoBitrateBudget,
+  computeWcagContrast,
   convertConfigFormat,
   convertFullHalfWidth,
   convertStorageBytes,
@@ -53,6 +56,7 @@ import {
   decodeJwtLocal,
   diffJsonSemantic,
   diffLinesLcs,
+  encodeBase32,
   encodeCode128B,
   encodeEan13,
   explainCronZh,
@@ -74,7 +78,8 @@ import {
   safeTestRegex,
   shiftSubtitles,
   smartJoinPdfLineBreaks,
-} from "./text-tools.js?v=15";
+  suggestAccessibleColor,
+} from "./text-tools.js?v=16";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -189,15 +194,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 40 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 42 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 40 項工具（例：盤古排版、前後對比、表格互轉、拍立得、條碼、AES 加密）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 42 項工具（例：TOTP 2FA、WCAG 對比度、盤古排版、前後對比、表格互轉、條碼、AES 加密）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (40)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (42)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -247,6 +252,8 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="config-conv" data-tb-cat="dev" data-tb-kw="env json yaml docker compose query 設定檔 互轉 排序">ENV / JSON / YAML 互轉</button>
       <button type="button" class="tb-tab" data-tb="json-studio" data-tb-cat="dev" data-tb-kw="json diff 比對 typescript interface python dataclass 型別 路徑 結構">JSON 語意 Diff・型別</button>
       <button type="button" class="tb-tab" data-tb="barcode-gen" data-tb-cat="dev" data-tb-kw="條碼 barcode code128 ean13 isbn 商品 物流 標籤 svg png">標準條碼產生器</button>
+      <button type="button" class="tb-tab" data-tb="totp-auth" data-tb-cat="dev" data-tb-kw="2fa totp otp authenticator 驗證碼 兩步驟 base32 otpauth 安全">離線 2FA TOTP 驗證碼</button>
+      <button type="button" class="tb-tab" data-tb="color-wcag" data-tb-cat="dev" data-tb-kw="wcag 色彩 對比度 無障礙 aa aaa 配色 漸層 css gradient 設計">WCAG 對比度・漸層工坊</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1373,6 +1380,77 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <canvas id="tb-ab-canvas" class="hidden" style="max-width:100%; max-height:420px; border-radius:8px; border:1px solid var(--border-crisp);"></canvas>
       </div>
       <div id="tb-ab-status" class="tb-hint">挑選前後兩張照片即可自動等比置中對齊、加上清晰膠囊標籤與分隔線，適合修圖／裝潢／產品改版展示（0% VPS）。</div>
+    </div>
+
+    <!-- 41. 離線 2FA TOTP 驗證碼計算／除錯器 -->
+    <div class="tb-pane hidden" data-tb-pane="totp-auth">
+      <div class="tb-controls-row" style="flex-wrap:wrap;">
+        <input type="text" id="tb-totp-secret" class="text-input mono" style="flex:1; min-width:240px;" placeholder="貼入 Base32 密鑰（如 JBSWY3DPEHPK3PXP）或 otpauth://totp/... 連結" aria-label="TOTP 密鑰或 otpauth 連結" autocomplete="off" spellcheck="false" />
+        <select id="tb-totp-digits" class="select-input select-sm" aria-label="驗證碼位數">
+          <option value="6" selected>6 位數（標準）</option>
+          <option value="8">8 位數</option>
+        </select>
+        <select id="tb-totp-period" class="select-input select-sm" aria-label="更新週期">
+          <option value="30" selected>每 30 秒</option>
+          <option value="60">每 60 秒</option>
+        </select>
+        <button type="button" id="tb-totp-gen" class="btn btn-subtle btn-sm">隨機測試密鑰</button>
+      </div>
+      <div style="margin-top:12px; padding:16px; border:1px solid var(--border-crisp); border-radius:10px; background:var(--bg-recessed); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+        <div>
+          <div style="font-size:12px; color:var(--ink-muted);" id="tb-totp-meta">請貼入密鑰或按「隨機測試密鑰」體驗即時倒數計算</div>
+          <div id="tb-totp-code" class="mono" style="font-size:32px; font-weight:700; letter-spacing:4px; margin-top:4px; color:var(--ink-primary);">--- ---</div>
+          <div id="tb-totp-next" class="mono" style="font-size:12px; color:var(--ink-muted); margin-top:4px;"></div>
+        </div>
+        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;">
+          <span id="tb-totp-countdown" class="badge badge-local mono">-- s</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="tb-totp-copy" class="btn btn-primary btn-sm" disabled>複製驗證碼</button>
+            <button type="button" id="tb-totp-copy-uri" class="btn btn-subtle btn-sm" disabled>複製 otpauth URI</button>
+          </div>
+        </div>
+      </div>
+      <div id="tb-totp-status" class="tb-hint">純前端實作 RFC 6238 HMAC-SHA1，內網 HTTP 亦完全可用，2FA 密鑰絕不傳送至任何伺服器也不寫入 localStorage（0% VPS）。</div>
+    </div>
+
+    <!-- 42. WCAG 2.1 無障礙色彩對比度檢測・CSS 漸層工坊 -->
+    <div class="tb-pane hidden" data-tb-pane="color-wcag">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+          文字色
+          <input type="color" id="tb-wcag-fg-pick" value="#1d4ed8" aria-label="文字色選擇器" style="width:36px; height:32px; border:1px solid var(--border-crisp); border-radius:6px; padding:2px; cursor:pointer;" />
+          <input type="text" id="tb-wcag-fg" class="text-input mono" value="#1d4ed8" style="width:94px;" maxlength="7" aria-label="文字色 HEX" />
+        </label>
+        <button type="button" id="tb-wcag-swap" class="btn btn-subtle btn-sm">⇄ 互換</button>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+          背景色
+          <input type="color" id="tb-wcag-bg-pick" value="#ffffff" aria-label="背景色選擇器" style="width:36px; height:32px; border:1px solid var(--border-crisp); border-radius:6px; padding:2px; cursor:pointer;" />
+          <input type="text" id="tb-wcag-bg" class="text-input mono" value="#ffffff" style="width:94px;" maxlength="7" aria-label="背景色 HEX" />
+        </label>
+        <button type="button" id="tb-wcag-fix" class="btn btn-primary btn-sm">一鍵修正至 AA (4.5:1)</button>
+      </div>
+      <div id="tb-wcag-preview" style="margin-top:10px; padding:16px 18px; border-radius:10px; border:1px solid var(--border-crisp); background:#ffffff; color:#1d4ed8;">
+        <div style="font-size:20px; font-weight:700;">無障礙大字標題預覽（18pt / 14pt 粗體）</div>
+        <div style="font-size:14px; margin-top:4px;">這是一段標準內文字級預覽：輕匣 LiteBox 協助你確認網頁按鈕與字體清晰可讀。</div>
+      </div>
+      <div id="tb-wcag-badges" class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; gap:8px;"></div>
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:14px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">CSS 漸層工坊</strong>
+        <select id="tb-grad-type" class="select-input select-sm" aria-label="漸層類型">
+          <option value="linear" selected>線性漸層 linear</option>
+          <option value="radial">放射漸層 radial</option>
+        </select>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px;">
+          角度 <span id="tb-grad-angle-val" class="mono">135°</span>
+          <input type="range" id="tb-grad-angle" min="0" max="360" value="135" style="width:100px;" />
+        </label>
+        <input type="color" id="tb-grad-c1" value="#1d4ed8" aria-label="漸層色 1" style="width:34px; height:30px; border:1px solid var(--border-crisp); border-radius:6px; padding:2px;" />
+        <input type="color" id="tb-grad-c2" value="#7c3aed" aria-label="漸層色 2" style="width:34px; height:30px; border:1px solid var(--border-crisp); border-radius:6px; padding:2px;" />
+        <button type="button" id="tb-grad-copy" class="btn btn-subtle btn-sm">複製 CSS</button>
+      </div>
+      <div id="tb-grad-swatch" style="margin-top:8px; height:64px; border-radius:10px; border:1px solid var(--border-crisp);"></div>
+      <div id="tb-grad-css" class="mono tb-hint" style="margin-top:6px;"></div>
     </div>
   `;
 
@@ -4807,4 +4885,168 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     onSavingsUpdate?.();
     showToast("已於本地下載前後對比圖 (.JPG)");
   });
+
+  // === 工具 41：離線 2FA TOTP 驗證碼計算／除錯器（0% VPS） ===
+  const totpIn = container.querySelector("#tb-totp-secret");
+  const totpPane = totpIn.closest(".tb-pane");
+  const totpDigits = container.querySelector("#tb-totp-digits");
+  const totpPeriod = container.querySelector("#tb-totp-period");
+  const totpCodeEl = container.querySelector("#tb-totp-code");
+  const totpNextEl = container.querySelector("#tb-totp-next");
+  const totpMetaEl = container.querySelector("#tb-totp-meta");
+  const totpCdEl = container.querySelector("#tb-totp-countdown");
+  const totpCopyBtn = container.querySelector("#tb-totp-copy");
+  const totpUriBtn = container.querySelector("#tb-totp-copy-uri");
+  let lastTotp = null;
+
+  const formatOtpCode = (c) => (c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : `${c.slice(0, 3)} ${c.slice(3)}`);
+
+  const renderTotp = () => {
+    const raw = totpIn.value.trim();
+    if (!raw) {
+      lastTotp = null;
+      totpCodeEl.textContent = "--- ---";
+      totpNextEl.textContent = "";
+      totpCdEl.textContent = "-- s";
+      totpMetaEl.textContent = "請貼入密鑰或按「隨機測試密鑰」體驗即時倒數計算";
+      totpCopyBtn.disabled = true;
+      totpUriBtn.disabled = true;
+      return;
+    }
+    try {
+      const res = computeTotp(raw, Date.now(), {
+        digits: Number(totpDigits.value) === 8 ? 8 : 6,
+        period: Number(totpPeriod.value) || 30,
+      });
+      lastTotp = res;
+      totpCodeEl.textContent = formatOtpCode(res.code);
+      totpNextEl.textContent = `下一組預覽：${formatOtpCode(res.nextCode)}`;
+      totpCdEl.textContent = `剩餘 ${res.remainingSec}s / ${res.period}s`;
+      const tag = res.label || res.issuer || "Base32 密鑰";
+      totpMetaEl.textContent = `${tag} · ${res.digits} 位數 · SHA-1（純本機即時計算）`;
+      totpCopyBtn.disabled = false;
+      totpUriBtn.disabled = false;
+    } catch (err) {
+      lastTotp = null;
+      totpCodeEl.textContent = "格式錯誤";
+      totpNextEl.textContent = "";
+      totpCdEl.textContent = "-- s";
+      totpMetaEl.textContent = err.message || "無法解析密鑰";
+      totpCopyBtn.disabled = true;
+      totpUriBtn.disabled = true;
+    }
+  };
+
+  [totpIn, totpDigits, totpPeriod].forEach((el) => {
+    el.addEventListener("input", renderTotp);
+    el.addEventListener("change", renderTotp);
+  });
+  container.querySelector("#tb-totp-gen").addEventListener("click", () => {
+    const rand = new Uint8Array(20);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(rand);
+    else for (let i = 0; i < rand.length; i++) rand[i] = Math.floor(Math.random() * 256);
+    totpIn.value = encodeBase32(rand);
+    renderTotp();
+    showToast("已於本機產生 160-bit 隨機 Base32 測試密鑰");
+  });
+  totpCopyBtn.addEventListener("click", async () => {
+    if (!lastTotp) return;
+    const ok = await copyTextSafe(lastTotp.code);
+    showToast(ok ? `已複製驗證碼 ${lastTotp.code}` : "無法寫入剪貼簿", !ok);
+  });
+  totpUriBtn.addEventListener("click", async () => {
+    if (!lastTotp) return;
+    const ok = await copyTextSafe(lastTotp.otpauthUri);
+    showToast(ok ? "已複製 otpauth:// URI（可直接貼至 QR Code 工具產生掃描碼）" : "無法寫入剪貼簿", !ok);
+  });
+  setInterval(() => {
+    if (!document.hidden && totpPane && !totpPane.classList.contains("hidden") && totpIn.value.trim()) {
+      renderTotp();
+    }
+  }, 1000);
+
+  // === 工具 42：WCAG 2.1 無障礙色彩對比度檢測與 CSS 漸層工坊（0% VPS） ===
+  const wcagFgPick = container.querySelector("#tb-wcag-fg-pick");
+  const wcagFg = container.querySelector("#tb-wcag-fg");
+  const wcagBgPick = container.querySelector("#tb-wcag-bg-pick");
+  const wcagBg = container.querySelector("#tb-wcag-bg");
+  const wcagPreview = container.querySelector("#tb-wcag-preview");
+  const wcagBadges = container.querySelector("#tb-wcag-badges");
+
+  const renderWcag = () => {
+    try {
+      const res = computeWcagContrast(wcagFg.value, wcagBg.value);
+      wcagFgPick.value = res.fg;
+      wcagBgPick.value = res.bg;
+      wcagPreview.style.color = res.fg;
+      wcagPreview.style.background = res.bg;
+      const badge = (label, ok) =>
+        `<span class="badge ${ok ? "badge-local" : "badge-server"}" style="font-size:12px;">${ok ? "✓" : "✕"} ${label}</span>`;
+      wcagBadges.innerHTML =
+        `<span class="badge badge-local mono" style="font-size:13px;">對比度 ${res.ratio}:1（${esc(res.grade)}）</span>` +
+        badge("AA 內文 ≥4.5", res.aaNormal) +
+        badge("AA 大字 ≥3.0", res.aaLarge) +
+        badge("AAA 內文 ≥7.0", res.aaaNormal);
+    } catch (err) {
+      wcagBadges.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  wcagFgPick.addEventListener("input", () => {
+    wcagFg.value = wcagFgPick.value;
+    renderWcag();
+  });
+  wcagBgPick.addEventListener("input", () => {
+    wcagBg.value = wcagBgPick.value;
+    renderWcag();
+  });
+  wcagFg.addEventListener("input", renderWcag);
+  wcagBg.addEventListener("input", renderWcag);
+  container.querySelector("#tb-wcag-swap").addEventListener("click", () => {
+    const tmp = wcagFg.value;
+    wcagFg.value = wcagBg.value;
+    wcagBg.value = tmp;
+    renderWcag();
+  });
+  container.querySelector("#tb-wcag-fix").addEventListener("click", () => {
+    try {
+      const fixed = suggestAccessibleColor(wcagFg.value, wcagBg.value, 4.5);
+      wcagFg.value = fixed.hex;
+      renderWcag();
+      showToast(fixed.changed ? `已將文字色微調為 ${fixed.hex}（對比度 ${fixed.ratio}:1）` : "目前配色已通過 WCAG AA 標準");
+    } catch (err) {
+      showToast(err.message || "色碼格式不正確", true);
+    }
+  });
+  renderWcag();
+
+  const gradType = container.querySelector("#tb-grad-type");
+  const gradAngle = container.querySelector("#tb-grad-angle");
+  const gradAngleVal = container.querySelector("#tb-grad-angle-val");
+  const gradC1 = container.querySelector("#tb-grad-c1");
+  const gradC2 = container.querySelector("#tb-grad-c2");
+  const gradSwatch = container.querySelector("#tb-grad-swatch");
+  const gradCssEl = container.querySelector("#tb-grad-css");
+  let lastGradCss = "";
+
+  const renderGrad = () => {
+    gradAngleVal.textContent = `${gradAngle.value}°`;
+    try {
+      const g = buildCssGradient(gradType.value, Number(gradAngle.value), [gradC1.value, gradC2.value]);
+      lastGradCss = g.css;
+      gradSwatch.style.background = g.value;
+      gradCssEl.textContent = g.css;
+    } catch {
+      lastGradCss = "";
+    }
+  };
+  [gradType, gradAngle, gradC1, gradC2].forEach((el) => {
+    el.addEventListener("input", renderGrad);
+    el.addEventListener("change", renderGrad);
+  });
+  container.querySelector("#tb-grad-copy").addEventListener("click", async () => {
+    if (!lastGradCss) return;
+    const ok = await copyTextSafe(lastGradCss);
+    showToast(ok ? "已複製 CSS 漸層樣式" : "無法寫入剪貼簿", !ok);
+  });
+  renderGrad();
 }
