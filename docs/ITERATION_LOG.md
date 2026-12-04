@@ -1353,6 +1353,23 @@
   4. **自動化驗證（`tests/test_stage83_doc_ooxml_bomb_and_pptx_oom.py`）**：實測 512 KB Deflate 炸彈於 128 KB 中途即時攔截、125 頁 PDF 轉 PPTX 前置拒收、4000×3000 pt 海報夾緊 `≤ 2048 px` 與含 `\x07\x0c` 備忘稿正常產出，以及純文字行數上限截斷。
 - **驗證結果**：15/15 測試通過（2.38s）。
 
+---
+
+## Stage 84：零算力百寶箱擴充至 44 項（#43 手寫透明簽名・電子紅章工坊＋#44 日期／工作天／時區／工時加總計算器）
+
+- **時間**：2026-12-05 07:07 (+08:00)
+- **備份分支**：`backup/stage-84-sig-stamp-and-date-calc`
+- **目標**：將本地零算力百寶箱推升至 **44 項**（全站累積 **34 項 PDF 瑞士刀＋44 項零算力百寶箱＝78 項專精工具**），補足日常辦公最高頻的「透明簽名／傳統私章電子化」與「合約工作天／跨時區／工時加總計算」兩大零上傳離線需求。
+- **核心變更**：
+  1. **#43 手寫透明簽名板・傳統電子紅章工坊（`sig-stamp`）（`static/local-engines.js?v=22`, `static/toolbox.js?v=36`）**：
+     - 支援滑鼠／觸控／Apple Pencil 手寫簽名（墨黑／鋼筆深藍／朱砂紅、2–10px 筆寬），下載時自動精準裁切透明背景最小外接框並即時 `releaseCanvas()`；
+     - 新增 `computeSealLayout()` 支援傳統中文右起直排 2×2 方形私章（3 字自動補「印」）、圓形公司／核准章與橫式收訖日期章，透明底 `.PNG` 可直接匯入「PDF 工具箱 → 電子簽名／蓋章」，個人筆跡絕不離機。
+  2. **#44 日期區間・工作天・全球時區・工時加總計算器（`date-calc`）（`static/text-tools.js?v=17`, `static/toolbox.js?v=36`）**：
+     - 新增 `diffCalendarDates()`（精算自然年月日、總天數、週一～週五工作天與週末天，免除夏令時偏移）、`addBusinessDays()`（雙向加減工作天推算目標日期與繁中星期）、`sumDurationLines()`（支援 `HH:MM:SS`／`MM:SS`／`1.5h`／`35m`／`45s` 多格式工時與片長加總）及 `formatWorldClocks()`（7 大城市即時對照與一鍵複製）。
+  3. **⌘K 指令清單、PWA 清單與快取同步（`static/app.js?v=58`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：升級至 `litebox-shell-v62`，全站 78 項工具 100% 同步索引。
+  4. **自動化驗證（`tests/test_stage84_sig_stamp_and_date_calc.py`）**：於 JSC 實測傳統私章右起直排座標、閏年跨月、週五 +1 工作天跳週一、多格式片長加總與 78 項跨檔完整度守衛。
+- **驗證結果**：23/23 測試通過（1.60s）。
+
 
 
 

@@ -3271,3 +3271,57 @@ export function computeAbCompareLayout(outW, outH, mode = "side", gap = 6) {
     divider: { x: w1, y: 0, w: g, h: ch },
   };
 }
+
+/**
+ * 工具 43：電子私章／圓形核准章／橫式日期章純幾何排版計算器（零 DOM，0% VPS CPU）。
+ * 傳統方形私章遵循中文右起直排習慣（如「王小明印」：右行 王/小、左行 明/印）。
+ */
+export function computeSealLayout(rawText, style = "square", dateText = "") {
+  const clean = String(rawText || "").replace(/\s+/g, "").slice(0, 12);
+  if (!clean) throw new Error("請輸入印章文字（1–12 字）。");
+  const chars = Array.from(clean);
+  const kind = ["square", "round", "rect"].includes(style) ? style : "square";
+  const dateStr = String(dateText || "").trim().slice(0, 18);
+
+  if (kind === "square") {
+    const size = 360;
+    let grid = chars.slice(0, 4);
+    if (grid.length === 3) grid = [...grid, "印"];
+    const cells = [];
+    if (grid.length === 1) {
+      cells.push({ ch: grid[0], cx: size / 2, cy: size / 2, fontSize: 190 });
+    } else if (grid.length === 2) {
+      cells.push({ ch: grid[0], cx: size / 2, cy: 118, fontSize: 122 });
+      cells.push({ ch: grid[1], cx: size / 2, cy: 244, fontSize: 122 });
+    } else {
+      // 標準 2×2 右起直排：[0]右上、[1]右下、[2]左上、[3]左下
+      cells.push({ ch: grid[0], cx: 242, cy: 118, fontSize: 112 });
+      cells.push({ ch: grid[1], cx: 242, cy: 242, fontSize: 112 });
+      cells.push({ ch: grid[2], cx: 118, cy: 118, fontSize: 112 });
+      cells.push({ ch: grid[3], cx: 118, cy: 242, fontSize: 112 });
+    }
+    return { style: kind, width: size, height: size, cells, text: grid.join(""), dateText: "" };
+  }
+
+  if (kind === "round") {
+    const size = 360;
+    return {
+      style: kind,
+      width: size,
+      height: size,
+      radius: 158,
+      text: chars.slice(0, 10).join(""),
+      dateText: dateStr,
+      cells: [],
+    };
+  }
+
+  return {
+    style: "rect",
+    width: 440,
+    height: dateStr ? 210 : 156,
+    text: chars.slice(0, 12).join(""),
+    dateText: dateStr,
+    cells: [],
+  };
+}

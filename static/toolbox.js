@@ -16,6 +16,7 @@ import {
   computeIdPhotoSheetLayout,
   computeLetterboxLayout,
   computeMockupFrameLayout,
+  computeSealLayout,
   decodeImageBitmapSafe,
   decryptFileVaultLocally,
   drawWatermarkOnCanvas,
@@ -36,9 +37,10 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=21";
+} from "./local-engines.js?v=22";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
+  addBusinessDays,
   buildCssGradient,
   buildFaviconKitMeta,
   buildStandaloneMarkdownHtml,
@@ -55,6 +57,7 @@ import {
   copyTextSafe,
   csvToJson,
   decodeJwtLocal,
+  diffCalendarDates,
   diffJsonSemantic,
   diffLinesLcs,
   encodeBase32,
@@ -63,6 +66,7 @@ import {
   explainCronZh,
   flattenJsonPaths,
   formatSubtitles,
+  formatWorldClocks,
   formatZhTypeset,
   generateSecurePassword,
   hexToColorFormats,
@@ -80,7 +84,8 @@ import {
   shiftSubtitles,
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
-} from "./text-tools.js?v=16";
+  sumDurationLines,
+} from "./text-tools.js?v=17";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -195,15 +200,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 42 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 44 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 42 項工具（例：TOTP 2FA、WCAG 對比度、盤古排版、前後對比、表格互轉、條碼、AES 加密）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 44 項工具（例：手寫簽名、電子紅章、工作天、TOTP 2FA、WCAG、表格互轉、AES 加密）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (42)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (44)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -230,6 +235,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="social-kit" data-tb-cat="image" data-tb-kw="社群 封面 尺寸 裁切 youtube ig reels og 頭像 zip">社群多尺寸裁切包</button>
       <button type="button" class="tb-tab" data-tb="border-frame" data-tb-cat="image" data-tb-kw="相框 留白 補邊 無裁切 拍立得 polaroid 模糊 背景 ig 卡片">無裁切留白／拍立得相框</button>
       <button type="button" class="tb-tab" data-tb="ab-compare" data-tb-cat="image" data-tb-kw="對比 前後 before after 比較圖 拼圖 標籤 修改前 修改後">Before/After 前後對比圖</button>
+      <button type="button" class="tb-tab" data-tb="sig-stamp" data-tb-cat="image" data-tb-kw="簽名 手寫 印章 紅章 電子章 私章 核准章 透明 png 合約">手寫透明簽名・電子紅章</button>
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
@@ -243,6 +249,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="md-viewer" data-tb-cat="doc" data-tb-kw="markdown md 預覽 html 列印 文件">Markdown 預覽匯出</button>
       <button type="button" class="tb-tab" data-tb="text-clean" data-tb-cat="doc" data-tb-kw="pdf 斷行 修復 合併 全形 半形 去重 排序 文字 整理">斷行修復・去重排序</button>
       <button type="button" class="tb-tab" data-tb="zh-typeset" data-tb-cat="doc" data-tb-kw="盤古 排版 繁中 標點 校正 ai 貼文 markdown 清除 空格 line">繁中盤古排版・AI 淨化</button>
+      <button type="button" class="tb-tab" data-tb="date-calc" data-tb-cat="doc" data-tb-kw="日期 工作天 倒數 排程 時區 timezone 工時 時間 加總 計算機">日期・工作天・時區・工時</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -1453,6 +1460,76 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       </div>
       <div id="tb-grad-swatch" style="margin-top:8px; height:64px; border-radius:10px; border:1px solid var(--border-crisp);"></div>
       <div id="tb-grad-css" class="mono tb-hint" style="margin-top:6px;"></div>
+    </div>
+
+    <!-- 43. 離線手寫透明簽名板・傳統電子紅章工坊 -->
+    <div class="tb-pane hidden" data-tb-pane="sig-stamp">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">手寫透明簽名板</strong>
+        <select id="tb-sig-color" class="select-input select-sm" aria-label="筆墨顏色">
+          <option value="#0f172a" selected>經典墨黑</option>
+          <option value="#1d4ed8">鋼筆深藍</option>
+          <option value="#b91c1c">朱砂紅墨</option>
+        </select>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px;">
+          筆寬 <input type="range" id="tb-sig-width" min="2" max="10" value="4" style="width:84px;" />
+        </label>
+        <button type="button" id="tb-sig-clear" class="btn btn-subtle btn-sm">清空重簽</button>
+        <button type="button" id="tb-sig-dl" class="btn btn-primary btn-sm">裁切透明背景下載 (.PNG)</button>
+      </div>
+      <div style="margin-top:8px; border:1px dashed var(--border-strong); border-radius:10px; background:#ffffff; touch-action:none; overflow:hidden;">
+        <canvas id="tb-sig-canvas" width="760" height="220" style="width:100%; height:190px; display:block; cursor:crosshair;"></canvas>
+      </div>
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:14px 0;" />
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">傳統電子紅章工坊</strong>
+        <select id="tb-seal-style" class="select-input select-sm" aria-label="印章版型">
+          <option value="square" selected>傳統方形私章（右起直排 2×2）</option>
+          <option value="round">圓形公司／核准章</option>
+          <option value="rect">橫式收訖／核准日期章</option>
+        </select>
+        <input type="text" id="tb-seal-text" class="text-input" style="width:150px;" value="王小明印" maxlength="12" aria-label="印章文字" />
+        <input type="text" id="tb-seal-date" class="text-input mono" style="width:125px;" value="2026.12.05" maxlength="18" placeholder="選填日期" aria-label="印章日期" />
+        <button type="button" id="tb-seal-dl" class="btn btn-primary btn-sm">下載透明紅章 (.PNG)</button>
+      </div>
+      <div style="margin-top:10px; display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+        <canvas id="tb-seal-canvas" width="360" height="360" style="width:150px; height:auto; border:1px dashed var(--border-crisp); border-radius:8px; background:var(--bg-recessed);"></canvas>
+        <div id="tb-seal-status" class="tb-hint" style="flex:1; min-width:200px;">透明底 PNG 簽名與電子紅章可直接匯入「PDF 工具箱 → 電子簽名／蓋章」或 Word 文件，筆跡絕不離開你的裝置（0% VPS）。</div>
+      </div>
+    </div>
+
+    <!-- 44. 離線日期區間・工作天・全球時區・工時加總計算器 -->
+    <div class="tb-pane hidden" data-tb-pane="date-calc">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+          起日 <input type="date" id="tb-dc-start" class="text-input" style="width:150px;" />
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+          迄日 <input type="date" id="tb-dc-end" class="text-input" style="width:150px;" />
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+          起日加減工作天 <input type="number" id="tb-dc-bdays" class="text-input mono" style="width:84px;" value="15" min="-5000" max="5000" />
+        </label>
+        <button type="button" id="tb-dc-today" class="btn btn-subtle btn-sm">重設今天</button>
+      </div>
+      <div id="tb-dc-summary" style="margin-top:10px; padding:12px 14px; border-radius:10px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:13px; line-height:1.7;"></div>
+      <div class="tb-controls-row" style="margin-top:12px; align-items:flex-start; flex-wrap:wrap;">
+        <div style="flex:1; min-width:240px;">
+          <label class="field-label" for="tb-dc-durations">工時／影片片長加總（每行一筆，支援 HH:MM:SS、MM:SS、1.5h、45m）</label>
+          <textarea id="tb-dc-durations" class="text-input mono" rows="4" placeholder="01:25:30&#10;42:15&#10;1.5h&#10;35m">01:25:30
+42:15
+1.5h
+35m</textarea>
+          <div id="tb-dc-dur-out" class="tb-hint mono" style="margin-top:6px;"></div>
+        </div>
+        <div style="flex:1; min-width:240px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+            <span class="field-label" style="margin:0;">全球主要時區即時對照</span>
+            <button type="button" id="tb-dc-copy-tz" class="btn btn-ghost btn-sm">複製時區表</button>
+          </div>
+          <div id="tb-dc-clocks" class="mono" style="padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -5060,4 +5137,264 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     showToast(ok ? "已複製 CSS 漸層樣式" : "無法寫入剪貼簿", !ok);
   });
   renderGrad();
+
+  // === 工具 43：離線手寫透明簽名板・傳統電子紅章工坊（0% VPS） ===
+  const sigCanvas = container.querySelector("#tb-sig-canvas");
+  const sigCtx = sigCanvas.getContext("2d");
+  const sigColor = container.querySelector("#tb-sig-color");
+  const sigWidth = container.querySelector("#tb-sig-width");
+  let sigDrawing = false;
+  let sigHasInk = false;
+
+  const sigPos = (ev) => {
+    const r = sigCanvas.getBoundingClientRect();
+    return {
+      x: ((ev.clientX - r.left) / Math.max(1, r.width)) * sigCanvas.width,
+      y: ((ev.clientY - r.top) / Math.max(1, r.height)) * sigCanvas.height,
+    };
+  };
+  sigCanvas.addEventListener("pointerdown", (ev) => {
+    sigDrawing = true;
+    sigHasInk = true;
+    sigCanvas.setPointerCapture?.(ev.pointerId);
+    const p = sigPos(ev);
+    sigCtx.beginPath();
+    sigCtx.moveTo(p.x, p.y);
+    sigCtx.strokeStyle = sigColor.value || "#0f172a";
+    sigCtx.lineWidth = Number(sigWidth.value) || 4;
+    sigCtx.lineCap = "round";
+    sigCtx.lineJoin = "round";
+  });
+  sigCanvas.addEventListener("pointermove", (ev) => {
+    if (!sigDrawing) return;
+    const p = sigPos(ev);
+    sigCtx.lineTo(p.x, p.y);
+    sigCtx.stroke();
+  });
+  const endSigDraw = () => {
+    sigDrawing = false;
+  };
+  sigCanvas.addEventListener("pointerup", endSigDraw);
+  sigCanvas.addEventListener("pointercancel", endSigDraw);
+
+  container.querySelector("#tb-sig-clear").addEventListener("click", () => {
+    sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+    sigHasInk = false;
+  });
+
+  container.querySelector("#tb-sig-dl").addEventListener("click", async () => {
+    if (!sigHasInk) {
+      showToast("請先在畫布上簽寫筆跡", true);
+      return;
+    }
+    const { width, height } = sigCanvas;
+    const data = sigCtx.getImageData(0, 0, width, height).data;
+    let minX = width, minY = height, maxX = 0, maxY = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (data[(y * width + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX <= minX || maxY <= minY) {
+      showToast("未偵測到有效簽名筆跡", true);
+      return;
+    }
+    const pad = 16;
+    const tw = Math.min(width, maxX - minX + 1 + pad * 2);
+    const th = Math.min(height, maxY - minY + 1 + pad * 2);
+    const out = document.createElement("canvas");
+    out.width = tw;
+    out.height = th;
+    try {
+      const octx = out.getContext("2d");
+      octx.drawImage(sigCanvas, minX, minY, maxX - minX + 1, maxY - minY + 1, pad, pad, maxX - minX + 1, maxY - minY + 1);
+      const blob = await new Promise((resolve) => out.toBlob(resolve, "image/png"));
+      if (blob) {
+        downloadBlob(blob, "litebox_signature.png");
+        recordLocalSavings(blob.size);
+        onSavingsUpdate?.();
+        showToast(`已下載透明底簽名檔 (${tw}×${th} PNG)`);
+      }
+    } finally {
+      releaseCanvas(out);
+    }
+  });
+
+  const sealStyle = container.querySelector("#tb-seal-style");
+  const sealText = container.querySelector("#tb-seal-text");
+  const sealDate = container.querySelector("#tb-seal-date");
+  const sealCanvas = container.querySelector("#tb-seal-canvas");
+  const sealStatus = container.querySelector("#tb-seal-status");
+
+  const renderSeal = () => {
+    try {
+      const layout = computeSealLayout(sealText.value, sealStyle.value, sealDate.value);
+      sealCanvas.width = layout.width;
+      sealCanvas.height = layout.height;
+      const ctx = sealCanvas.getContext("2d");
+      ctx.clearRect(0, 0, layout.width, layout.height);
+      const red = "#c81e1e";
+      ctx.strokeStyle = red;
+      ctx.fillStyle = red;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const serifFont = '"Songti TC", "PMingLiU", "Noto Serif TC", "PingFang TC", serif';
+
+      if (layout.style === "square") {
+        ctx.lineWidth = 14;
+        ctx.strokeRect(22, 22, layout.width - 44, layout.height - 44);
+        ctx.lineWidth = 3;
+        ctx.strokeRect(36, 36, layout.width - 72, layout.height - 72);
+        for (const cell of layout.cells) {
+          ctx.font = `700 ${cell.fontSize}px ${serifFont}`;
+          ctx.fillText(cell.ch, cell.cx, cell.cy + 4);
+        }
+      } else if (layout.style === "round") {
+        const cx = layout.width / 2;
+        const cy = layout.height / 2;
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(cx, cy, layout.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, layout.radius - 13, 0, Math.PI * 2);
+        ctx.stroke();
+        const chars = Array.from(layout.text);
+        if (chars.length <= 4) {
+          ctx.font = `700 54px ${serifFont}`;
+          ctx.fillText(layout.text, cx, layout.dateText ? cy - 26 : cy);
+        } else {
+          const arcSpan = Math.min(Math.PI * 1.35, chars.length * 0.34);
+          const startAng = -Math.PI / 2 - arcSpan / 2;
+          const step = chars.length > 1 ? arcSpan / (chars.length - 1) : 0;
+          ctx.font = `700 34px ${serifFont}`;
+          chars.forEach((ch, i) => {
+            const ang = startAng + i * step;
+            ctx.save();
+            ctx.translate(cx + Math.cos(ang) * (layout.radius - 42), cy + Math.sin(ang) * (layout.radius - 42));
+            ctx.rotate(ang + Math.PI / 2);
+            ctx.fillText(ch, 0, 0);
+            ctx.restore();
+          });
+          ctx.font = `700 44px ${serifFont}`;
+          ctx.fillText("★", cx, cy - 8);
+        }
+        if (layout.dateText) {
+          ctx.font = '700 26px "SF Mono", Menlo, monospace';
+          ctx.fillText(layout.dateText, cx, cy + 56);
+        }
+      } else {
+        ctx.lineWidth = 10;
+        ctx.strokeRect(14, 14, layout.width - 28, layout.height - 28);
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(26, 26, layout.width - 52, layout.height - 52);
+        const fSize = layout.text.length > 6 ? 38 : 52;
+        ctx.font = `700 ${fSize}px ${serifFont}`;
+        ctx.fillText(layout.text, layout.width / 2, layout.dateText ? 76 : layout.height / 2);
+        if (layout.dateText) {
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(42, 122);
+          ctx.lineTo(layout.width - 42, 122);
+          ctx.stroke();
+          ctx.font = '700 28px "SF Mono", Menlo, monospace';
+          ctx.fillText(layout.dateText, layout.width / 2, 156);
+        }
+      }
+      sealStatus.textContent = `即時預覽「${layout.text}」透明底紅章（${layout.width}×${layout.height} PNG · 0% VPS）。`;
+    } catch (err) {
+      sealStatus.textContent = err.message || "請輸入印章文字";
+    }
+  };
+  [sealStyle, sealText, sealDate].forEach((el) => {
+    el.addEventListener("input", renderSeal);
+    el.addEventListener("change", renderSeal);
+  });
+  renderSeal();
+
+  container.querySelector("#tb-seal-dl").addEventListener("click", async () => {
+    const blob = await new Promise((resolve) => sealCanvas.toBlob(resolve, "image/png"));
+    if (!blob) return;
+    downloadBlob(blob, `litebox_seal_${sealStyle.value}.png`);
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+    showToast("已下載透明底電子紅章 (.PNG)");
+  });
+
+  // === 工具 44：離線日期區間・工作天・全球時區・工時加總計算器（0% VPS） ===
+  const dcStart = container.querySelector("#tb-dc-start");
+  const dcEnd = container.querySelector("#tb-dc-end");
+  const dcBdays = container.querySelector("#tb-dc-bdays");
+  const dcSummary = container.querySelector("#tb-dc-summary");
+  const dcDurIn = container.querySelector("#tb-dc-durations");
+  const dcDurOut = container.querySelector("#tb-dc-dur-out");
+  const dcClocks = container.querySelector("#tb-dc-clocks");
+
+  const todayIsoLocal = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const setDefaultDates = () => {
+    const today = todayIsoLocal();
+    dcStart.value = today;
+    const next30 = new Date(Date.now() + 30 * 86400000);
+    dcEnd.value = `${next30.getFullYear()}-${String(next30.getMonth() + 1).padStart(2, "0")}-${String(next30.getDate()).padStart(2, "0")}`;
+  };
+
+  const renderDateCalc = () => {
+    try {
+      const diff = diffCalendarDates(dcStart.value, dcEnd.value);
+      const bAdd = addBusinessDays(dcStart.value, Number(dcBdays.value || 0));
+      const dirLabel = diff.direction >= 0 ? "往後" : "往前";
+      dcSummary.innerHTML =
+        `<div><strong>自然日差（${esc(diff.start)} ${esc(diff.startWeekday)} → ${esc(diff.end)} ${esc(diff.endWeekday)}）：</strong>` +
+        `<span class="mono">${dirLabel} ${diff.totalDays} 天</span>（${diff.years} 年 ${diff.months} 月 ${diff.days} 日 · ${diff.weeks} 週又 ${diff.remDays} 天）</div>` +
+        `<div><strong>工作日拆解（週一～週五）：</strong><span class="mono">${diff.businessDays} 個工作天</span> ＋ <span class="mono">${diff.weekendDays} 天週末</span></div>` +
+        `<div><strong>工作天推算（起日 ${bAdd.businessDelta >= 0 ? "+" : ""}${bAdd.businessDelta} 個工作天）：</strong>` +
+        `<span class="mono" style="font-weight:700;">${esc(bAdd.date)}（${esc(bAdd.weekday)}）</span>（跨 ${Math.abs(bAdd.calendarDelta)} 個日曆天）</div>`;
+    } catch (err) {
+      dcSummary.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+
+  const renderDurSum = () => {
+    const s = sumDurationLines(dcDurIn.value);
+    dcDurOut.textContent = `合計 ${s.count} 筆：${s.hms}（共 ${s.decimalHours} 小時 / ${s.totalMinutes} 分鐘）${s.skipped.length ? ` · 略過 ${s.skipped.length} 筆無法解析` : ""}`;
+  };
+
+  let lastClocksText = "";
+  const renderClocks = () => {
+    const rows = formatWorldClocks(Date.now());
+    lastClocksText = rows.map((r) => `${r.label}: ${r.time}`).join("\n");
+    dcClocks.innerHTML = rows
+      .map((r) => `<div style="display:flex; justify-content:space-between; gap:8px;"><span>${esc(r.label)}</span><strong>${esc(r.time)}</strong></div>`)
+      .join("");
+  };
+
+  setDefaultDates();
+  renderDateCalc();
+  renderDurSum();
+  renderClocks();
+
+  [dcStart, dcEnd, dcBdays].forEach((el) => {
+    el.addEventListener("input", renderDateCalc);
+    el.addEventListener("change", renderDateCalc);
+  });
+  dcDurIn.addEventListener("input", renderDurSum);
+  container.querySelector("#tb-dc-today").addEventListener("click", () => {
+    setDefaultDates();
+    renderDateCalc();
+    renderClocks();
+  });
+  container.querySelector("#tb-dc-copy-tz").addEventListener("click", async () => {
+    renderClocks();
+    const ok = await copyTextSafe(lastClocksText);
+    showToast(ok ? "已複製全球時區對照表" : "無法寫入剪貼簿", !ok);
+  });
 }

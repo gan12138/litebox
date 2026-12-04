@@ -2563,3 +2563,182 @@ export function buildCssGradient(type = "linear", angle = 135, stops = ["#1d4ed8
     css: `background: ${value};`,
   };
 }
+
+// === 工具 44：離線日期區間、工作天、全球時區與工時／片長加總計算器（0% VPS） ===
+const ZH_WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+
+export function parseYmdDate(str) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(str || "").trim());
+  if (!m) throw new Error("日期格式須為 YYYY-MM-DD（例如 2026-12-05）。");
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    throw new Error(`無效的日曆日期：${str}`);
+  }
+  return dt;
+}
+
+export function formatUtcYmd(dt) {
+  const y = String(dt.getUTCFullYear()).padStart(4, "0");
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function diffCalendarDates(startStr, endStr) {
+  const d1 = parseYmdDate(startStr);
+  const d2 = parseYmdDate(endStr);
+  const diffMs = d2.getTime() - d1.getTime();
+  const direction = diffMs >= 0 ? 1 : -1;
+  const a = diffMs >= 0 ? d1 : d2;
+  const b = diffMs >= 0 ? d2 : d1;
+  const totalDays = Math.round((b.getTime() - a.getTime()) / 86400000);
+
+  // O(1) 精算不含終點的週一～週五工作天數（起始日隔天至終止日，含終止日；同日為 0）
+  const fullWeeks = Math.floor(totalDays / 7);
+  const remDays = totalDays % 7;
+  let businessDays = fullWeeks * 5;
+  let startDow = a.getUTCDay();
+  for (let i = 1; i <= remDays; i++) {
+    const dow = (startDow + i) % 7;
+    if (dow !== 0 && dow !== 6) businessDays++;
+  }
+  const weekendDays = totalDays - businessDays;
+
+  // 精算自然年／月／日差
+  let years = b.getUTCFullYear() - a.getUTCFullYear();
+  let months = b.getUTCMonth() - a.getUTCMonth();
+  let days = b.getUTCDate() - a.getUTCDate();
+  if (days < 0) {
+    const prevMonthLastDay = new Date(Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), 0)).getUTCDate();
+    days += prevMonthLastDay;
+    months -= 1;
+  }
+  if (months < 0) {
+    months += 12;
+    years -= 1;
+  }
+
+  return {
+    start: formatUtcYmd(d1),
+    end: formatUtcYmd(d2),
+    startWeekday: ZH_WEEKDAYS[d1.getUTCDay()],
+    endWeekday: ZH_WEEKDAYS[d2.getUTCDay()],
+    direction,
+    totalDays,
+    businessDays,
+    weekendDays,
+    weeks: fullWeeks,
+    remDays,
+    years,
+    months,
+    days,
+  };
+}
+
+export function addBusinessDays(startStr, deltaBusinessDays) {
+  const dt = parseYmdDate(startStr);
+  const n = Math.trunc(Number(deltaBusinessDays) || 0);
+  if (Math.abs(n) > 10000) throw new Error("工作天增減上限為 ±10,000 天。");
+  const cur = new Date(dt.getTime());
+  const step = n >= 0 ? 1 : -1;
+  let left = Math.abs(n);
+  let calendarDelta = 0;
+  while (left > 0) {
+    cur.setUTCDate(cur.getUTCDate() + step);
+    calendarDelta += step;
+    const dow = cur.getUTCDay();
+    if (dow !== 0 && dow !== 6) left--;
+  }
+  return {
+    date: formatUtcYmd(cur),
+    weekday: ZH_WEEKDAYS[cur.getUTCDay()],
+    businessDelta: n,
+    calendarDelta,
+  };
+}
+
+export function sumDurationLines(rawText) {
+  const lines = String(rawText || "")
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let totalSec = 0;
+  let count = 0;
+  const skipped = [];
+
+  for (const ln of lines) {
+    // 支援 HH:MM:SS、MM:SS、或 1.5h / 45m / 30s
+    const colon = /^(\d{1,4}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/.exec(ln);
+    if (colon) {
+      if (colon[3] !== undefined) {
+        totalSec += Number(colon[1]) * 3600 + Number(colon[2]) * 60 + Number(colon[3]);
+      } else {
+        totalSec += Number(colon[1]) * 60 + Number(colon[2]);
+      }
+      count++;
+      continue;
+    }
+    const unit = /^(\d+(?:\.\d+)?)\s*(h|hr|hrs|小時|m|min|mins|分|分鐘|s|sec|secs|秒)$/i.exec(ln);
+    if (unit) {
+      const v = Number(unit[1]);
+      const u = unit[2].toLowerCase();
+      if (u.startsWith("h") || u === "小時") totalSec += v * 3600;
+      else if (u.startsWith("m") || u.startsWith("分")) totalSec += v * 60;
+      else totalSec += v;
+      count++;
+      continue;
+    }
+    skipped.push(ln);
+  }
+
+  const rounded = Math.round(totalSec);
+  const hh = Math.floor(rounded / 3600);
+  const mm = Math.floor((rounded % 3600) / 60);
+  const ss = rounded % 60;
+  return {
+    count,
+    skipped,
+    totalSeconds: Number(totalSec.toFixed(2)),
+    hms: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`,
+    totalMinutes: Number((totalSec / 60).toFixed(2)),
+    decimalHours: Number((totalSec / 3600).toFixed(2)),
+  };
+}
+
+export function formatWorldClocks(nowMs = Date.now()) {
+  const dt = new Date(Number(nowMs));
+  const zones = [
+    { label: "臺北 / 香港 / 新加坡", tz: "Asia/Taipei", fallbackOffset: 8 },
+    { label: "東京 / 首爾", tz: "Asia/Tokyo", fallbackOffset: 9 },
+    { label: "雪梨", tz: "Australia/Sydney", fallbackOffset: 11 },
+    { label: "UTC 世界協調時", tz: "UTC", fallbackOffset: 0 },
+    { label: "倫敦", tz: "Europe/London", fallbackOffset: 0 },
+    { label: "紐約（美東）", tz: "America/New_York", fallbackOffset: -5 },
+    { label: "舊金山（美西）", tz: "America/Los_Angeles", fallbackOffset: -8 },
+  ];
+  return zones.map((z) => {
+    try {
+      const fmt = new Intl.DateTimeFormat("zh-TW", {
+        timeZone: z.tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+      return { label: z.label, tz: z.tz, time: fmt.format(dt) };
+    } catch {
+      const shifted = new Date(dt.getTime() + z.fallbackOffset * 3600000);
+      return {
+        label: z.label,
+        tz: z.tz,
+        time: `${formatUtcYmd(shifted)} ${String(shifted.getUTCHours()).padStart(2, "0")}:${String(shifted.getUTCMinutes()).padStart(2, "0")}`,
+      };
+    }
+  });
+}
