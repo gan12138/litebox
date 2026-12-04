@@ -5,8 +5,10 @@ import {
   buildZipStoredBlob,
   captureVideoFrameLocally,
   computeAspectCropRect,
+  computeIdPhotoSheetLayout,
   decodeImageBitmapSafe,
   drawWatermarkOnCanvas,
+  encodeAudioBufferToWav,
   encodeCanvasToIco,
   encodeCanvasToPng8,
   extractDominantPaletteFromRgba,
@@ -16,7 +18,7 @@ import {
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=6";
+} from "./local-engines.js?v=7";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   computeTextStats,
@@ -143,7 +145,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 16 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 18 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
@@ -151,12 +153,14 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="tb-subtabs" role="tablist" aria-label="本地工具切換">
       <button type="button" class="tb-tab active" data-tb="img-bundle">多圖合 PDF / 長圖</button>
       <button type="button" class="tb-tab" data-tb="batch-zip">批次壓縮／浮水印 ZIP</button>
+      <button type="button" class="tb-tab" data-tb="id-photo">證件照 4×6 排版</button>
       <button type="button" class="tb-tab" data-tb="gif-maker">動態 GIF 製作</button>
       <button type="button" class="tb-tab" data-tb="squoosh">畫質即時對比</button>
       <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
       <button type="button" class="tb-tab" data-tb="crop-grid">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab">SVG 精簡／轉圖</button>
       <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
+      <button type="button" class="tb-tab" data-tb="mic-rec">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
       <button type="button" class="tb-tab" data-tb="video-frame">影片封面截圖</button>
       <button type="button" class="tb-tab" data-tb="subtitle">字幕轉檔與調軸</button>
@@ -217,6 +221,37 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         </div>
       </div>
       <div id="tb-bz-status" class="mono" style="font-size:12px; color:var(--ink-muted); margin-top:6px;">尚未選取圖片，全部處理均於你的電腦本地執行，0% VPS 算力。</div>
+    </div>
+
+    <!-- 1.15 證件大頭照 300 DPI 4×6 沖印排版器（ibon / 超商 6 元列印，人臉照片絕不離機） -->
+    <div class="tb-pane hidden" data-tb-pane="id-photo">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇大頭照（絕不上傳）
+          <input type="file" id="tb-id-input" accept="image/*" hidden />
+        </label>
+        <select id="tb-id-spec" class="select-input select-sm">
+          <option value="tw_2inch_id" selected>臺灣 2 吋身分證／護照（35×45mm・8 張）</option>
+          <option value="tw_2inch_half">臺灣 2 吋半身照（42×47mm・6 張）</option>
+          <option value="tw_1inch">臺灣 1 吋證件照（28×35mm・10 張）</option>
+          <option value="us_visa">美國簽證 50×50mm（6 張）</option>
+        </select>
+        <label class="inline-check"><input type="checkbox" id="tb-id-guides" checked /><span>虛線裁切格線</span></label>
+        <button type="button" id="tb-id-dl-sheet" class="btn btn-primary btn-sm" disabled>下載 4×6 沖印版 (.JPG)</button>
+        <button type="button" id="tb-id-dl-single" class="btn btn-subtle btn-sm" disabled>下載單張數位檔</button>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px;">
+        <label class="field-label" style="margin:0;">縮放 <span id="tb-id-zoom-val" class="mono">100%</span></label>
+        <input id="tb-id-zoom" type="range" min="100" max="200" value="100" style="width:100px;" />
+        <label class="field-label" style="margin:0;">水平 <span id="tb-id-ox-val" class="mono">50%</span></label>
+        <input id="tb-id-ox" type="range" min="0" max="100" value="50" style="width:90px;" />
+        <label class="field-label" style="margin:0;">垂直 <span id="tb-id-oy-val" class="mono">35%</span></label>
+        <input id="tb-id-oy" type="range" min="0" max="100" value="35" style="width:90px;" />
+        <span id="tb-id-meta" class="mono" style="font-size:12px; color:var(--ink-muted);">標準 300 DPI（1800×1200 px）直接超商沖印 4×6 相片</span>
+      </div>
+      <div id="tb-id-wrap" class="tb-preview-box hidden" style="margin-top:8px;">
+        <canvas id="tb-id-canvas" class="tb-preview-canvas"></canvas>
+      </div>
     </div>
 
     <!-- 1.2 純瀏覽器端動態 GIF89a 製作器（多圖輪播 或 短片轉動圖，0% VPS CPU） -->
@@ -422,6 +457,21 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <div id="tb-wm-preview-wrap" class="tb-preview-box hidden">
         <canvas id="tb-wm-canvas" class="tb-preview-canvas"></canvas>
       </div>
+    </div>
+
+    <!-- 2.5 瀏覽器本地即時語音錄音機（Web Audio 音量表 + 匯出 WAV，0% VPS 算力） -->
+    <div class="tb-pane hidden" data-tb-pane="mic-rec">
+      <div class="tb-controls-row">
+        <button type="button" id="tb-mic-start" class="btn btn-primary btn-sm">● 開始錄音</button>
+        <button type="button" id="tb-mic-stop" class="btn btn-danger-ghost btn-sm" disabled>■ 停止並封裝 .WAV</button>
+        <button type="button" id="tb-mic-dl" class="btn btn-subtle btn-sm hidden">下載錄音檔</button>
+        <span id="tb-mic-timer" class="mono" style="font-size:13px; font-weight:700;">00:00</span>
+        <span id="tb-mic-status" style="font-size:12px; color:var(--ink-muted);">點擊開始錄音（需 HTTPS 或本機 localhost 並允許麥克風權限，錄音全程不離裝置）</span>
+      </div>
+      <div class="meter-track" style="height:10px; margin-top:10px;">
+        <div id="tb-mic-level" class="meter-fill" style="width:0%; transition:width 60ms linear;"></div>
+      </div>
+      <audio id="tb-mic-player" controls class="hidden" style="width:100%; margin-top:10px; height:36px;"></audio>
     </div>
 
     <!-- 3. 本地音訊波形剪輯與 WAV 匯出 -->
@@ -2066,5 +2116,240 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     } finally {
       zwRun.disabled = zwFiles.length === 0;
     }
+  });
+
+  // === 工具 17：證件大頭照 300 DPI 4×6 沖印排版器 ===
+  let idFile = null;
+  let idImg = null;
+  const idCanvas = container.querySelector("#tb-id-canvas");
+  const idCtx = idCanvas.getContext("2d");
+
+  function renderSingleIdTile(layout) {
+    const tile = document.createElement("canvas");
+    tile.width = layout.tileW;
+    tile.height = layout.tileH;
+    const tctx = tile.getContext("2d");
+    tctx.fillStyle = "#ffffff";
+    tctx.fillRect(0, 0, tile.width, tile.height);
+
+    const zoom = (Number(container.querySelector("#tb-id-zoom").value) || 100) / 100;
+    const ox = Number(container.querySelector("#tb-id-ox").value) || 50;
+    const oy = Number(container.querySelector("#tb-id-oy").value) || 35;
+    container.querySelector("#tb-id-zoom-val").textContent = `${Math.round(zoom * 100)}%`;
+    container.querySelector("#tb-id-ox-val").textContent = `${ox}%`;
+    container.querySelector("#tb-id-oy-val").textContent = `${oy}%`;
+
+    const baseRect = computeAspectCropRect(idImg.width, idImg.height, layout.tileW, layout.tileH, ox, oy);
+    const zw = Math.max(1, Math.round(baseRect.w / zoom));
+    const zh = Math.max(1, Math.round(baseRect.h / zoom));
+    const zx = Math.max(0, Math.min(idImg.width - zw, Math.round(baseRect.x + (baseRect.w - zw) * (ox / 100))));
+    const zy = Math.max(0, Math.min(idImg.height - zh, Math.round(baseRect.y + (baseRect.h - zh) * (oy / 100))));
+    tctx.drawImage(idImg, zx, zy, zw, zh, 0, 0, tile.width, tile.height);
+    return tile;
+  }
+
+  function redrawIdSheet() {
+    if (!idImg) return;
+    const specKey = container.querySelector("#tb-id-spec").value;
+    const showGuides = container.querySelector("#tb-id-guides").checked;
+    const layout = computeIdPhotoSheetLayout(specKey, 300);
+    const singleTile = renderSingleIdTile(layout);
+
+    idCanvas.width = layout.sheetW;
+    idCanvas.height = layout.sheetH;
+    idCtx.fillStyle = "#ffffff";
+    idCtx.fillRect(0, 0, layout.sheetW, layout.sheetH);
+
+    for (const t of layout.tiles) {
+      idCtx.drawImage(singleTile, t.x, t.y, t.w, t.h);
+      if (showGuides) {
+        idCtx.save();
+        idCtx.strokeStyle = "#cbd5e1";
+        idCtx.lineWidth = 2;
+        idCtx.setLineDash([8, 6]);
+        idCtx.strokeRect(t.x, t.y, t.w, t.h);
+        idCtx.restore();
+      }
+    }
+    container.querySelector("#tb-id-meta").textContent = `${layout.label} · 4×6 相紙排滿 ${layout.count} 張（${layout.sheetW}×${layout.sheetH} px @300 DPI）`;
+  }
+
+  container.querySelector("#tb-id-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const rendered = await renderImageToCanvas(f, { maxDimension: 3000 });
+      idFile = f;
+      idImg = rendered.canvas;
+      container.querySelector("#tb-id-wrap").classList.remove("hidden");
+      container.querySelector("#tb-id-dl-sheet").disabled = false;
+      container.querySelector("#tb-id-dl-single").disabled = false;
+      redrawIdSheet();
+    } catch (err) {
+      showToast(err.message || "無法載入照片", true);
+    }
+  });
+
+  ["#tb-id-spec", "#tb-id-guides", "#tb-id-zoom", "#tb-id-ox", "#tb-id-oy"].forEach((s) =>
+    container.querySelector(s).addEventListener("input", redrawIdSheet)
+  );
+
+  container.querySelector("#tb-id-dl-sheet").addEventListener("click", () => {
+    if (!idImg || !idFile) return;
+    const specKey = container.querySelector("#tb-id-spec").value;
+    idCanvas.toBlob(
+      (blob) => {
+        if (!blob) return showToast("匯出失敗", true);
+        downloadBlob(blob, `LiteBox_證件照4x6_${specKey}_300dpi.jpg`);
+        recordLocalSavings(idFile.size);
+        onSavingsUpdate?.();
+        showToast("已下載 300 DPI 4×6 沖印排版檔（可直接至超商印出）");
+      },
+      "image/jpeg",
+      0.95
+    );
+  });
+
+  container.querySelector("#tb-id-dl-single").addEventListener("click", () => {
+    if (!idImg || !idFile) return;
+    const specKey = container.querySelector("#tb-id-spec").value;
+    const layout = computeIdPhotoSheetLayout(specKey, 300);
+    const single = renderSingleIdTile(layout);
+    single.toBlob(
+      (blob) => {
+        if (!blob) return showToast("匯出失敗", true);
+        downloadBlob(blob, `LiteBox_證件照單張_${specKey}_${layout.tileW}x${layout.tileH}.jpg`);
+        recordLocalSavings(idFile.size);
+        onSavingsUpdate?.();
+        showToast("已下載單張標準尺寸數位證件照");
+      },
+      "image/jpeg",
+      0.95
+    );
+  });
+
+  // === 工具 18：瀏覽器本地即時語音錄音機（0% VPS 算力） ===
+  let micStream = null;
+  let micRecorder = null;
+  let micChunks = [];
+  let micTimerId = null;
+  let micRafId = 0;
+  let micStartAt = 0;
+  let micResultBlob = null;
+  let micResultExt = "wav";
+  let micResultUrl = "";
+  let micAudioCtx = null;
+
+  const micStartBtn = container.querySelector("#tb-mic-start");
+  const micStopBtn = container.querySelector("#tb-mic-stop");
+  const micDlBtn = container.querySelector("#tb-mic-dl");
+  const micTimerEl = container.querySelector("#tb-mic-timer");
+  const micStatusEl = container.querySelector("#tb-mic-status");
+  const micLevelEl = container.querySelector("#tb-mic-level");
+  const micPlayer = container.querySelector("#tb-mic-player");
+
+  function stopMicStream() {
+    clearInterval(micTimerId);
+    cancelAnimationFrame(micRafId);
+    micLevelEl.style.width = "0%";
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    if (micAudioCtx) {
+      micAudioCtx.close().catch(() => {});
+      micAudioCtx = null;
+    }
+  }
+
+  micStartBtn.addEventListener("click", async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      return showToast("此瀏覽器或非安全連線環境不支援麥克風錄音（請使用 HTTPS 或 localhost）", true);
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micChunks = [];
+      micRecorder = new MediaRecorder(micStream);
+      micRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) micChunks.push(ev.data);
+      };
+      micRecorder.onstop = async () => {
+        stopMicStream();
+        micStatusEl.textContent = "正在於本地轉存 16-bit PCM .WAV…";
+        const rawBlob = new Blob(micChunks, { type: micRecorder.mimeType || "audio/webm" });
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          const ctx = new AC();
+          try {
+            const ab = await rawBlob.arrayBuffer();
+            const decoded = await ctx.decodeAudioData(ab.slice(0));
+            micResultBlob = encodeAudioBufferToWav(decoded);
+            micResultExt = "wav";
+          } finally {
+            ctx.close().catch(() => {});
+          }
+        } catch {
+          micResultBlob = rawBlob;
+          micResultExt = rawBlob.type.includes("mp4") ? "m4a" : "webm";
+        }
+        if (micResultUrl) URL.revokeObjectURL(micResultUrl);
+        micResultUrl = URL.createObjectURL(micResultBlob);
+        micPlayer.src = micResultUrl;
+        micPlayer.classList.remove("hidden");
+        micDlBtn.classList.remove("hidden");
+        micStatusEl.textContent = `錄音完成：${fmtBytes(micResultBlob.size)}（.${micResultExt.toUpperCase()}，0% VPS 流量）`;
+        micStartBtn.disabled = false;
+        micStopBtn.disabled = true;
+      };
+
+      // 即時音量表動畫
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        micAudioCtx = new AC();
+        const src = micAudioCtx.createMediaStreamSource(micStream);
+        const analyser = micAudioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const freq = new Uint8Array(analyser.frequencyBinCount);
+        const tickMeter = () => {
+          if (!micStream) return;
+          analyser.getByteTimeDomainData(freq);
+          let peak = 0;
+          for (let i = 0; i < freq.length; i++) {
+            const v = Math.abs(freq[i] - 128) / 128;
+            if (v > peak) peak = v;
+          }
+          micLevelEl.style.width = `${Math.min(100, Math.round(peak * 180))}%`;
+          micRafId = requestAnimationFrame(tickMeter);
+        };
+        tickMeter();
+      }
+
+      micStartAt = Date.now();
+      micTimerEl.textContent = "00:00";
+      micTimerId = setInterval(() => {
+        const s = Math.floor((Date.now() - micStartAt) / 1000);
+        micTimerEl.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+      }, 250);
+
+      micRecorder.start(250);
+      micStartBtn.disabled = true;
+      micStopBtn.disabled = false;
+      micStatusEl.textContent = "錄音進行中（僅儲存於本機瀏覽器記憶體）…";
+    } catch (err) {
+      stopMicStream();
+      showToast(err.message || "無法開啟麥克風權限", true);
+    }
+  });
+
+  micStopBtn.addEventListener("click", () => {
+    if (micRecorder && micRecorder.state !== "inactive") micRecorder.stop();
+  });
+
+  micDlBtn.addEventListener("click", () => {
+    if (!micResultBlob) return;
+    const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    downloadBlob(micResultBlob, `LiteBox_錄音_${stamp}.${micResultExt}`);
   });
 }

@@ -357,6 +357,19 @@
   4. **自動化驗證與快取同步（`tests/test_stage21_anim_csv_docker.py`, `static/sw.js`）**：同步快取至 `litebox-shell-v23`，實測動態 4 幀 GIF↔WebP 互轉（含旋轉）、45 列 Big5 7 欄 CSV 跨頁重複表頭 PDF 與 Docker 安全不變量。
 - **驗證結果**：`.venv/bin/pytest -v tests/` 全部 **53/53 通過**。
 
+---
+
+## Stage 22：0% VPS CPU 證件照 4×6 沖印排版器與瀏覽器本地語音錄音機
+
+- **時間**：2026-12-05 04:02 (+08:00)
+- **備份分支**：`backup/stage-22-idphoto-mic-recorder`
+- **目標**：將極高隱私敏感度的證件大頭照排版與語音錄製完全留在瀏覽器端執行（0% VPS 算力／頻寬、檔案絕不離機）。
+- **核心變更**：
+  1. **證件照 300 DPI 4×6 沖印排版幾何引擎（`static/local-engines.js`, `static/toolbox.js`）**：內建臺灣 2 吋身分證／護照（35×45mm・8 張）、2 吋半身照（42×47mm・6 張）、1 吋證件照（28×35mm・10 張）與美簽 50×50mm（6 張）規格，自動計算無重疊置中座標並可加虛線剪裁格線，同時支援下載單張數位檔與 300 DPI 1800×1200 超商 4×6 沖印版。
+  2. **本地即時語音錄音機（`static/toolbox.js`, `app/main.py`）**：結合 `MediaRecorder` 與 Web Audio `AnalyserNode` 即時音量表，錄畢自動於本機轉存 16-bit PCM `.WAV`；同步將 `Permissions-Policy` 調整為 `microphone=(self)`（其餘 `camera=(), geolocation=()` 維持全面封鎖），確保安全同源麥克風授權。
+  3. **JSC 幾何無重疊驗證與快取同步（`tests/test_client_js_engines.py`, `static/sw.js`）**：驗證全部 4 種證件照規格於 1800×1200 相紙上零越界、零重疊；本地零算力百寶箱擴充至 **18 項工具**，快取同步至 `litebox-shell-v24`。
+- **驗證結果**：12/12 測試通過（2.26s）。
+
 
 
 

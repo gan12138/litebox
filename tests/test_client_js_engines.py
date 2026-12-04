@@ -590,5 +590,46 @@ print(JSON.stringify({{
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def test_js_stage22_id_photo_4x6_sheet_layouts():
+    """驗證臺灣 2 吋護照(8張)、2 吋半身(6張)、1 吋(10張) 與美簽(6張) 300 DPI 4×6 排版無越界零重疊。"""
+    work_dir = _stage_ascii_js_dir()
+    try:
+        runner = work_dir / "_run_stage22.mjs"
+        runner.write_text(
+            """
+const eng = await import("./local-engines.js");
+const specs = ["tw_2inch_id", "tw_2inch_half", "tw_1inch", "us_visa"];
+const out = {};
+for (const k of specs) {
+  out[k] = eng.computeIdPhotoSheetLayout(k, 300);
+}
+print(JSON.stringify(out));
+""",
+            encoding="utf-8",
+        )
+        raw = _run_jsc_in_dir(work_dir, "_run_stage22.mjs", module=True)
+        res = json.loads(raw.strip().splitlines()[-1])
+
+        assert res["tw_2inch_id"]["count"] == 8
+        assert res["tw_2inch_half"]["count"] == 6
+        assert res["tw_1inch"]["count"] == 10
+        assert res["us_visa"]["count"] == 6
+
+        for key, lay in res.items():
+            assert lay["sheetW"] == 1800 and lay["sheetH"] == 1200
+            tiles = lay["tiles"]
+            for idx, t in enumerate(tiles):
+                assert t["x"] >= 0 and t["y"] >= 0, f"{key} 越界: {t}"
+                assert t["x"] + t["w"] <= lay["sheetW"], f"{key} 右緣越界: {t}"
+                assert t["y"] + t["h"] <= lay["sheetH"], f"{key} 底緣越界: {t}"
+                for other in tiles[idx + 1 :]:
+                    overlap_x = t["x"] < other["x"] + other["w"] and other["x"] < t["x"] + t["w"]
+                    overlap_y = t["y"] < other["y"] + other["h"] and other["y"] < t["y"] + t["h"]
+                    assert not (overlap_x and overlap_y), f"{key} 照片重疊: {t} vs {other}"
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+
 
 

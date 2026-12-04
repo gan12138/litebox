@@ -1513,3 +1513,57 @@ export function extractDominantPaletteFromRgba(data, maxColors = 6) {
   }
   return picked;
 }
+
+// === 純 JS 證件照 300 DPI 4×6 沖印排版幾何計算（0% VPS CPU，人臉照絕不離機） ===
+export const ID_PHOTO_SPECS = {
+  tw_2inch_id: { label: "臺灣 2 吋身分證／護照（35×45 mm）", mmW: 35, mmH: 45 },
+  tw_2inch_half: { label: "臺灣 2 吋半身照（42×47 mm）", mmW: 42, mmH: 47 },
+  tw_1inch: { label: "臺灣 1 吋證件照（28×35 mm）", mmW: 28, mmH: 35 },
+  us_visa: { label: "美國簽證／2×2 吋（50×50 mm）", mmW: 50, mmH: 50 },
+};
+
+/** 計算 4×6 英吋（152.4×101.6 mm）300 DPI 相紙上最密且不重疊的置中排版座標。 */
+export function computeIdPhotoSheetLayout(specKey = "tw_2inch_id", dpi = 300) {
+  const spec = ID_PHOTO_SPECS[specKey] || ID_PHOTO_SPECS.tw_2inch_id;
+  const effDpi = Math.max(150, Math.min(600, Number(dpi) || 300));
+  const sheetW = Math.round(6 * effDpi); // 1800 px @ 300 DPI
+  const sheetH = Math.round(4 * effDpi); // 1200 px @ 300 DPI
+  const tileW = Math.round((spec.mmW / 25.4) * effDpi);
+  const tileH = Math.round((spec.mmH / 25.4) * effDpi);
+  const minGap = Math.max(4, Math.round(effDpi * 0.02)); // ~6 px 裁切線間隙
+
+  const cols = Math.max(1, Math.floor((sheetW + minGap) / (tileW + minGap)));
+  const rows = Math.max(1, Math.floor((sheetH + minGap) / (tileH + minGap)));
+
+  const gapX = cols > 1 ? Math.min(Math.round(effDpi * 0.08), Math.floor((sheetW - cols * tileW) / (cols + 1))) : 0;
+  const gapY = rows > 1 ? Math.min(Math.round(effDpi * 0.08), Math.floor((sheetH - rows * tileH) / (rows + 1))) : 0;
+  const gridW = cols * tileW + (cols - 1) * gapX;
+  const gridH = rows * tileH + (rows - 1) * gapY;
+  const startX = Math.floor((sheetW - gridW) / 2);
+  const startY = Math.floor((sheetH - gridH) / 2);
+
+  const tiles = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      tiles.push({
+        x: startX + c * (tileW + gapX),
+        y: startY + r * (tileH + gapY),
+        w: tileW,
+        h: tileH,
+      });
+    }
+  }
+  return {
+    specKey,
+    label: spec.label,
+    dpi: effDpi,
+    sheetW,
+    sheetH,
+    tileW,
+    tileH,
+    cols,
+    rows,
+    count: tiles.length,
+    tiles,
+  };
+}
