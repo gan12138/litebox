@@ -1,6 +1,7 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
 import { encodeFramesToGifBlob } from "./gif-encoder.js?v=1";
 import {
+  applyGainAndFadeToChannels,
   buildImagesPdfBlob,
   buildZipStoredBlob,
   captureVideoFrameLocally,
@@ -14,15 +15,18 @@ import {
   encodeAudioBufferToWav,
   encodeCanvasToIco,
   encodeCanvasToPng8,
+  encodePcmChannelsToWavBytes,
   enhanceDocumentScanRgba,
   extractDominantPaletteFromRgba,
+  findNonSilentRange,
+  mergePcmTracks,
   optimizeSvgText,
   pixelateRgbaRect,
   processAudioToWavLocally,
   recordLocalSavings,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=10";
+} from "./local-engines.js?v=11";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,
@@ -156,15 +160,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 24 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 25 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 24 項工具（例：GIF、調色、馬賽克、Favicon、JWT、字幕）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 25 項工具（例：GIF、音訊合併、調色、馬賽克、Favicon、JWT）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (24)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all">全部 (25)</button>
         <button type="button" class="chip-btn" data-tb-filter="image">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc">檔案文件</button>
@@ -188,6 +192,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="watermark" data-tb-cat="image" data-tb-kw="證件 浮水印 防盜 身分證 影本">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec" data-tb-cat="media" data-tb-kw="錄音 麥克風 語音 wav">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim" data-tb-cat="media" data-tb-kw="音訊 波形 剪輯 靜音 wav mp3">音訊波形剪輯</button>
+      <button type="button" class="tb-tab" data-tb="audio-merge" data-tb-cat="media" data-tb-kw="音訊 合併 串接 拼接 語音 podcast wav mp3">多段音訊合併</button>
       <button type="button" class="tb-tab" data-tb="video-frame" data-tb-cat="media" data-tb-kw="影片 封面 截圖 mp4 探測">影片封面截圖</button>
       <button type="button" class="tb-tab" data-tb="subtitle" data-tb-cat="media" data-tb-kw="字幕 srt vtt lrc 歌詞 時間軸 調軸">字幕轉檔與調軸</button>
       <button type="button" class="tb-tab" data-tb="zip-lab" data-tb-cat="doc" data-tb-kw="zip 壓縮 解壓 檢視 打包">ZIP 檢視與打包</button>
@@ -960,6 +965,33 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <div class="tb-canvas-wrap" style="margin-top:8px; text-align:center;">
         <canvas id="tb-ps-canvas" class="hidden" style="max-width:100%; max-height:400px; border-radius:8px; border:1px solid var(--border);"></canvas>
       </div>
+    </div>
+
+    <!-- 25. 多段音訊無縫合併串接（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="audio-merge">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 加入音檔（MP3 / M4A / WAV，2–10 段）
+          <input type="file" id="tb-am-input" accept="audio/*" multiple hidden />
+        </label>
+        <select id="tb-am-rate" class="select-input select-sm" aria-label="取樣率">
+          <option value="24000" selected>24 kHz（語音清晰省空間）</option>
+          <option value="44100">44.1 kHz（標準音樂）</option>
+          <option value="16000">16 kHz（極致瘦身）</option>
+        </select>
+        <select id="tb-am-gap" class="select-input select-sm" aria-label="段落間隔">
+          <option value="0">無間隔直接相接</option>
+          <option value="0.5" selected>段間留白 0.5 秒</option>
+          <option value="1">段間留白 1.0 秒</option>
+          <option value="2">段間留白 2.0 秒</option>
+        </select>
+        <label class="inline-check"><input type="checkbox" id="tb-am-mono" checked /><span>單聲道</span></label>
+        <label class="inline-check"><input type="checkbox" id="tb-am-trim" /><span>每段去靜音</span></label>
+        <button type="button" id="tb-am-run" class="btn btn-primary btn-sm" disabled>於本地合併下載 .WAV</button>
+        <button type="button" id="tb-am-clear" class="btn btn-ghost btn-sm">清空</button>
+      </div>
+      <div id="tb-am-list" class="tb-mini-list empty-state" style="margin-top:8px;">尚未加入音檔，可一次選多段錄音並調整先後順序（0% VPS CPU）。</div>
+      <audio id="tb-am-player" controls class="hidden" style="width:100%; margin-top:8px; height:36px;"></audio>
     </div>
   `;
 
@@ -3259,5 +3291,141 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     onSavingsUpdate?.();
     downloadBlob(blob, `${psName}_edited.${fmt}`);
     showToast(`已於本地匯出調色成品（${psCanvas.width}×${psCanvas.height} · ${fmtBytes(blob.size)}）`);
+  });
+
+  // === 工具 25：多段音訊合併串接器（0% VPS CPU） ===
+  const amFiles = [];
+  let amOutUrl = null;
+  const amInput = container.querySelector("#tb-am-input");
+  const amListEl = container.querySelector("#tb-am-list");
+  const amRunBtn = container.querySelector("#tb-am-run");
+  const amPlayer = container.querySelector("#tb-am-player");
+
+  function renderAmList() {
+    amRunBtn.disabled = amFiles.length < 2;
+    if (!amFiles.length) {
+      amListEl.className = "tb-mini-list empty-state";
+      amListEl.textContent = "尚未加入音檔，可一次選多段錄音並調整先後順序（0% VPS CPU）。";
+      return;
+    }
+    amListEl.className = "tb-mini-list";
+    amListEl.innerHTML = amFiles
+      .map(
+        (f, idx) => `
+        <div class="tb-mini-row">
+          <span class="mono" style="font-size:12px; overflow:hidden; text-overflow:ellipsis;">${idx + 1}. ${esc(f.name)} (${fmtBytes(f.size)})</span>
+          <div style="display:flex; gap:4px; flex-shrink:0;">
+            <button type="button" class="btn btn-ghost btn-sm" data-am-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-am-dn="${idx}" ${idx === amFiles.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-am-del="${idx}">✕</button>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+
+  amInput.addEventListener("change", () => {
+    const picked = [...(amInput.files || [])];
+    for (const f of picked) {
+      if (amFiles.length >= 10) break;
+      amFiles.push(f);
+    }
+    amInput.value = "";
+    renderAmList();
+  });
+
+  amListEl.addEventListener("click", (e) => {
+    const up = e.target.closest("[data-am-up]");
+    const dn = e.target.closest("[data-am-dn]");
+    const del = e.target.closest("[data-am-del]");
+    if (up) {
+      const i = Number(up.dataset.amUp);
+      if (i > 0) [amFiles[i - 1], amFiles[i]] = [amFiles[i], amFiles[i - 1]];
+      renderAmList();
+    } else if (dn) {
+      const i = Number(dn.dataset.amDn);
+      if (i < amFiles.length - 1) [amFiles[i], amFiles[i + 1]] = [amFiles[i + 1], amFiles[i]];
+      renderAmList();
+    } else if (del) {
+      amFiles.splice(Number(del.dataset.amDel), 1);
+      renderAmList();
+    }
+  });
+
+  container.querySelector("#tb-am-clear").addEventListener("click", () => {
+    amFiles.length = 0;
+    amPlayer.classList.add("hidden");
+    renderAmList();
+  });
+
+  amRunBtn.addEventListener("click", async () => {
+    if (amFiles.length < 2) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!AC || !OAC) {
+      showToast("目前瀏覽器不支援 Web Audio API", true);
+      return;
+    }
+    amRunBtn.disabled = true;
+    try {
+      const targetRate = Number(container.querySelector("#tb-am-rate").value) || 24000;
+      const gapSec = Number(container.querySelector("#tb-am-gap").value) || 0;
+      const mono = container.querySelector("#tb-am-mono").checked;
+      const doTrim = container.querySelector("#tb-am-trim").checked;
+      const targetCh = mono ? 1 : 2;
+      const tracks = [];
+      let totalInBytes = 0;
+
+      for (const f of amFiles) {
+        totalInBytes += f.size || 0;
+        const ab = await f.arrayBuffer();
+        const dc = new AC();
+        let dec;
+        try {
+          dec = await dc.decodeAudioData(ab.slice(0));
+        } finally {
+          dc.close().catch(() => {});
+        }
+        let sSec = 0;
+        let eSec = dec.duration;
+        if (doTrim) {
+          const rawCh = [];
+          for (let c = 0; c < dec.numberOfChannels; c++) rawCh.push(dec.getChannelData(c));
+          const rng = findNonSilentRange(rawCh, dec.sampleRate, { thresholdDb: -38, padSec: 0.05 });
+          if (rng.endFrame > rng.startFrame) {
+            sSec = rng.startFrame / dec.sampleRate;
+            eSec = Math.max(sSec + 0.05, rng.endFrame / dec.sampleRate);
+          }
+        }
+        const dur = Math.max(0.05, eSec - sSec);
+        const off = new OAC(targetCh, Math.max(1, Math.ceil(dur * targetRate)), targetRate);
+        const src = off.createBufferSource();
+        src.buffer = dec;
+        src.connect(off.destination);
+        src.start(0, sSec, dur);
+        const rendered = await off.startRendering();
+        const chs = [];
+        for (let c = 0; c < rendered.numberOfChannels; c++) chs.push(new Float32Array(rendered.getChannelData(c)));
+        // 每段結尾做 15ms 微淡入淡出避免拼接爆音
+        applyGainAndFadeToChannels(chs, targetRate, { fadeSec: Math.min(0.05, dur * 0.1) });
+        tracks.push(chs);
+      }
+
+      const merged = mergePcmTracks(tracks, targetRate, { mono, gapSec });
+      const wavBytes = encodePcmChannelsToWavBytes(merged.channels, merged.sampleRate);
+      const blob = new Blob([wavBytes], { type: "audio/wav" });
+      if (amOutUrl) URL.revokeObjectURL(amOutUrl);
+      amOutUrl = URL.createObjectURL(blob);
+      amPlayer.src = amOutUrl;
+      amPlayer.classList.remove("hidden");
+      recordLocalSavings(totalInBytes);
+      onSavingsUpdate?.();
+      downloadBlob(blob, `LiteBox_合併音訊_${amFiles.length}段.wav`);
+      showToast(`已於本地合併 ${amFiles.length} 段音訊（總長 ${merged.durationSec.toFixed(1)}s · ${fmtBytes(blob.size)}）`);
+    } catch (err) {
+      showToast(err.message || "本地音訊合併失敗", true);
+    } finally {
+      amRunBtn.disabled = amFiles.length < 2;
+    }
   });
 }

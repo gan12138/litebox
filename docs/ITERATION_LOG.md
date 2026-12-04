@@ -566,6 +566,21 @@
   5. **自動化驗證（`tests/test_stage35_client_image_dsp.py`）**：實測 `I;16` 中灰 `32768` 正確轉為 `~128`，並於 JSC 驗證去白邊座標精準度、純色不誤裁與掃描增強高對比拉伸。
 - **驗證結果**：13/13 測試通過（1.42s）。
 
+---
+
+## Stage 36：音訊增益／淡入淡出下放瀏覽器零算力＋零算力百寶箱第 25 項（多段音訊合併串接）
+
+- **時間**：2026-12-05 04:40 (+08:00)
+- **備份分支**：`backup/stage-36-client-audio-merge`
+- **目標**：進一步擴大客戶端零 VPS 分流範圍（讓帶音量增益與淡入淡出的音訊轉 WAV 也在瀏覽器端零耗能完成），並補上日常高頻的多段錄音串接合併工具。
+- **核心變更**：
+  1. **瀏覽器端音訊增益與淡入淡出引擎（`static/local-engines.js`, `static/app.js`）**：新增無 DOM 純 JS 演算法 `applyGainAndFadeToChannels`（`-20 ~ +20 dB` 含削波保護與線性淡入淡出），整合至 `processAudioToWavLocally` / `processAudioJobLocally` 並解除 `canRunInBrowser` 對 `audioFade`/`audioGainDb` 的後端分流限制。
+  2. **本地百寶箱第 25 項「多段音訊合併串接」（`static/local-engines.js`, `static/toolbox.js`, `static/manifest.json`）**：新增 `mergePcmTracks` 與無 DOM PCM16 WAV 編碼器 `encodePcmChannelsToWavBytes`，支援 2–10 段音檔拖曳排序、每段自動去靜音、段間留白（`0 / 0.5 / 1 / 2s`）、15ms 防爆音微淡入淡出，本機直接試聽與下載 `.WAV`（0% VPS CPU）。
+  3. **快取版本同步（`static/sw.js`）**：更新至 `litebox-shell-v33`（`app.js?v=31`, `local-engines.js?v=11`, `toolbox.js?v=15`）。
+  4. **跨語言驗證（`tests/test_stage36_client_audio_dsp_and_merge.py`）**：於 JSC 套用 `+6 dB` 增益、0.1s 淡入淡出與 0.5s 間隔合併兩段音軌並輸出 WAV，由 Python `wave` 逐樣本驗證精確長度、振幅與靜音區段。
+- **驗證結果**：12/12 測試通過（1.30s）。
+
+
 
 
 

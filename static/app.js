@@ -11,7 +11,7 @@ import {
   processImageLocally as runLocalImageEngine,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=10";
+} from "./local-engines.js?v=11";
 
 const FORMAT_CATALOG = {
   document: {
@@ -305,12 +305,8 @@ function canRunInBrowser(item) {
   if (item.category === "audio") {
     if (!state.clientCaps.webAudio) return false;
     if (!BROWSER_DEC_AUD_EXTS.has(item.ext)) return false;
-    if (
-      Number(item.audioSpeed || 1) !== 1 ||
-      Number(item.audioFade || 0) > 0 ||
-      Number(item.audioGainDb || 0) !== 0 ||
-      item.preset === "copy"
-    ) {
+    // 音量增益與淡入淡出已下放瀏覽器本地 Web Audio 引擎；僅變速（保留音調 atempo）與無損串流剪輯交由伺服器
+    if (Number(item.audioSpeed || 1) !== 1 || item.preset === "copy") {
       return false;
     }
     const tgt = item.action === "compress" ? item.normExt : item.target;
@@ -1096,7 +1092,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=14");
+        const mod = await import("./toolbox.js?v=15");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,

@@ -1214,6 +1214,13 @@ export async function processAudioToWavLocally(file, options = {}) {
   src.connect(destNode);
   src.start(0, startSec, clipDur);
   const rendered = await offline.startRendering();
+  const gainDb = Number(options.gainDb) || 0;
+  const fadeSec = Number(options.fadeSec) || 0;
+  if (Math.abs(gainDb) >= 0.1 || fadeSec >= 0.05) {
+    const chs = [];
+    for (let ch = 0; ch < rendered.numberOfChannels; ch++) chs.push(rendered.getChannelData(ch));
+    applyGainAndFadeToChannels(chs, rendered.sampleRate, { gainDb, fadeSec });
+  }
   const blob = encodeAudioBufferToWav(rendered);
 
   return {
@@ -1248,6 +1255,8 @@ export async function processAudioJobLocally(item) {
     trimStart: trimStart ?? 0,
     trimEnd: trimEnd ?? "",
     normalize: Boolean(item.audioNormalize),
+    gainDb: Number(item.audioGainDb) || 0,
+    fadeSec: Number(item.audioFade) || 0,
   });
 
   const stem = item.name.replace(/\.[^.]+$/, "");
@@ -1979,4 +1988,116 @@ export function enhanceDocumentScanRgba(rgba, width, height) {
     rgba[i + 3] = 255;
   }
   return rgba;
+}
+
+// === 純 JS 音訊增益／淡入淡出／多軌合併串接與無 DOM PCM16 WAV 編碼（0% VPS CPU，可測試） ===
+
+/** 對多聲道 Float32Array 就地套用音量增益（dB）與線性淡入／淡出。 */
+export function applyGainAndFadeToChannels(channelArrays, sampleRate, opts = {}) {
+  const channels = Array.isArray(channelArrays) ? channelArrays : [];
+  if (!channels.length || !channels[0]?.length) return channels;
+  const sr = Math.max(1000, Number(sampleRate) || 44100);
+  const len = channels[0].length;
+  const gainDb = Math.max(-20, Math.min(20, Number(opts.gainDb) || 0));
+  const gainMul = Math.abs(gainDb) >= 0.1 ? Math.pow(10, gainDb / 20) : 1.0;
+  const fadeSec = Math.max(0, Math.min(10, Number(opts.fadeSec) || 0));
+  const fadeFrames = fadeSec >= 0.05 ? Math.min(Math.floor(len / 2), Math.round(fadeSec * sr)) : 0;
+
+  for (let ch = 0; ch < channels.length; ch++) {
+    const data = channels[ch];
+    for (let i = 0; i < len; i++) {
+      let s = data[i] * gainMul;
+      if (fadeFrames > 0) {
+        if (i < fadeFrames) {
+          s *= i / fadeFrames;
+        } else if (i >= len - fadeFrames) {
+          s *= (len - 1 - i) / fadeFrames;
+        }
+      }
+      if (s > 1) s = 1;
+      else if (s < -1) s = -1;
+      data[i] = s;
+    }
+  }
+  return channels;
+}
+
+/** 將多段同取樣率音軌（各含 Float32Array[]）依序串接，於段間插入指定秒數靜音。 */
+export function mergePcmTracks(tracks, sampleRate, opts = {}) {
+  const list = Array.isArray(tracks) ? tracks.filter((t) => t && t.length && t[0]?.length) : [];
+  if (!list.length) throw new Error("至少需要 1 段有效音軌才能合併。");
+  const sr = Math.max(8000, Math.min(48000, Number(sampleRate) || 44100));
+  const targetCh = opts.mono ? 1 : Math.min(2, Math.max(...list.map((t) => t.length)));
+  const gapSec = Math.max(0, Math.min(10, Number(opts.gapSec ?? 0.5)));
+  const gapFrames = Math.round(gapSec * sr);
+
+  const totalFrames =
+    list.reduce((acc, t) => acc + t[0].length, 0) + gapFrames * Math.max(0, list.length - 1);
+  const out = [];
+  for (let ch = 0; ch < targetCh; ch++) out.push(new Float32Array(totalFrames));
+
+  let cursor = 0;
+  for (let tIdx = 0; tIdx < list.length; tIdx++) {
+    const tr = list[tIdx];
+    const frames = tr[0].length;
+    for (let ch = 0; ch < targetCh; ch++) {
+      const dst = out[ch];
+      if (targetCh === 1 && tr.length > 1) {
+        const c0 = tr[0];
+        const c1 = tr[1];
+        for (let i = 0; i < frames; i++) dst[cursor + i] = (c0[i] + c1[i]) * 0.5;
+      } else {
+        const src = tr[Math.min(ch, tr.length - 1)];
+        dst.set(src, cursor);
+      }
+    }
+    cursor += frames;
+    if (tIdx < list.length - 1) cursor += gapFrames;
+  }
+
+  return {
+    channels: out,
+    sampleRate: sr,
+    length: totalFrames,
+    durationSec: Number((totalFrames / sr).toFixed(3)),
+  };
+}
+
+/** 無 DOM 純 JS 16-bit PCM WAV 編碼器，回傳 Uint8Array（可直接封裝成 Blob 或供單元測試驗證）。 */
+export function encodePcmChannelsToWavBytes(channelArrays, sampleRate) {
+  const numChannels = Math.max(1, channelArrays.length);
+  const numFrames = channelArrays[0].length;
+  const sr = Math.max(8000, Math.round(Number(sampleRate) || 44100));
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = numFrames * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeAscii = (off, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numFrames; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      const sample = Math.max(-1, Math.min(1, channelArrays[ch][i]));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+  }
+  return new Uint8Array(buffer);
 }
