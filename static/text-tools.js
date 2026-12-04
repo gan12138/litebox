@@ -699,3 +699,228 @@ export function safeTestRegex(pattern, flags, text, maxMatches = 200) {
   }
   return { count: matches.length, truncated: guard >= maxMatches, matches };
 }
+
+// === 純 JS 防 XSS Markdown 轉換器與獨立列印 HTML 封裝（0% VPS，零 DOM，可測試） ===
+
+function _escHtmlMd(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function _safeHref(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (/^(https?:\/\/|mailto:|#|\/)/i.test(u)) return _escHtmlMd(u);
+  return "#";
+}
+
+function _renderInlineMd(text) {
+  // 先將行內程式碼抽離成佔位符，避免內容被粗斜體或連結誤解析
+  const codeSpans = [];
+  let s = String(text ?? "").replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.push(`<code>${_escHtmlMd(code)}</code>`) - 1;
+    return `\u0000CODE${idx}\u0000`;
+  });
+  s = _escHtmlMd(s);
+  // 連結 [label](url)（支援單層括號網址，僅放行 http/https/mailto/# 協定，嚴格阻斷 javascript: / data: XSS）
+  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, url) => {
+    return `<a href="${_safeHref(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSpans[Number(i)] || "");
+  return s;
+}
+
+/** 將 Markdown 純文字轉為安全消毒後的 HTML 片段（嚴格跳脫所有原始 HTML 標籤與危險連結）。 */
+export function renderMarkdownSafeHtml(mdText) {
+  const src = String(mdText ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!src.trim()) return "";
+  const lines = src.split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // 圍欄程式碼區塊 ```
+    if (trimmed.startsWith("```")) {
+      const lang = trimmed.slice(3).trim().replace(/[^a-zA-Z0-9_+-]/g, "");
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const cls = lang ? ` class="lang-${lang}"` : "";
+      out.push(`<pre><code${cls}>${_escHtmlMd(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    // 分隔線
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    // 標題 # - ####
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${_renderInlineMd(hMatch[2])}</h${lvl}>`);
+      i++;
+      continue;
+    }
+
+    // 引用 >
+    if (trimmed.startsWith(">")) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${qLines.map(_renderInlineMd).join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    // 表格 | a | b |
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const parseRow = (rowStr) =>
+        rowStr
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => _renderInlineMd(c.trim()));
+      const headers = parseRow(lines[i]);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        bodyRows.push(parseRow(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${bodyRows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      out.push(`<table>${thead}${tbody}</table>`);
+      continue;
+    }
+
+    // 無序清單 - / *
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${_renderInlineMd(lines[i].trim().replace(/^[-*+]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // 有序清單 1.
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${_renderInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // 一般段落
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !lines[i].trim().startsWith("#") &&
+      !lines[i].trim().startsWith(">") &&
+      !/^[-*+]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim())
+    ) {
+      pLines.push(lines[i].trim());
+      i++;
+    }
+    out.push(`<p>${pLines.map(_renderInlineMd).join("<br />")}</p>`);
+  }
+
+  return out.join("\n");
+}
+
+/** 封裝成可離線開啟且具備列印排版 CSS 的獨立繁中 HTML 檔案。 */
+export function buildStandaloneMarkdownHtml(mdText, title = "文件匯出") {
+  const body = renderMarkdownSafeHtml(mdText);
+  const safeTitle = _escHtmlMd(title);
+  return `<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${safeTitle}</title>
+<style>
+  body { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; color: #0f172a; background: #fff; line-height: 1.75; max-width: 820px; margin: 32px auto; padding: 0 22px; }
+  h1, h2, h3, h4 { color: #0f172a; line-height: 1.35; margin-top: 1.4em; }
+  h1 { border-bottom: 2px solid #2563eb; padding-bottom: 6px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
+  pre { background: #0f172a; color: #f8fafc; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: transparent; color: inherit; padding: 0; }
+  blockquote { border-left: 4px solid #2563eb; background: #f8fafc; margin: 12px 0; padding: 10px 14px; color: #334155; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; }
+  th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+  th { background: #eff6ff; font-weight: 600; }
+  hr { border: none; border-top: 1px solid #cbd5e1; margin: 20px 0; }
+  a { color: #1d4ed8; }
+  @media print { body { margin: 0; max-width: none; } }
+</style>
+</head>
+<body>
+${body}
+</body>
+</html>`;
+}
+
+/** 產出 Favicon 全套 ZIP 所需的 site.webmanifest 與 HTML <head> 引用片段。 */
+export function buildFaviconKitMeta(appName = "My Web App", themeColor = "#1D4ED8") {
+  const safeName = String(appName || "My Web App").trim().slice(0, 60);
+  const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(themeColor || "")) ? themeColor : "#1D4ED8";
+  const manifestJson = JSON.stringify(
+    {
+      name: safeName,
+      short_name: safeName,
+      icons: [
+        { src: "/android-chrome-192x192.png", sizes: "192x192", type: "image/png" },
+        { src: "/android-chrome-512x512.png", sizes: "512x512", type: "image/png" },
+      ],
+      theme_color: safeColor,
+      background_color: "#ffffff",
+      display: "standalone",
+    },
+    null,
+    2
+  );
+  const headHtml = [
+    `<link rel="icon" href="/favicon.ico" sizes="any" />`,
+    `<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />`,
+    `<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />`,
+    `<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />`,
+    `<link rel="manifest" href="/site.webmanifest" />`,
+    `<meta name="theme-color" content="${safeColor}" />`,
+  ].join("\n");
+  return { manifestJson, headHtml };
+}

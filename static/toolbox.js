@@ -23,6 +23,8 @@ import {
 } from "./local-engines.js?v=9";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
+  buildFaviconKitMeta,
+  buildStandaloneMarkdownHtml,
   computeTextStats,
   csvToJson,
   decodeJwtLocal,
@@ -34,9 +36,10 @@ import {
   jsonToCsv,
   parseSubtitles,
   parseUrlQuery,
+  renderMarkdownSafeHtml,
   safeTestRegex,
   shiftSubtitles,
-} from "./text-tools.js?v=3";
+} from "./text-tools.js?v=4";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=1";
 
 function esc(s) {
@@ -151,7 +154,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 21 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 23 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
@@ -167,6 +170,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="mosaic">隱私馬賽克打碼</button>
       <button type="button" class="tb-tab" data-tb="crop-grid">裁切・九宮格・色卡</button>
       <button type="button" class="tb-tab" data-tb="svg-lab">SVG 精簡／轉圖</button>
+      <button type="button" class="tb-tab" data-tb="favicon-kit">Favicon 全套圖示包</button>
       <button type="button" class="tb-tab" data-tb="watermark">證件防盜浮水印</button>
       <button type="button" class="tb-tab" data-tb="mic-rec">本地語音錄音機</button>
       <button type="button" class="tb-tab" data-tb="audio-trim">音訊波形剪輯</button>
@@ -175,6 +179,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="zip-lab">ZIP 檢視與打包</button>
       <button type="button" class="tb-tab" data-tb="hash-exif">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="csv-diff">CSV / 文字比對</button>
+      <button type="button" class="tb-tab" data-tb="md-viewer">Markdown 預覽匯出</button>
       <button type="button" class="tb-tab" data-tb="quick-util">密碼・時間・色碼</button>
       <button type="button" class="tb-tab" data-tb="dev-kit">JWT・URL・Cron・Regex</button>
       <button type="button" class="tb-tab" data-tb="qr-dev">QR Code 與編碼</button>
@@ -851,6 +856,61 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         </div>
         <textarea id="tb-re-text" rows="3" class="text-input mono" style="width:100%; margin-top:6px;" placeholder="輸入要測試的文字內容">發佈日期 2026-12-05，下次維護 2027-01-15。</textarea>
         <pre id="tb-re-out" class="mono" style="margin-top:6px; font-size:12px; white-space:pre-wrap; color:var(--text-muted);"></pre>
+      </div>
+    </div>
+
+    <!-- 22. 離線 Markdown 安全預覽與獨立 HTML 匯出器（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="md-viewer">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 載入 .MD 檔
+          <input type="file" id="tb-md-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+        </label>
+        <input id="tb-md-title" type="text" class="text-input" style="max-width:200px;" value="輕匣文件預覽" placeholder="匯出頁面標題" />
+        <button type="button" id="tb-md-dl-html" class="btn btn-primary btn-sm">下載獨立 HTML</button>
+        <button type="button" id="tb-md-copy-html" class="btn btn-ghost btn-sm">複製安全 HTML</button>
+      </div>
+      <div class="admin-grid-2" style="margin-top:8px;">
+        <textarea id="tb-md-input" rows="12" class="text-input mono" style="width:100%; resize:vertical;" placeholder="貼上 Markdown 內容…"># 輕匣離線 Markdown 預覽
+
+> 100% 於瀏覽器端即時渲染，**嚴格過濾腳本防 XSS**，不消耗 VPS 資源。
+
+- 支援標題、粗斜體、\`行內程式碼\` 與表格
+- 一鍵匯出含列印樣式的獨立 \`.html\`
+
+| 項目 | 說明 |
+| --- | --- |
+| 運算位置 | 本機瀏覽器 |
+| VPS 耗能 | 0% |</textarea>
+        <div id="tb-md-preview" class="sub-panel" style="margin:0; max-height:340px; overflow:auto; font-size:13px; line-height:1.65;"></div>
+      </div>
+    </div>
+
+    <!-- 23. 網站 Favicon 全套圖示包 ZIP 生成器（0% VPS CPU） -->
+    <div class="tb-pane hidden" data-tb-pane="favicon-kit">
+      <div class="tb-controls-row">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 選擇網站 Logo（PNG / JPG / WebP / SVG）
+          <input type="file" id="tb-fav-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden />
+        </label>
+        <select id="tb-fav-shape" class="select-input select-sm" aria-label="外框形狀">
+          <option value="rounded">App 圓角（18%）</option>
+          <option value="square">保留原方形</option>
+          <option value="circle">圓形頭像遮罩</option>
+        </select>
+        <input id="tb-fav-name" type="text" class="text-input" style="max-width:150px;" value="My Web App" placeholder="網站名稱" />
+        <label style="font-size:12px; color:var(--text-muted);">
+          主題色
+          <input type="color" id="tb-fav-color" value="#1d4ed8" style="width:30px; height:24px; border:none; vertical-align:middle; cursor:pointer;" />
+        </label>
+        <button type="button" id="tb-fav-build" class="btn btn-primary btn-sm" disabled>打包下載 Favicon 全套 ZIP</button>
+      </div>
+      <div id="tb-fav-status" class="tb-hint">將一次產生 favicon.ico、16/32/180/192/512 PNG、site.webmanifest 與 HTML 標籤片段（零上傳）。</div>
+      <div id="tb-fav-preview" class="hidden" style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:8px;">
+        <canvas id="tb-fav-c64" width="64" height="64" style="border-radius:10px; border:1px solid var(--border);"></canvas>
+        <canvas id="tb-fav-c32" width="32" height="32" style="border-radius:6px; border:1px solid var(--border);"></canvas>
+        <canvas id="tb-fav-c16" width="16" height="16" style="border-radius:3px; border:1px solid var(--border);"></canvas>
+        <pre id="tb-fav-snippet" class="mono" style="margin:0; font-size:11px; color:var(--text-muted); white-space:pre-wrap;"></pre>
       </div>
     </div>
   `;
@@ -2836,4 +2896,153 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
   };
   container.querySelector("#tb-re-run").addEventListener("click", runRe);
   runRe();
+
+  // === 工具 22：離線 Markdown 安全預覽與獨立 HTML 匯出（0% VPS CPU） ===
+  const mdInput = container.querySelector("#tb-md-input");
+  const mdPreview = container.querySelector("#tb-md-preview");
+  const mdTitle = container.querySelector("#tb-md-title");
+  const mdFile = container.querySelector("#tb-md-file");
+
+  const renderMdLive = () => {
+    mdPreview.innerHTML = renderMarkdownSafeHtml(mdInput.value);
+  };
+  mdInput.addEventListener("input", renderMdLive);
+  renderMdLive();
+
+  mdFile.addEventListener("change", async () => {
+    const f = mdFile.files?.[0];
+    if (!f) return;
+    mdInput.value = await f.text();
+    mdTitle.value = f.name.replace(/\.[^.]+$/, "");
+    renderMdLive();
+    mdFile.value = "";
+  });
+
+  container.querySelector("#tb-md-dl-html").addEventListener("click", () => {
+    const title = (mdTitle.value || "document").trim();
+    const html = buildStandaloneMarkdownHtml(mdInput.value, title);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    recordLocalSavings(blob.size);
+    onSavingsUpdate?.();
+    downloadBlob(blob, `${title.replace(/[\\/:*?"<>|]/g, "_")}.html`);
+    showToast("已於本地匯出獨立列印版 HTML");
+  });
+
+  container.querySelector("#tb-md-copy-html").addEventListener("click", async () => {
+    const html = renderMarkdownSafeHtml(mdInput.value);
+    try {
+      await navigator.clipboard.writeText(html);
+      showToast("已複製安全 HTML 片段");
+    } catch {
+      showToast("無法寫入剪貼簿，請直接下載 HTML 檔案。", true);
+    }
+  });
+
+  // === 工具 23：網站 Favicon 全套圖示包 ZIP 生成器（0% VPS CPU） ===
+  let favSourceCanvas = null;
+  let favSourceBytes = 0;
+  const favInput = container.querySelector("#tb-fav-input");
+  const favShapeSel = container.querySelector("#tb-fav-shape");
+  const favNameIn = container.querySelector("#tb-fav-name");
+  const favColorIn = container.querySelector("#tb-fav-color");
+  const favBuildBtn = container.querySelector("#tb-fav-build");
+  const favStatusEl = container.querySelector("#tb-fav-status");
+  const favPreviewBox = container.querySelector("#tb-fav-preview");
+  const favSnippetEl = container.querySelector("#tb-fav-snippet");
+
+  function drawFaviconToCanvas(srcCanvas, targetCanvas, shape) {
+    const size = targetCanvas.width;
+    const ctx = targetCanvas.getContext("2d");
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    if (shape === "circle") {
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+    } else if (shape === "rounded") {
+      drawRoundedRectPath(ctx, 0, 0, size, size, Math.round(size * 0.18));
+      ctx.clip();
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    const crop = computeAspectCropRect(srcCanvas.width, srcCanvas.height, 1);
+    ctx.drawImage(srcCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, size, size);
+    ctx.restore();
+  }
+
+  function updateFavPreview() {
+    if (!favSourceCanvas) return;
+    const shape = favShapeSel.value;
+    drawFaviconToCanvas(favSourceCanvas, container.querySelector("#tb-fav-c64"), shape);
+    drawFaviconToCanvas(favSourceCanvas, container.querySelector("#tb-fav-c32"), shape);
+    drawFaviconToCanvas(favSourceCanvas, container.querySelector("#tb-fav-c16"), shape);
+    const meta = buildFaviconKitMeta(favNameIn.value, favColorIn.value);
+    favSnippetEl.textContent = meta.headHtml;
+    favPreviewBox.classList.remove("hidden");
+    favBuildBtn.disabled = false;
+  }
+
+  favInput.addEventListener("change", async () => {
+    const f = favInput.files?.[0];
+    if (!f) return;
+    try {
+      const rendered = await renderImageToCanvas(f, { maxDim: 1024 });
+      favSourceCanvas = rendered.canvas;
+      favSourceBytes = f.size;
+      favStatusEl.textContent = `已載入 ${f.name}（${rendered.width}×${rendered.height}）· 可立即打包全套 Favicon ZIP`;
+      updateFavPreview();
+    } catch (err) {
+      showToast(err.message || "無法讀取此圖片檔案", true);
+    }
+    favInput.value = "";
+  });
+
+  [favShapeSel, favNameIn, favColorIn].forEach((el) => {
+    el.addEventListener("input", updateFavPreview);
+    el.addEventListener("change", updateFavPreview);
+  });
+
+  favBuildBtn.addEventListener("click", async () => {
+    if (!favSourceCanvas) return;
+    favBuildBtn.disabled = true;
+    try {
+      const shape = favShapeSel.value;
+      const entries = [];
+      const specs = [
+        { name: "favicon-16x16.png", size: 16 },
+        { name: "favicon-32x32.png", size: 32 },
+        { name: "apple-touch-icon.png", size: 180 },
+        { name: "android-chrome-192x192.png", size: 192 },
+        { name: "android-chrome-512x512.png", size: 512 },
+      ];
+      let c256 = null;
+      for (const sp of specs) {
+        const c = document.createElement("canvas");
+        c.width = sp.size;
+        c.height = sp.size;
+        drawFaviconToCanvas(favSourceCanvas, c, shape);
+        if (sp.size === 512) c256 = c;
+        const pngBlob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+        entries.push({ name: sp.name, bytes: new Uint8Array(await pngBlob.arrayBuffer()) });
+      }
+      const icoBlob = await encodeCanvasToIco(c256 || favSourceCanvas);
+      entries.unshift({ name: "favicon.ico", bytes: new Uint8Array(await icoBlob.arrayBuffer()) });
+
+      const meta = buildFaviconKitMeta(favNameIn.value, favColorIn.value);
+      const te = new TextEncoder();
+      entries.push({ name: "site.webmanifest", bytes: te.encode(meta.manifestJson) });
+      entries.push({ name: "head-snippet.html", bytes: te.encode(meta.headHtml + "\n") });
+
+      const zipBlob = buildZipStoredBlob(entries);
+      recordLocalSavings(favSourceBytes);
+      onSavingsUpdate?.();
+      downloadBlob(zipBlob, "LiteBox_Favicon_Kit.zip");
+      showToast(`已於本地打包 8 個 Favicon 圖示與設定檔（${fmtBytes(zipBlob.size)}）`);
+    } catch (err) {
+      showToast(err.message || "產生 Favicon 失敗", true);
+    } finally {
+      favBuildBtn.disabled = false;
+    }
+  });
 }

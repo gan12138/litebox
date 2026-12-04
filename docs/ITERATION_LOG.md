@@ -507,6 +507,21 @@
   5. **自動化驗證（`tests/test_stage31_admin_ops_tools.py`）**：實測訪客與會員 403 攔截、`VACUUM` 完整性、`=CMD` 公式注入中和及診斷包脫敏。
 - **驗證結果**：12/12 測試通過（1.35s）。
 
+---
+
+## Stage 32：本地零算力百寶箱擴充至 23 項（安全 Markdown 預覽匯出＋Favicon 全套圖示 ZIP 生成器）
+
+- **時間**：2026-12-05 04:28 (+08:00)
+- **備份分支**：`backup/stage-32-markdown-favicon-kit`
+- **目標**：進一步擴充高頻開發與寫作工具，全程 100% 於瀏覽器端完成（0% VPS CPU、零上傳），同時嚴格維持後端 `/api/jobs` 拒絕 `.md`/`.zip` 的產品不變量。
+- **核心變更**：
+  1. **#22 離線 Markdown 安全預覽與獨立列印 HTML 匯出器（`static/text-tools.js`, `static/toolbox.js`）**：手寫零依賴防 XSS 轉換器 `renderMarkdownSafeHtml`（支援標題、圍欄程式碼、引用、表格、清單、含括號網址，嚴格轉義原始 HTML 與攔截 `javascript:` 協議），支援即時雙欄預覽與下載含列印樣式的獨立 `.html`。
+  2. **#23 網站 Favicon 全套圖示包 ZIP 生成器（`static/text-tools.js`, `static/toolbox.js`）**：載入單張 Logo（PNG/JPG/WebP/SVG）並選擇方形／App 圓角／圓形遮罩，一鍵於本地打包輸出 `favicon.ico`、16/32/180/192/512 PNG、`site.webmanifest` 與 `head-snippet.html`（共 8 檔）。
+  3. **快取版本同步（`static/sw.js`, `static/manifest.json`）**：更新至 `litebox-shell-v30`（`app.js?v=28`, `toolbox.js?v=12`, `text-tools.js?v=4`）。
+  4. **自動化驗證（`tests/test_stage32_markdown_and_favicon.py`）**：於 JSC 驗證 XSS 攻擊向量完全中和、括號網址配對與 Favicon manifest 結構，並驗證後端 `/api/jobs` 仍嚴格以 400 拒絕 `.md`/`.zip`。
+- **驗證結果**：13/13 測試通過（1.33s）。
+
+
 
 
 
