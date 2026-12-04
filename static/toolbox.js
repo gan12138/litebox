@@ -29,7 +29,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=13";
+} from "./local-engines.js?v=14";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=1";
 import {
   buildFaviconKitMeta,

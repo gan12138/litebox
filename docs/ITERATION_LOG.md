@@ -766,6 +766,22 @@
   3. **CI 流水線強化（`.github/workflows/ci-and-docker.yml`）**：於自動化測試階段補入 `litebox check --json` 與 `litebox doctor` 健檢關卡。
 - **驗證結果**：9/9 測試通過（1.07s），實測 FastAPI 冷啟動 RSS 47.5 MB。
 
+---
+
+## Stage 49：零算力用戶端分流再擴容（影片 3×3 分鏡海報、影片提取 WAV 音軌、HTML/CSV/TXT 本地轉換）
+
+- **時間**：2026-12-05 05:21 (+08:00)
+- **備份分支**：`backup/stage-49-client-offload-expansion`
+- **目標**：進一步把高頻大檔與輕量文字轉換自 1C1G VPS 卸載至用戶端瀏覽器（0% VPS CPU、0 MB 上傳頻寬、不扣每日次數），並維持瀏覽器不相容編碼時自動無縫退回後端 FFmpeg。
+- **核心變更**：
+  1. **瀏覽器 3×3 影片分鏡海報引擎（`static/local-engines.js`, `static/app.js`）**：新增 `computeStoryboardTimestamps()` 與 `createVideoStoryboardLocally()`，MP4/MOV/WebM 轉 `.JPG` 分鏡海報免上傳數十 MB 影片，直接在瀏覽器等距抽取 9 格繪製附時間戳與解析度資訊之高畫質總覽圖，完成後立刻呼叫 `releaseCanvas()` 與 `URL.revokeObjectURL()`。
+  2. **影片音軌提取至 `.WAV` 本地化（`static/local-engines.js`, `static/app.js`）**：≤ 80 MB 之 MP4/MOV/WebM 轉 `.WAV` 自動透過瀏覽器 Web Audio 原生解碼並輸出 WAV（含剪輯／音量正規化／淡入淡出），無聲或特殊編碼影片失敗時無縫退回 VPS FFmpeg。
+  3. **文字／HTML／CSV 零上傳引擎（`static/local-engines.js`, `static/app.js`）**：新增零 DOM 純函式 `extractPlainTextFromHtml()`（清除 `<script>/<style>` 與註解、轉譯常見與數值 HTML 實體、保留段落與表格 Tab）與 `normalizeTextDocument()`，將 `HTML → TXT`、`CSV → TXT` 與 `TXT/CSV/HTML` 精簡壓縮完全下放至瀏覽器本地。
+  4. **快取版本同步（`static/sw.js`, `static/index.html`, `static/app.js`, `static/toolbox.js`）**：同步升級至 `litebox-shell-v41`（`app.js?v=39`, `local-engines.js?v=14`, `toolbox.js?v=22`）。
+  5. **自動化驗證（`tests/test_stage49_client_offload_expansion.py`）**：透過 JSC 驗證 HTML 實體解碼／腳本剝離、換行正規化、9 格等距分鏡時間點與主工作台分流接線。
+- **驗證結果**：15/15 測試通過（1.32s）。
+
+
 
 
 

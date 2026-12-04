@@ -1336,15 +1336,18 @@ export async function processAudioJobLocally(item) {
   recordLocalSavings(item.file.size);
 
   const noteParts = [preset.label, `片長 ${res.duration.toFixed(1)}s`];
+  if (item.category === "video") noteParts.unshift("瀏覽器直接提取影片音軌");
   if (trimStart != null || trimEnd != null) noteParts.push("已剪輯");
   if (item.audioNormalize) noteParts.push("已正規化音量");
+  if (Number(item.audioGainDb || 0) !== 0) noteParts.push(`增益 ${Number(item.audioGainDb) > 0 ? "+" : ""}${Number(item.audioGainDb)} dB`);
+  if (Number(item.audioFade || 0) > 0) noteParts.push(`淡入淡出 ${Number(item.audioFade)}s`);
   noteParts.push("零上傳不扣額度");
 
   return {
     id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
     isLocal: true,
     status: "done",
-    category: "audio",
+    category: item.category === "video" ? "video" : "audio",
     action: item.action,
     original_filename: item.name,
     source_ext: item.normExt,
@@ -2265,4 +2268,238 @@ export function removeBackgroundRgba(rgba, width, height, opts = {}) {
   }
 
   return { clearedPixels, totalPixels };
+}
+
+// === 純 JS 零算力文字／HTML／CSV 本地轉換引擎（0% VPS CPU，零 DOM 可測試） ===
+export function extractPlainTextFromHtml(htmlText) {
+  let s = String(htmlText || "");
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+  s = s.replace(/<br\s*\/?>/gi, "\n");
+  s = s.replace(/<\/(p|div|section|article|header|footer|h[1-6]|li|tr|blockquote|pre)>/gi, "\n");
+  s = s.replace(/<\/(td|th)>/gi, "\t");
+  s = s.replace(/<[^>]+>/g, "");
+  const entityMap = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+  };
+  s = s.replace(/&(?:nbsp|amp|lt|gt|quot|#39|apos);/gi, (m) => entityMap[m.toLowerCase()] || m);
+  s = s.replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+    const cp = parseInt(hex, 16);
+    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+  });
+  s = s.replace(/&#([0-9]+);/g, (_m, dec) => {
+    const cp = parseInt(dec, 10);
+    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+  });
+  return normalizeTextDocument(s);
+}
+
+export function normalizeTextDocument(rawText) {
+  const lines = String(rawText || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((ln) => ln.replace(/[ \t]+$/g, ""));
+  const out = [];
+  let blankRun = 0;
+  for (const ln of lines) {
+    if (!ln.trim()) {
+      blankRun++;
+      if (blankRun <= 1 && out.length > 0) out.push("");
+    } else {
+      blankRun = 0;
+      out.push(ln);
+    }
+  }
+  while (out.length > 0 && !out[out.length - 1].trim()) out.pop();
+  return out.length ? `${out.join("\n")}\n` : "";
+}
+
+export async function processTextDocumentLocally(item) {
+  const targetExt = item.action === "compress" ? item.normExt : item.target;
+  const raw = await item.file.text();
+  let outputText = "";
+  let mime = "text/plain;charset=utf-8";
+  let engineLabel = "瀏覽器純文字精簡引擎（本地零上傳）";
+  let note = "已於本地正規化 UTF-8 並清除多餘空白 · 零上傳不扣額度";
+
+  if (item.normExt === "html" && targetExt === "txt") {
+    outputText = extractPlainTextFromHtml(raw);
+    engineLabel = "瀏覽器 HTML → 純文字提取（本地零上傳）";
+    note = "已於瀏覽器移除標籤與腳本並保留段落結構 · 零上傳不扣額度";
+  } else if (item.normExt === "csv" && targetExt === "txt") {
+    outputText = normalizeTextDocument(raw);
+    engineLabel = "瀏覽器 CSV → 純文字轉換（本地零上傳）";
+    note = "已於瀏覽器轉換為純文字 UTF-8 · 零上傳不扣額度";
+  } else if (item.action === "compress" && ["txt", "csv", "html"].includes(item.normExt)) {
+    outputText = normalizeTextDocument(raw);
+    if (item.normExt === "csv") mime = "text/csv;charset=utf-8";
+    else if (item.normExt === "html") mime = "text/html;charset=utf-8";
+  } else {
+    return null;
+  }
+
+  let outBlob = new Blob([outputText], { type: mime });
+  if (item.action === "compress" && targetExt === item.normExt && outBlob.size >= item.file.size) {
+    outBlob = item.file;
+    note = "原始文字檔已相當精簡，自動保留最小版本 · 零上傳不扣額度";
+  }
+
+  const stem = item.name.replace(/\.[^.]+$/, "");
+  const suffix = item.action === "compress" && targetExt === item.normExt ? "_compressed" : "";
+  const outName = `${stem}${suffix}.${targetExt}`;
+  const blobUrl = URL.createObjectURL(outBlob);
+  const deltaPct = item.file.size > 0 ? Number((((outBlob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+  recordLocalSavings(item.file.size);
+
+  return {
+    id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+    isLocal: true,
+    status: "done",
+    category: "document",
+    action: item.action,
+    original_filename: item.name,
+    source_ext: item.normExt,
+    target_ext: targetExt,
+    original_size: item.file.size,
+    output_filename: outName,
+    output_size: outBlob.size,
+    delta_pct: deltaPct,
+    engine_used: engineLabel,
+    note,
+    created_at: Date.now() / 1000,
+    blobUrl,
+    blob: outBlob,
+    previewType: null,
+  };
+}
+
+// === 純 JS 影片 3×3 分鏡縮圖海報（0% VPS CPU、免上傳數十 MB 影片） ===
+export function computeStoryboardTimestamps(durationSec, count = 9) {
+  const n = Math.max(1, Math.min(16, Math.round(Number(count) || 9)));
+  const dur = Number(durationSec);
+  if (!Number.isFinite(dur) || dur <= 0.1) {
+    return Array.from({ length: n }, () => 0);
+  }
+  const safeEnd = Math.max(0.05, dur - 0.08);
+  const stamps = [];
+  for (let i = 0; i < n; i++) {
+    const t = ((i + 0.5) / n) * safeEnd;
+    stamps.push(Number(Math.max(0, Math.min(safeEnd, t)).toFixed(3)));
+  }
+  return stamps;
+}
+
+function _fmtStamp(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+export async function createVideoStoryboardLocally(file, options = {}) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+
+  const cols = 3;
+  const rows = 3;
+  const count = cols * rows;
+  const quality = Math.max(0.55, Math.min(0.95, Number(options.quality) || 0.86));
+
+  let canvas = null;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("影片載入逾時")), 12000);
+      video.onloadedmetadata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("瀏覽器不支援此影片編碼"));
+      };
+      video.src = url;
+    });
+
+    const vw = video.videoWidth || 0;
+    const vh = video.videoHeight || 0;
+    const dur = Number(video.duration) || 0;
+    if (vw < 16 || vh < 16 || !Number.isFinite(dur) || dur <= 0) {
+      throw new Error("無法讀取影片影像軌");
+    }
+
+    const pad = 14;
+    const gap = 8;
+    const headerH = 44;
+    const cellW = 400;
+    const cellH = Math.max(120, Math.min(540, Math.round((cellW * vh) / vw)));
+    const totalW = pad * 2 + cols * cellW + (cols - 1) * gap;
+    const totalH = headerH + pad * 2 + rows * cellH + (rows - 1) * gap;
+
+    canvas = document.createElement("canvas");
+    canvas.width = totalW;
+    canvas.height = totalH;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, totalW, totalH);
+
+    // 頂部資訊列
+    ctx.fillStyle = "#f1f5f9";
+    ctx.font = '600 16px "PingFang TC", "Noto Sans TC", system-ui, sans-serif';
+    const title = String(file.name || "video").slice(0, 48);
+    ctx.fillText(title, pad, 28);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = '500 13px "SF Mono", Menlo, monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(`${vw}×${vh} · ${_fmtStamp(dur)} · 3×3 分鏡`, totalW - pad, 28);
+    ctx.textAlign = "left";
+
+    const stamps = computeStoryboardTimestamps(dur, count);
+    for (let i = 0; i < stamps.length; i++) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("抽幀逾時")), 8000);
+        video.onseeked = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        video.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("抽幀解碼失敗"));
+        };
+        video.currentTime = stamps[i];
+      });
+
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const x = pad + c * (cellW + gap);
+      const y = headerH + pad + r * (cellH + gap);
+      ctx.drawImage(video, x, y, cellW, cellH);
+
+      // 單格時間戳微章
+      const label = _fmtStamp(stamps[i]);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.fillRect(x + cellW - 56, y + cellH - 24, 50, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = '600 11px "SF Mono", Menlo, monospace';
+      ctx.fillText(label, x + cellW - 49, y + cellH - 11);
+    }
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob) throw new Error("瀏覽器無法編碼分鏡 JPG");
+    recordLocalSavings(file.size);
+    return { blob, width: totalW, height: totalH, videoWidth: vw, videoHeight: vh, duration: dur };
+  } finally {
+    releaseCanvas(canvas);
+    video.removeAttribute("src");
+    video.load?.();
+    URL.revokeObjectURL(url);
+  }
 }

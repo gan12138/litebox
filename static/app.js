@@ -4,14 +4,16 @@ import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
   compressVideoLocallyWebm,
+  createVideoStoryboardLocally,
   detectClientCapabilities,
   getLocalSavings,
   probeMediaInBrowser,
   processAudioJobLocally,
   processImageLocally as runLocalImageEngine,
+  processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=13";
+} from "./local-engines.js?v=14";
 
 const FORMAT_CATALOG = {
   document: {
@@ -313,20 +315,46 @@ function canRunInBrowser(item) {
     return tgt === "wav";
   }
 
+  if (item.category === "document") {
+    if (!isCategoryAllowed("document")) return false;
+    if (item.file.size > 15 * 1024 * 1024) return false;
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    if (item.normExt === "html" && tgt === "txt") return true;
+    if (item.normExt === "csv" && tgt === "txt") return true;
+    if (item.action === "compress" && ["txt", "csv", "html"].includes(item.normExt)) return true;
+    return false;
+  }
+
   if (item.category === "video") {
+    if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    const hasSpatialEdits =
+      Number(item.videoRotate || 0) !== 0 ||
+      Boolean(item.videoAspect) ||
+      Boolean(item.videoFlip);
+    const hasTrim = Boolean((item.trimStart || "").trim() || (item.trimEnd || "").trim());
+
+    // 1) 影片 → 3×3 分鏡縮圖海報（.JPG）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
+    if (item.action === "convert" && tgt === "jpg" && !hasSpatialEdits && !hasTrim) {
+      return true;
+    }
+    // 2) 影片 → 提取音軌（.WAV，≤ 80 MB）：直接於瀏覽器 Web Audio 原生解碼音軌！
+    if (
+      item.action === "convert" &&
+      tgt === "wav" &&
+      state.clientCaps.webAudio &&
+      item.file.size <= 80 * 1024 * 1024 &&
+      !item.muteVideo &&
+      Number(item.videoSpeed || 1) === 1
+    ) {
+      return true;
+    }
+    // 3) 選配瀏覽器本地靜音 WebM 壓縮
     if (!item.localVideoWebm) return false;
     if (!state.clientCaps.videoRecorderMime) return false;
-    if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
-    if (
-      Number(item.videoRotate || 0) !== 0 ||
-      Number(item.videoSpeed || 1) !== 1 ||
-      Number(item.targetSizeMb || 0) > 0 ||
-      Boolean(item.videoAspect) ||
-      Boolean(item.videoFlip)
-    ) {
+    if (hasSpatialEdits || Number(item.videoSpeed || 1) !== 1 || Number(item.targetSizeMb || 0) > 0) {
       return false;
     }
-    const tgt = item.action === "compress" ? item.normExt : item.target;
     return tgt === "webm";
   }
 
@@ -1093,7 +1121,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=21");
+        const mod = await import("./toolbox.js?v=22");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1718,10 +1746,15 @@ $("#clear-staging-btn").addEventListener("click", () => {
   renderStaging();
 });
 
-// === 瀏覽器本地極速處理分派器（圖片 / Web Audio / 選配短片 WebM，零 VPS 算力） ===
+// === 瀏覽器本地極速處理分派器（圖片 / 純文字文件 / Web Audio / 影片分鏡＆音軌＆WebM，零 VPS 算力） ===
 async function processItemLocally(item) {
   if (item.category === "image") {
     const res = await runLocalImageEngine(item, state.clientCaps, { encodeFramesToGifBlob });
+    if (res) updateLocalSavingsBadge();
+    return res;
+  }
+  if (item.category === "document") {
+    const res = await processTextDocumentLocally(item);
     if (res) updateLocalSavingsBadge();
     return res;
   }
@@ -1730,38 +1763,75 @@ async function processItemLocally(item) {
     if (res) updateLocalSavingsBadge();
     return res;
   }
-  if (item.category === "video" && item.localVideoWebm) {
-    const maxHMap = { high: 720, balanced: 480, small: 360, tiny: 360, remux: 480 };
-    const bpsMap = { high: 1_200_000, balanced: 750_000, small: 450_000, tiny: 280_000, remux: 750_000 };
-    const res = await compressVideoLocallyWebm(item.file, {
-      maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
-      videoBitsPerSecond: bpsMap[item.preset] || 700_000,
-    });
-    const stem = item.name.replace(/\.[^.]+$/, "");
-    const outName = `${stem}_local.webm`;
-    const blobUrl = URL.createObjectURL(res.blob);
-    const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
-    updateLocalSavingsBadge();
-    return {
-      id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
-      isLocal: true,
-      status: "done",
-      category: "video",
-      action: item.action,
-      original_filename: item.name,
-      source_ext: item.normExt,
-      target_ext: "webm",
-      original_size: item.file.size,
-      output_filename: outName,
-      output_size: res.blob.size,
-      delta_pct: deltaPct,
-      engine_used: "瀏覽器 MediaRecorder（本地零上傳）",
-      note: `${res.width}×${res.height} · 靜音本地壓縮 · 零上傳不扣額度`,
-      created_at: Date.now() / 1000,
-      blobUrl,
-      blob: res.blob,
-      previewType: "video",
-    };
+  if (item.category === "video") {
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    if (item.action === "convert" && tgt === "jpg") {
+      const qMap = { high: 0.92, balanced: 0.86, small: 0.76, tiny: 0.72, remux: 0.86 };
+      const res = await createVideoStoryboardLocally(item.file, { quality: qMap[item.preset] || 0.86 });
+      const stem = item.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}_storyboard.jpg`;
+      const blobUrl = URL.createObjectURL(res.blob);
+      const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      updateLocalSavingsBadge();
+      return {
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "video",
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: "jpg",
+        original_size: item.file.size,
+        output_filename: outName,
+        output_size: res.blob.size,
+        delta_pct: deltaPct,
+        engine_used: "瀏覽器 3×3 分鏡海報引擎（本地零上傳）",
+        note: `${res.width}×${res.height}（原片 ${res.videoWidth}×${res.videoHeight} · ${res.duration.toFixed(1)}s）· 零上傳不扣額度`,
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: res.blob,
+        previewType: "image",
+      };
+    }
+    if (item.action === "convert" && tgt === "wav") {
+      const res = await processAudioJobLocally(item);
+      if (res) updateLocalSavingsBadge();
+      return res;
+    }
+    if (item.localVideoWebm) {
+      const maxHMap = { high: 720, balanced: 480, small: 360, tiny: 360, remux: 480 };
+      const bpsMap = { high: 1_200_000, balanced: 750_000, small: 450_000, tiny: 280_000, remux: 750_000 };
+      const res = await compressVideoLocallyWebm(item.file, {
+        maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
+        videoBitsPerSecond: bpsMap[item.preset] || 700_000,
+      });
+      const stem = item.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}_local.webm`;
+      const blobUrl = URL.createObjectURL(res.blob);
+      const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      updateLocalSavingsBadge();
+      return {
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "video",
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: "webm",
+        original_size: item.file.size,
+        output_filename: outName,
+        output_size: res.blob.size,
+        delta_pct: deltaPct,
+        engine_used: "瀏覽器 MediaRecorder（本地零上傳）",
+        note: `${res.width}×${res.height} · 靜音本地壓縮 · 零上傳不扣額度`,
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: res.blob,
+        previewType: "video",
+      };
+    }
   }
   return null;
 }
