@@ -2134,3 +2134,15 @@
      - 同步管理員自改密碼提示文案（「目前連線已自動續期，其他裝置已登出」）、補上編輯／改密彈窗遮罩點擊關閉、將 `auditSearchTimer` 納入 `state` 並於 `stopQueuePolling()`／`pagehide` 釋放，以及切回前景（`visibilitychange`）立即更新佇列狀態。
   2. **全體前端永久靜態防線（`tests/test_stage137_frontend_integrity_and_admin_ux.py`）**：以 macOS JSC 驗證全部 10 支 `static/*.js` 語法正確、驗證全部具名 ESM 匯入與目標匯出 100% 匹配，並驗證 `app.js`/`toolbox.js`/`admin.js` 零懸空 DOM `#id` 查詢。
 - **驗證結果**：18/18 測試通過（1.73s）。
+
+## Stage 138 — PDF 路由零重型誤載入、下載端點可執行 MIME 降級、HTML/CSV 同格式精簡修復與符號連結計數隔離
+- **備份分支**：`backup/stage-138-lazy-pdf-routes-and-download-mime`
+- **目標**：杜絕無效或遭拒的 `/api/pdf-tools` 與 `/api/pdf-tools/inspect` 請求提早將 PyMuPDF／Pillow 載入常駐記憶體、消除 `inspect` 阻塞事件迴圈、在檔案下載端點對可執行型 MIME 套用同源縱深防禦，並打通 `HTML`/`CSV` 同格式精簡死碼分支。
+- **核心改動**：
+  1. **PDF 路由零重型誤載入與非阻塞探測（`app/converters/__init__.py`, `app/converters/pdf_tools.py`, `app/main.py`）**：
+     - 將 40 項 `VALID_PDF_TOOLS` 常數移至輕量 `app/converters/__init__.py`（於 `pdf_tools.py` 重匯出維持相容），使 `POST /api/pdf-tools` 請求驗證完全不匯入 PyMuPDF／Pillow；
+     - `POST /api/pdf-tools/inspect` 延後至副檔名／容量／魔術位元組全部通過後才載入 `inspect_pdf_file` 並以 `asyncio.to_thread()` 執行，不阻塞 FastAPI 事件迴圈。
+  2. **檔案下載可執行 MIME 安全降級（`app/main.py`）**：`GET /api/jobs/{job_id}/download` 對 `text/html`、`application/xhtml+xml`、`image/svg+xml` 與 JavaScript 類 MIME 強制降級為 `application/octet-stream`，搭配 `Content-Disposition: attachment` 與 `X-Content-Type-Options: nosniff` 達成雙重同源防護。
+  3. **打通 `HTML`/`CSV` 同格式精簡死碼分支與符號連結計數防護（`app/converters/doc_conv.py`, `app/storage.py`）**：`process_document()` 放行 `is_compress` 下 `csv`/`html`/`txt` 同格式精簡；`TempStorageManager.get_dir_count()` 排除符號連結，與 `purge_all()`／`sweep_expired()` 保持一致。
+  4. **獨立子行程與整合驗證（`tests/test_stage138_lazy_pdf_routes_and_download_mime.py`）**：以全新冷啟動子行程驗證無效 PDF 請求載入 0 個重型模組，並實測 `.html`/`.svg` 下載降級與符號連結計數。
+- **驗證結果**：25/25 測試通過（2.34s）。

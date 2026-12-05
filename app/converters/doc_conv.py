@@ -1382,7 +1382,9 @@ def process_document(job: JobRecord) -> dict[str, Any]:
     target_ext = normalize_ext(job.target_ext)
     is_compress = job.action == "compress"
 
-    if target_ext not in DOC_OUTPUT_EXTS:
+    if target_ext not in DOC_OUTPUT_EXTS and not (
+        is_compress and target_ext == src_ext and src_ext in ("txt", "csv", "html")
+    ):
         raise ValueError(f"不支援的目標文件格式：.{target_ext}")
 
     stem = Path(job.original_filename).stem

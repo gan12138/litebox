@@ -27,52 +27,10 @@ import pymupdf as fitz
 from PIL import Image, ImageOps
 import pillow_heif
 
+from app.converters import VALID_PDF_TOOLS
 from app.queue_manager import JobCancelledError, JobRecord
 
 pillow_heif.register_heif_opener()
-
-VALID_PDF_TOOLS = (
-    "merge",
-    "split",
-    "rotate",
-    "watermark",
-    "page_numbers",
-    "nup",
-    "booklet",
-    "remove_blank",
-    "crop_margins",
-    "grayscale",
-    "compare_diff",
-    "flatten_text",
-    "encrypt",
-    "decrypt",
-    "sign_stamp",
-    "redact_text",
-    "to_image",
-    "to_images_zip",
-    "extract_images",
-    "extract_office_media",
-    "strip_meta",
-    "edit_meta",
-    "repair_clean",
-    "interleave",
-    "normalize_a4",
-    "split_chunks",
-    "header_footer",
-    "reverse_pages",
-    "insert_blank",
-    "split_spread",
-    "add_margins",
-    "bates_stamp",
-    "extract_toc_links",
-    "auto_bookmarks",
-    "flatten_annotations",
-    "extract_tables_csv",
-    "invert_dark_mode",
-    "search_text",
-    "contact_sheet",
-    "images_to_pdf",
-)
 
 MAX_STITCH_PAGES = 15
 MAX_STITCH_HEIGHT_PX = 24000

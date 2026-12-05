@@ -246,7 +246,7 @@ class TempStorageManager:
     def get_dir_count(self) -> int:
         self.ensure_dir()
         try:
-            return sum(1 for entry in self.temp_dir.iterdir() if entry.is_dir())
+            return sum(1 for entry in self.temp_dir.iterdir() if entry.is_dir() and not entry.is_symlink())
         except OSError:
             return 0
 

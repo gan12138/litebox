@@ -1188,8 +1188,6 @@ async def inspect_pdf_endpoint(
     actor: Actor = Depends(require_portal_access),
 ) -> dict[str, Any]:
     """零配額快速探測 PDF 頁數、紙張大小、是否加密、文字層與內嵌原圖數，結束後立刻清除暫存。"""
-    from app.converters.pdf_tools import inspect_pdf_file
-
     auth_manager.check_rate_limit(
         f"pdf_inspect:{auth_manager.client_ip(request)}",
         limit=30,
@@ -1219,7 +1217,9 @@ async def inspect_pdf_endpoint(
             file, tmp_path, max_bytes=max_inspect_bytes
         )
         validate_file_magic(tmp_path, "pdf")
-        info = inspect_pdf_file(tmp_path)
+        from app.converters.pdf_tools import inspect_pdf_file
+
+        info = await asyncio.to_thread(inspect_pdf_file, tmp_path)
         info["filename"] = safe_name
         info["file_size"] = written
         return {"ok": True, "inspect": info}
@@ -1283,8 +1283,7 @@ async def create_pdf_tool_job(
     actor: Actor = Depends(require_portal_access),
 ) -> JSONResponse:
     """低耗能 PDF 瑞士刀工具箱：合併、拆分擷取、旋轉、浮水印、自動加頁碼、加解密、長圖／逐頁 ZIP、原圖提取、清中繼資料與多圖合 PDF。"""
-    from app.converters import IMAGE_INPUT_EXTS
-    from app.converters.pdf_tools import VALID_PDF_TOOLS
+    from app.converters import IMAGE_INPUT_EXTS, VALID_PDF_TOOLS
 
     rt = runtime_config.get()
     policy = rt.policy_for_actor(actor.user)
@@ -1682,7 +1681,14 @@ async def download_job(
 
     filename = job.output_filename or job.output_path.name
     media_type, _ = mimetypes.guess_type(filename)
-    media_type = media_type or "application/octet-stream"
+    low_mt = (media_type or "").split(";")[0].strip().lower()
+    if (
+        not low_mt
+        or low_mt in ("text/html", "application/xhtml+xml", "image/svg+xml")
+        or "javascript" in low_mt
+        or "ecmascript" in low_mt
+    ):
+        media_type = "application/octet-stream"
 
     bg = BackgroundTask(job_queue.delete_job, job_id) if delete_after else None
     return FileResponse(
