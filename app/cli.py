@@ -221,11 +221,22 @@ def _cmd_db_restore(*, src_path: str | None, as_json: bool = False) -> int:
     if backup_file == target_db:
         return _fail("來源備份檔不可與目前作用中資料庫路徑相同。")
 
+    def _open_ro_backup() -> sqlite3.Connection:
+        # 若備份檔旁不存在 -wal（標準靜態備份檔），加上 immutable=1 即可在嚴格唯讀掛載（0500 目錄 / Docker :ro）免建 -shm 直接安全讀取
+        has_wal = Path(f"{backup_file}-wal").is_file()
+        query = "mode=ro" if has_wal else "mode=ro&immutable=1"
+        try:
+            return sqlite3.connect(f"file:{uri_path}?{query}", uri=True, timeout=10.0)
+        except sqlite3.OperationalError:
+            if has_wal:
+                return sqlite3.connect(f"file:{uri_path}?mode=ro&immutable=1", uri=True, timeout=10.0)
+            raise
+
     # 1. 驗證備份檔完整性與核心資料表存在
     required_tables = {"users", "system_settings", "daily_usage", "audit_logs"}
+    uri_path = urllib.parse.quote(str(backup_file), safe="/:")
     try:
-        uri_path = urllib.parse.quote(str(backup_file), safe="/:")
-        conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=5.0)
+        conn = _open_ro_backup()
         try:
             qc = conn.execute("PRAGMA quick_check;").fetchone()
             if not qc or str(qc[0]).lower() != "ok":
@@ -264,7 +275,7 @@ def _cmd_db_restore(*, src_path: str | None, as_json: bool = False) -> int:
             pass
 
     try:
-        src_conn = sqlite3.connect(str(backup_file), timeout=10.0)
+        src_conn = _open_ro_backup()
         dst_conn = sqlite3.connect(str(tmp_restore), timeout=10.0)
         try:
             src_conn.backup(dst_conn)
@@ -359,7 +370,7 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
     if len(settings.app_secret_key or "") < 32:
         add("secret_key_strength", "warn", "簽章密鑰長度偏短", "APP_SECRET_KEY 少於 32 字元，建議改為 64 碼高熵十六進位字串")
 
-    # 3. OCR 隔離與主行程 RSS
+    # 3. OCR 隔離、重型套件延遲載入與主行程 RSS
     health = get_system_health()
     add(
         "ocr_isolation",
@@ -368,6 +379,28 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
         f"主行程 RSS {health['process_rss_mb']} MB，未常駐 ONNX"
         if health["ocr_isolated"]
         else "主行程意外載入 ONNX/RapidOCR，1C1G 可能面臨 OOM",
+    )
+    heavy_candidates = (
+        "PIL",
+        "pillow_heif",
+        "pymupdf",
+        "fitz",
+        "pdf2docx",
+        "rapidocr",
+        "onnxruntime",
+        "numpy",
+        "cv2",
+        "docx",
+        "pptx",
+    )
+    heavy_loaded = [m for m in heavy_candidates if m in sys.modules]
+    add(
+        "lazy_heavy_isolation",
+        "ok" if not heavy_loaded else "warn",
+        "待機重型引擎延遲載入",
+        "主行程冷啟動未預載 PIL／PyMuPDF／ONNX 等重型套件（極致省 RAM）"
+        if not heavy_loaded
+        else f"偵測到主行程預載重型套件：{', '.join(heavy_loaded)}",
     )
     rss = float(health["process_rss_mb"] or 0.0)
     add(
@@ -555,7 +588,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=None, help="監聽埠號（預設讀 .env PORT 或 8000）")
     parser.add_argument("--no-open", action="store_true", help="啟動後不自動開啟瀏覽器")
     parser.add_argument("--reload", action="store_true", help="開發模式自動重載")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / stats / db-backup / db-restore / db-optimize）")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="以結構化 JSON 輸出結果（適用 check / doctor / stats / purge / db-backup / db-restore / db-optimize）")
     parser.add_argument("--days", type=int, default=7, help="stats 統計天數（1–30，預設 7）")
     parser.add_argument("--out", default=None, help="db-backup 輸出路徑（省略時自動寫入 data/backups/ 並自動輪替）")
     parser.add_argument("--from", dest="restore_from", default=None, help="db-restore 來源備份檔路徑（自動先檢核結構並保留還原前快照）")

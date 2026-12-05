@@ -1,4 +1,4 @@
-const CACHE_NAME = "litebox-shell-v89";
+const CACHE_NAME = "litebox-shell-v90";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css?v=18",
@@ -37,7 +37,8 @@ self.addEventListener("fetch", (event) => {
     event.request.method !== "GET" ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/admin") ||
-    url.pathname.includes("admin.js")
+    url.pathname.includes("admin.js") ||
+    url.pathname.includes("admin.html")
   ) {
     return;
   }
@@ -47,20 +48,22 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
-        return fetch(event.request).then((res) => {
-          const cc = (res.headers.get("cache-control") || "").toLowerCase();
-          if (res.ok && !cc.includes("no-store")) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return res;
-        });
+        return fetch(event.request)
+          .then((res) => {
+            const cc = (res.headers.get("cache-control") || "").toLowerCase();
+            if (res.ok && !cc.includes("no-store")) {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            }
+            return res;
+          })
+          .catch(() => new Response("Offline", { status: 503, statusText: "Offline" }));
       })
     );
     return;
   }
 
-  // 根頁面、PWA 捷徑（/?tab=...）與 manifest 採 Network-First，離線自動回退快取主殼
+  // 根頁面、PWA 捷徑（/?tab=...&tool=...）與 manifest 採 Network-First，離線自動回退快取主殼（絕不劫持自訂隱藏 ADMIN_PATH）
   event.respondWith(
     fetch(event.request, { cache: "no-cache" })
       .then((res) => {
@@ -74,10 +77,10 @@ self.addEventListener("fetch", (event) => {
       .catch(() =>
         caches.match(event.request).then((cached) => {
           if (cached) return cached;
-          if (event.request.mode === "navigate" || url.pathname === "/") {
+          if (url.pathname === "/" || url.pathname === "/index.html") {
             return caches.match("/");
           }
-          return undefined;
+          return new Response("Offline", { status: 503, statusText: "Offline" });
         })
       )
   );

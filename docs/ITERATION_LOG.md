@@ -2042,3 +2042,13 @@
   1. **四大子行程 `finally` 防禦式管線關閉（`app/converters/audio_conv.py`, `doc_conv.py`, `pdf_word.py`, `video_conv.py`）**：全面改為 `for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):`，即使遇無管線子行程或精簡 Mock 物件亦絕不拋出 `AttributeError`，並同步升級 `tests/test_stage120_deploy_and_subprocess_fd_hardening.py` 靜態守門檢查。
   2. **情境預設回歸對齊（`tests/test_stage61_smart_drop_and_presets.py`）**：更新早期固定筆數與 `aud-wav-local` 舊斷言，吻合 Stage 114 擴充後的 6 組影片情境、3 組純文字情境與本地 Web Audio 峰值正規化能力。
 - **驗證結果**：**363/363 測試 100% 通過**（49.16s）；`litebox doctor` **8 項正常 / 0 項建議 / 0 項異常**，主行程冷啟動實測 RSS 僅 **44.2 MB**（OCR 100% 隔離未載入）。
+
+## Stage 130 — 唯讀掛載 SQLite 備份安全還原、`doctor` 零預載引擎檢查與 Service Worker 自訂後台隔離
+- **備份分支**：`backup/stage-130-cli-ro-restore-and-sw-isolation`
+- **目標**：解決從唯讀備份掛載（Docker `:ro`／唯讀 NAS 目錄）執行 `litebox db-restore` 時因 SQLite WAL 標頭試圖寫入 `-shm` 而失敗的真實維運陷阱，並補齊 `doctor` 重型引擎隔離檢查與 Service Worker 自訂隱藏 `ADMIN_PATH` 保護。
+- **核心改動**：
+  1. **`litebox db-restore` 唯讀備份掛載相容（`app/cli.py`）**：新增 `_open_ro_backup()`，來源靜態備份檔無 `-wal` 副檔時自動以 `?mode=ro&immutable=1` 開啟（遇唯讀目錄錯誤亦安全回退），在 `0500` 唯讀目錄＋`0400` 唯讀備份檔實測完整還原並通過 `PRAGMA quick_check`。
+  2. **`litebox doctor` 新增 `lazy_heavy_isolation` 檢查（`app/cli.py`）**：即時驗證主行程冷啟動未預載 `PIL`/`pillow_heif`/`pymupdf`/`pdf2docx`/`rapidocr`/`onnxruntime` 等重型套件（實測 9 項正常 / 0 建議 / 0 異常，RSS 44.5 MB），並補齊 `--json` 說明中的 `purge`。
+  3. **Service Worker 隱藏管理路徑隔離與離線容錯（`static/sw.js` → `litebox-shell-v90`）**：明確排除 `admin.html`/`admin.js`，將離線主殼回退限縮至根路徑 `/`（保留 `/?tab=...&tool=...` 離線秒開且絕不將自訂隱藏 `ADMIN_PATH` 導向公開首頁），並為離線快取未命中回傳乾淨 `503 Offline` 回應。
+  4. **自動化驗證（`tests/test_stage130_cli_ro_restore_and_sw_isolation.py`）**：實測 `0500`＋`0400` 唯讀備份還原、獨立行程 `doctor --json` 與 `sw.js` 隔離規則。
+- **驗證結果**：14/14 測試通過（2.51s）。
