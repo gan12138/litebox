@@ -2344,16 +2344,33 @@ async def admin_diagnostics(
     _: Actor = Depends(require_admin),
 ) -> JSONResponse:
     """回傳脫敏的 1C1G 系統診斷報告（不含任何密碼、Token 或 API Key），供站長一鍵複製排查問題。"""
+    import sys as _sys
+
+    from app.converters import VALID_PDF_TOOLS
+
+    def _safe_stat_size(p: Path) -> int:
+        try:
+            return p.stat().st_size
+        except OSError:
+            return 0
+
     wal_path = Path(f"{db.db_path}-wal")
+    heavy_watch = ("PIL", "pillow_heif", "pymupdf", "fitz", "pdf2docx", "docx", "pptx", "rapidocr", "onnxruntime")
     bundle = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "app_version": app.version,
         "db": {
             "ok": db.quick_check(),
-            "size_bytes": db.db_path.stat().st_size if db.db_path.exists() else 0,
-            "wal_size_bytes": wal_path.stat().st_size if wal_path.exists() else 0,
+            "size_bytes": _safe_stat_size(db.db_path),
+            "wal_size_bytes": _safe_stat_size(wal_path),
         },
         "system_health": get_system_health(),
+        "heavy_modules_loaded": [m for m in heavy_watch if m in _sys.modules],
+        "tools_summary": {
+            "pdf_swiss_army": len(VALID_PDF_TOOLS),
+            "client_zero_vps_toolbox": 60,
+            "total_specialized_tools": len(VALID_PDF_TOOLS) + 60,
+        },
         "storage": storage_manager.get_disk_stats(),
         "queue": job_queue.get_queue_stats(include_job_id=False),
         "engines": detect_capabilities(force_refresh=True),

@@ -62,8 +62,14 @@ def _cmd_check(*, as_json: bool = False) -> int:
     db_ok = db.quick_check()
     db_file = Path(settings.db_path)
     wal_file = Path(f"{settings.db_path}-wal")
-    db_kb = round(db_file.stat().st_size / 1024, 1) if db_file.is_file() else 0.0
-    wal_kb = round(wal_file.stat().st_size / 1024, 1) if wal_file.is_file() else 0.0
+    try:
+        db_kb = round(db_file.stat().st_size / 1024, 1)
+    except OSError:
+        db_kb = 0.0
+    try:
+        wal_kb = round(wal_file.stat().st_size / 1024, 1)
+    except OSError:
+        wal_kb = 0.0
     free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
     healthy = bool(db_ok and health["ocr_isolated"])
 

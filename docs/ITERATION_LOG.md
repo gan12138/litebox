@@ -2233,3 +2233,13 @@
   1. **設定與金鑰原子清理（`app/config.py`）**：將 `os.replace(tmp_key, key_file)` 納入 `try/except` 保護，避免替換失敗時遺留 `.secret_key.tmp.*` 暫存檔。
   2. **最終簽核測試（`tests/test_stage146_final_v350_signoff.py`）**：驗證 `_normalize_admin_path` 攔截保留與畸形路徑、`_load_dotenv` 保留含 `#` 密碼同時剝除行尾註解，並確認中英文 README 與專案 Skill 文件零斷鏈。
 - **驗證結果**：`.venv/bin/pytest -q tests/` **414 / 414 全部通過（55.69s）**。
+
+## Stage 147 — 管理後台脫敏診斷遙測升級（重型模組追蹤＋100 項工具統計＋無 TOCTOU 檔案大小檢核）
+- **備份分支**：`backup/stage-147-admin-diagnostics-telemetry`（同步推進 `backup/stage-final-v3.5.0`）
+- **目標**：讓站長從 `/api/admin/diagnostics` 脫敏 JSON 即可一眼確認 1C1G 主行程目前是否零載入重型引擎與 100 項工具統計，並消除 `-wal` 檢查期間的 `exists()`/`stat()` TOCTOU 競態。
+- **核心改動**：
+  1. **診斷端點與 CLI 強化（`app/main.py`, `app/cli.py`）**：
+     - `/api/admin/diagnostics` 新增 `heavy_modules_loaded` 即時偵測清單與 `tools_summary`（40 項 PDF 瑞士刀＋60 項瀏覽器零算力百寶箱＝100 項），並以 `_safe_stat_size()` 取代非原子 `exists()`→`stat()` 呼叫；
+     - `litebox check` 同步套用 `try/except OSError` 安全讀取主庫與 WAL 檔案大小。
+  2. **獨立冷啟動診斷驗證（`tests/test_stage147_admin_diagnostics_telemetry.py`）**：驗證管理員登入取得診斷 JSON 時 `heavy_modules_loaded == []`、絕不外洩 API Key 或密碼、且回報 `app_version == "3.5.0"` 與 100 項工具摘要。
+- **驗證結果**：`.venv/bin/pytest -q tests/` **415 / 415 全部通過（55.03s）**。
