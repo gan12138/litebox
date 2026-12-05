@@ -167,4 +167,4 @@ def test_stage111_app_routes_docx_pptx_compression_locally() -> None:
     app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert 'item.action === "compress"' in app_js
     assert "35 * 1024 * 1024" in app_js
-    assert "processTextDocumentLocally(item, state.clientCaps)" in app_js
+    assert "processTextDocumentLocally(item, state.clientCaps" in app_js

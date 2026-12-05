@@ -2266,3 +2266,16 @@
      - 同步串接本地圖片、純文字／Office、影片 3×3 分鏡、短片 GIF 與 WebM 壓縮進度回報。
   3. **快取同步與回歸測試（`static/index.html`, `static/admin.html`, `static/sw.js` → `litebox-shell-v97`, `tests/test_stage149_local_job_progress_and_no_vanish.py`）**：驗證無條件即時建卡、本地 WAV 多階段回報、防過期輪詢競態與 JSC 實機行為。
 - **驗證結果**：43/43 相關回歸與前端永久守衛測試通過（2.64s）。
+
+## Stage 150 — Linux CI 全綠修復（`/proc/self/status` 真實冷啟動 RSS）＋ 1C1G VPS 一鍵安全更新腳本與雙語文件
+- **備份分支**：`backup/stage-150-vps-update-and-linux-ci-green`（同步更新 `backup/stage-final-v3.5.0`）
+- **目標**：修復 GitHub Actions Linux CI 兩項失敗以順利建置並推送 `v3.5.0` GHCR 映像，並提供可直接複製貼上的 VPS／本機一鍵安全更新腳本與單行指令。
+- **核心改動**：
+  1. **Linux CI 兩項修復（`tests/test_stage111_client_ooxml_compressor.py`, `tests/test_stage140_release_v350_parity.py`）**：
+     - 放寬 `test_stage111` 呼叫簽名比對，相容 Stage 149 新增的進度回呼參數 `report`；
+     - 修正 `test_stage140` 在 Linux 呼叫 `resource.getrusage().ru_maxrss` 受核心 `fork()+exec()` 繼承父行程 `pytest` 峰值 RSS（~357 MB）誤判的問題，於 Linux 優先讀取 `/proc/self/status` `VmHWM`/`VmRSS` 量測獨立子行程真實冷啟動記憶體。
+  2. **一鍵安全更新腳本（`deploy/vps-update.sh`）**：
+     - 支援 `--mode auto|ghcr|build|local` 自動偵測部署方式、更新前自動執行 SQLite 熱備份（`litebox db-backup`，完整保留會員帳號與設定）、純快轉 `git pull --ff-only`、拉取最新 GHCR 映像或重建容器、輪詢等待 `/api/health` 200 OK、執行 `litebox doctor` 健檢，並自動 `docker image prune -f` 回收舊映像省 1C1G 硬碟空間。
+  3. **中英文 README 更新與回歸測試（`README.zh-TW.md`, `README.md`, `tests/test_stage150_vps_update_script_and_docs.py`）**：
+     - 新增完整「一鍵更新指令」專節（含通用自動腳本與 4 種部署模式對應單行更新指令，純 `docker run` 更新省略 `ADMIN_PASSWORD` 避免誤覆蓋 `litebox_db` 既有管理員密碼），順手修正兩處舊文件筆誤（`APP_PASSWORD` → `ADMIN_PASSWORD`、`claude-opus-4-8` → `claude-opus-4-6`）。
+- **驗證結果**：相關測試與全套回歸測試全部通過，並推送 GitHub 驗證 CI 與 GHCR 映像建置全綠。

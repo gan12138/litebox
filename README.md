@@ -37,7 +37,7 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && chmod +x depl
 ### Option 3: 1C1G VPS — Docker Compose with Pre-built GHCR Image
 ```bash
 git clone https://github.com/gan12138/litebox.git && cd litebox && cp .env.example .env
-# Edit .env: set APP_PASSWORD and LITEBOX_IMAGE=ghcr.io/gan12138/litebox:latest
+# Edit .env: set ADMIN_PASSWORD and LITEBOX_IMAGE=ghcr.io/gan12138/litebox:latest
 docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d
 ```
 
@@ -49,6 +49,35 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 * Run `uv run litebox check`, `uv run litebox doctor` (9 automated 1C1G checks), and `uv run litebox stats` to inspect engines & resources.
 * Built-in DB ops: `uv run litebox db-backup` and `uv run litebox db-restore` (supports read-only mounted backup volumes).
 * **macOS double-click app:** run `./scripts/build_mac_app.sh` to create `dist/輕匣 LiteBox.app` (drag to `/Applications`; stop with `./scripts/stop_litebox.sh`).
+
+---
+
+## One-Command Update (Preserves Accounts, Admin Settings & DB)
+
+> Updating preserves your persistent `litebox_db` volume (SQLite DB + secret key) and `.env`. After upgrading, hard-refresh your browser (`Ctrl+Shift+R` / `Cmd+Shift+R`) to load the latest frontend cache.
+
+### Auto-Detect Update Script (Recommended: Pre-Update Hot DB Backup + Health Wait + Image Prune)
+```bash
+cd ~/litebox && git pull --ff-only && chmod +x deploy/vps-update.sh && ./deploy/vps-update.sh
+```
+
+### Direct One-Liners by Deployment Mode
+* **Option 1 (Standalone `docker run` GHCR, no git clone required; reuses existing admin credentials in `litebox_db`):**
+  ```bash
+  docker pull ghcr.io/gan12138/litebox:latest && docker rm -f litebox && docker run -d --name litebox --init --restart unless-stopped -p 8000:8000 -v litebox_db:/app/data/db -e ADMIN_ENABLED=true --memory=850m --memory-swap=1700m --cpus=0.9 --pids-limit=128 --cap-drop=ALL --security-opt=no-new-privileges:true --log-opt max-size=5m --log-opt max-file=2 ghcr.io/gan12138/litebox:latest && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **Option 2 (`vps-setup.sh` / local `docker-compose.yml` build):**
+  ```bash
+  cd ~/litebox && git pull --ff-only && docker compose up -d --build --remove-orphans && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **Option 3 (`docker-compose.ghcr.yml` pre-built GHCR — fastest on 1C1G, zero build):**
+  ```bash
+  cd ~/litebox && git pull --ff-only && docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d --remove-orphans && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **Option 4 (Local macOS / Linux `uv`):**
+  ```bash
+  cd ~/litebox && git pull --ff-only && uv sync && uv run litebox doctor
+  ```
 
 ---
 
@@ -134,6 +163,6 @@ convert.yourdomain.com {
 | `LLM_PROVIDER` | `openai` | Optional default LLM protocol: `openai`, `gemini`, or `anthropic` |
 | `LLM_BASE_URL` | *(official)* | Optional custom relay / Ollama endpoint |
 | `LLM_API_KEY` | *(empty)* | Optional server-side API key (also configurable & encrypted in Admin) |
-| `LLM_MODEL` | *(empty)* | Optional Vision model ID (e.g. `gpt-4.1-mini`, `gemini-2.5-flash`, `claude-opus-4-8`) |
+| `LLM_MODEL` | *(empty)* | Optional Vision model ID (e.g. `gpt-4.1-mini`, `gemini-2.5-flash`, `claude-opus-4-6`) |
 | `LLM_MAX_PAGES` | `15` | Max PDF pages per Vision LLM job (protects token spend) |
 | `LITEBOX_IMAGE` | — | Image URI for `docker-compose.ghcr.yml` (`ghcr.io/gan12138/litebox:latest`) |

@@ -37,7 +37,7 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && chmod +x depl
 ### 方式三：1C1G VPS 使用 Docker Compose 拉取預建 GHCR 映像
 ```bash
 git clone https://github.com/gan12138/litebox.git && cd litebox && cp .env.example .env
-# 編輯 .env，填入 APP_PASSWORD 與 LITEBOX_IMAGE=ghcr.io/gan12138/litebox:latest
+# 編輯 .env，填入 ADMIN_PASSWORD 與 LITEBOX_IMAGE=ghcr.io/gan12138/litebox:latest
 docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d
 ```
 
@@ -49,6 +49,35 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 * 執行 `uv run litebox check`、`uv run litebox doctor`（9 項自動化 1C1G 體檢）與 `uv run litebox stats` 可快速巡檢環境與資源。
 * 內建資料庫維運命令：`uv run litebox db-backup` 與 `uv run litebox db-restore`（完整支援唯讀掛載備份目錄）。
 * **macOS 雙擊桌面應用**：執行 `./scripts/build_mac_app.sh` 即可產生 `dist/輕匣 LiteBox.app`（可拖進 `/Applications` 雙擊即用；關閉背景服務執行 `./scripts/stop_litebox.sh`）。
+
+---
+
+## 一鍵更新指令（完整保留會員帳號、後台設定與資料庫）
+
+> 所有更新方式皆不會動到持久化磁碟區 `litebox_db`（SQLite 資料庫與加密金鑰）與 `.env`。更新完成後請於瀏覽器按 `Ctrl+Shift+R`（macOS 按 `⌘+Shift+R`）強制重新整理載入最新前端快取。
+
+### 通用自動腳本（推薦：自動備份資料庫 ＋ 偵測模式 ＋ 健檢 ＋ 清舊映像）
+```bash
+cd ~/litebox && git pull --ff-only && chmod +x deploy/vps-update.sh && ./deploy/vps-update.sh
+```
+
+### 各部署方式對應單行更新指令
+* **方式一（純 `docker run` 拉取 GHCR，免 Git 倉庫，直接延用既有 `litebox_db` 帳號密碼無須重填密碼）**：
+  ```bash
+  docker pull ghcr.io/gan12138/litebox:latest && docker rm -f litebox && docker run -d --name litebox --init --restart unless-stopped -p 8000:8000 -v litebox_db:/app/data/db -e ADMIN_ENABLED=true --memory=850m --memory-swap=1700m --cpus=0.9 --pids-limit=128 --cap-drop=ALL --security-opt=no-new-privileges:true --log-opt max-size=5m --log-opt max-file=2 ghcr.io/gan12138/litebox:latest && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **方式二（`vps-setup.sh` / 本機 `docker-compose.yml` 建置）**：
+  ```bash
+  cd ~/litebox && git pull --ff-only && docker compose up -d --build --remove-orphans && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **方式三（`docker-compose.ghcr.yml` 拉取 GHCR 預建映像，1C1G 最快免編譯）**：
+  ```bash
+  cd ~/litebox && git pull --ff-only && docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compose.ghcr.yml up -d --remove-orphans && docker image prune -f && docker exec litebox litebox doctor
+  ```
+* **方式四（macOS / Linux 本機 `uv`）**：
+  ```bash
+  cd ~/litebox && git pull --ff-only && uv sync && uv run litebox doctor
+  ```
 
 ---
 
@@ -134,6 +163,6 @@ convert.yourdomain.com {
 | `LLM_PROVIDER` | `openai` | 選配預設 LLM 協議：`openai`、`gemini` 或 `anthropic` |
 | `LLM_BASE_URL` | 依協議預設 | 選配自訂中轉站／Ollama 位址 |
 | `LLM_API_KEY` | 空（未啟用） | 選配伺服器端金鑰（亦可於管理後台加密配置，絕不外洩至前端） |
-| `LLM_MODEL` | 空 | 選配視覺模型 ID（如 `gpt-4.1-mini`、`gemini-2.5-flash`、`claude-opus-4-8`） |
+| `LLM_MODEL` | 空 | 選配視覺模型 ID（如 `gpt-4.1-mini`、`gemini-2.5-flash`、`claude-opus-4-6`） |
 | `LLM_MAX_PAGES` | `15` | AI 視覺模式單檔頁數上限（防誤刷 Token 帳單） |
 | `LITEBOX_IMAGE` | — | 使用 `docker-compose.ghcr.yml` 時的映像位址（`ghcr.io/gan12138/litebox:latest`） |
