@@ -555,6 +555,9 @@ class SerialJobQueue:
         if job and job.status in ("done", "error"):
             job.status = "expired"
             job.output_path = None
+            job.expires_at = 0.0
+            job.progress_detail = None
+            job.scrub_secrets()
 
     def delete_job(self, job_id: str) -> bool:
         """手動刪除、取消排隊或閱後即焚：若任務仍在排隊中取消，自動觸發退還配額回呼。"""
@@ -570,6 +573,8 @@ class SerialJobQueue:
         self.storage.delete_job_dir(job_id)
         job.status = "deleted"
         job.output_path = None
+        job.expires_at = 0.0
+        job.progress_detail = None
         job.scrub_secrets()
         if was_queued and self._on_cancel_queued:
             try:
@@ -746,6 +751,7 @@ class SerialJobQueue:
                 job.request_cancel()
                 job.status = "error"
                 job.error = f"處理超過 {rt.job_timeout_seconds} 秒逾時已中止，請縮小檔案或分批處理。"
+                job.progress_detail = None
                 self.storage.delete_job_dir(job_id)
                 if self._on_job_failed:
                     try:
@@ -760,6 +766,7 @@ class SerialJobQueue:
                 else:
                     job.status = "error"
                     job.error = self._sanitize_job_error(str(exc), job)
+                    job.progress_detail = None
                 self.storage.delete_job_dir(job_id)
                 if self._on_job_failed:
                     try:

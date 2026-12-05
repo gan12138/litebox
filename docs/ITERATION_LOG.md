@@ -2146,3 +2146,16 @@
   3. **打通 `HTML`/`CSV` 同格式精簡死碼分支與符號連結計數防護（`app/converters/doc_conv.py`, `app/storage.py`）**：`process_document()` 放行 `is_compress` 下 `csv`/`html`/`txt` 同格式精簡；`TempStorageManager.get_dir_count()` 排除符號連結，與 `purge_all()`／`sweep_expired()` 保持一致。
   4. **獨立子行程與整合驗證（`tests/test_stage138_lazy_pdf_routes_and_download_mime.py`）**：以全新冷啟動子行程驗證無效 PDF 請求載入 0 個重型模組，並實測 `.html`/`.svg` 下載降級與符號連結計數。
 - **驗證結果**：25/25 測試通過（2.34s）。
+
+## Stage 139 — 限流跨視窗安全淘汰、精準 `Retry-After` 與佇列終止態機密／進度清理對齊
+- **備份分支**：`backup/stage-139-auth-ratelimit-and-queue-terminals`
+- **目標**：防止共用限流桶在短視窗全局淘汰時誤清長視窗限流紀錄、對齊 RFC 6585 剩餘秒數 `Retry-After`，並讓佇列所有終止態（`expired`、`deleted`、逾時與異常失敗）一致清除 `expires_at`、`progress_detail` 與記憶體敏感資訊。
+- **核心改動**：
+  1. **限流跨視窗淘汰保護與精準 `Retry-After`（`app/auth.py`）**：
+     - `_prune_window()` 支援獨立 `global_sweep_window`，於 `check_rate_limit()` 採用 `max(window_seconds, 900)` 防止 60s 探測誤清 300s/600s 長視窗封鎖桶；
+     - 新增 `_calc_retry_after()` 統一套用於註冊、AI 測試與通用限流，回傳真實剩餘等待秒數而非固定整段視窗。
+  2. **佇列終止態一致化清理（`app/queue_manager.py`）**：
+     - `mark_expired()` 與 `delete_job()` 統一歸零 `expires_at = 0.0`、清空 `progress_detail = None` 並呼叫 `scrub_secrets()`；
+     - `asyncio.TimeoutError` 與一般例外分支同步清空 `progress_detail = None`，避免前端卡片殘留舊百分比字串。
+  3. **自動化驗證（`tests/test_stage139_auth_ratelimit_and_queue_terminals.py`）**：驗證跨視窗淘汰保留、剩餘秒數計算、逾期／刪除歸零抹密與逾時／失敗清空進度。
+- **驗證結果**：13/13 測試通過（3.63s）。

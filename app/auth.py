@@ -257,7 +257,15 @@ class AuthManager:
         digest = hashlib.sha256(f"{self.cfg.app_secret_key}:{ip}".encode("utf-8")).hexdigest()[:16]
         return f"guest_ip:{digest}"
 
-    def _prune_window(self, bucket: dict[str, list[float]], ip: str, now: float, window: int) -> None:
+    def _prune_window(
+        self,
+        bucket: dict[str, list[float]],
+        ip: str,
+        now: float,
+        window: int,
+        *,
+        global_sweep_window: int | None = None,
+    ) -> None:
         cutoff = now - window
         if ip in bucket:
             bucket[ip] = [ts for ts in bucket[ip] if ts > cutoff]
@@ -265,8 +273,9 @@ class AuthManager:
                 bucket.pop(ip, None)
         # 防止惡意大量隨機 IP 探測造成限流表無限膨脹吃光 1C1G 記憶體
         if len(bucket) > _MAX_RATE_BUCKETS:
+            sweep_cutoff = now - (global_sweep_window if global_sweep_window is not None else window)
             for k in list(bucket.keys()):
-                kept = [ts for ts in bucket[k] if ts > cutoff]
+                kept = [ts for ts in bucket[k] if ts > sweep_cutoff]
                 if kept:
                     bucket[k] = kept
                 else:
@@ -276,6 +285,12 @@ class AuthManager:
                 evict_order = sorted(bucket.items(), key=lambda kv: (len(kv[1]), kv[1][-1] if kv[1] else 0.0))
                 for k, _ in evict_order[: len(bucket) // 2]:
                     bucket.pop(k, None)
+
+    @staticmethod
+    def _calc_retry_after(timestamps: list[float], now: float, window: int) -> int:
+        if not timestamps:
+            return max(1, int(window))
+        return max(1, min(int(window), int(timestamps[0] + window - now) + 1))
 
     def check_login_rate_limit(self, request: Request, username: str = "") -> str:
         ip = self.client_ip(request)
@@ -323,10 +338,11 @@ class AuthManager:
         now = time.time()
         self._prune_window(self._registrations, ip, now, REGISTER_WINDOW_SECONDS)
         if len(self._registrations.get(ip, [])) >= REGISTER_MAX_PER_IP:
+            retry_after = self._calc_retry_after(self._registrations[ip], now, REGISTER_WINDOW_SECONDS)
             raise HTTPException(
                 status_code=429,
                 detail="短時間內註冊次數過多，請稍後再試。",
-                headers={"Retry-After": str(REGISTER_WINDOW_SECONDS)},
+                headers={"Retry-After": str(retry_after)},
             )
         return ip
 
@@ -338,10 +354,11 @@ class AuthManager:
         now = time.time()
         self._prune_window(self._llm_tests, ip, now, LLM_TEST_WINDOW_SECONDS)
         if len(self._llm_tests.get(ip, [])) >= LLM_TEST_MAX_PER_IP:
+            retry_after = self._calc_retry_after(self._llm_tests[ip], now, LLM_TEST_WINDOW_SECONDS)
             raise HTTPException(
                 status_code=429,
                 detail="AI 連線測試頻率過高，請稍後再試。",
-                headers={"Retry-After": str(LLM_TEST_WINDOW_SECONDS)},
+                headers={"Retry-After": str(retry_after)},
             )
         self._llm_tests[ip].append(now)
 
@@ -354,12 +371,19 @@ class AuthManager:
         detail: str = "操作頻率過高，請稍後再試。",
     ) -> None:
         now = time.time()
-        self._prune_window(self._generic_limits, key, now, window_seconds)
+        self._prune_window(
+            self._generic_limits,
+            key,
+            now,
+            window_seconds,
+            global_sweep_window=max(window_seconds, 900),
+        )
         if len(self._generic_limits.get(key, [])) >= limit:
+            retry_after = self._calc_retry_after(self._generic_limits[key], now, window_seconds)
             raise HTTPException(
                 status_code=429,
                 detail=detail,
-                headers={"Retry-After": str(max(1, int(window_seconds)))},
+                headers={"Retry-After": str(retry_after)},
             )
         self._generic_limits[key].append(now)
 
