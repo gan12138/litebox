@@ -1774,3 +1774,16 @@
   3. **Office 原圖提取異常清理與全 40 項 PDF 工具取消覆蓋（`app/converters/pdf_tools.py`）**：強化 `_tool_extract_office_media()` 的損毀／加密封裝錯誤與路徑正規化；為 `_tool_encrypt`、`_tool_decrypt`、`_tool_strip_meta`、`_tool_edit_meta`、`_tool_repair_clean` 補齊 `job.is_cancelled()` 檢查（達成全 40 項 100% 覆蓋）。
   4. **自動化驗證（`tests/test_stage107_pdf_and_doc_edge_hardening.py`）**：驗證頁碼炸彈攔截、透明調色盤 PNG 實算像素為純白、損毀 Office ZIP 零殘留與 AST 靜態稽核全 40 項工具 100% 具取消檢查與 `finally` 釋放。
 - **驗證結果**：15/15 測試通過（1.20s）。
+
+## Stage 108 — 百項工具導覽與無障礙大升級：全 100 項工具直達深層連結、PDF 40 工具即時搜尋、動態分類計數與方向鍵無障礙導覽
+- **備份分支**：`backup/stage-108-deeplink-search-and-a11y`
+- **目標**：讓 40 項 PDF 瑞士刀與 60 項本地百寶箱在大規模工具清單下依然秒速直達、好搜好鍵盤操作，並可將任一工具直接書籤或分享直達連結（支援離線 PWA）。
+- **核心改動**：
+  1. **防注入深層連結引擎（`static/text-tools.js`, `static/app.js`）**：
+     - 實作純 JS `parseDeepLinkTarget()` 與 `buildToolDeepLinkUrl()`，支援 `?tab=toolbox&tool=<id>`、`?tab=pdf-tools&tool=<id>` 及短別名 `pdf`/`local`/`tools`，嚴格以 `/^[a-z0-9][a-z0-9_-]{0,39}$/` 阻擋任何選擇器／XSS 注入字元；`jumpToToolboxTool()` 改以安全 `dataset.tb === toolId` 比對避免字串拼貼選擇器。
+  2. **40 項 PDF 瑞士刀即時搜尋＋分類計數＋直達連結（`static/index.html`, `static/app.js`）**：
+     - 新增 `#pdf-tool-search` 即時關鍵字搜尋框、空搜尋提示與一鍵重設（`#pdf-search-empty` / `#pdf-search-reset`）、動態顯示各分類工具數量膠囊、全 40 顆按鈕 `role="radio"` / `aria-checked` 初始化與上下左右方向鍵無障礙切換，以及 `#pdf-copy-deeplink` 一鍵複製直達書籤連結。
+  3. **60 項本地百寶箱動態分類計數＋方向鍵導覽＋直達連結（`static/toolbox.js`）**：
+     - 動態計算各分類膠囊數量、補齊 `#tb-search-empty` / `#tb-search-reset` 空白搜尋引導、`ArrowLeft`/`ArrowRight`/`Home`/`End` 鍵盤切換可見分頁與 `#tb-copy-deeplink` 一鍵複製工具直達連結。
+  4. **快取版本與測試（`static/sw.js`, `tests/test_stage108_deeplink_search_and_a11y.py`）**：升級至 `litebox-shell-v78`（`app.js?v=74`, `toolbox.js?v=47`, `text-tools.js?v=26`），於 JSC 驗證深層連結防注入解析與組裝，並同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：17/17 測試通過（0.68s）。

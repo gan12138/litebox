@@ -53,6 +53,7 @@ import {
   buildInvoicePlainText,
   buildLoanScheduleCsv,
   buildStandaloneMarkdownHtml,
+  buildToolDeepLinkUrl,
   buildVcard3Text,
   calculateIpv4Cidr,
   cleanAndSortLines,
@@ -130,7 +131,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=25";
+} from "./text-tools.js?v=26";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -247,7 +248,10 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <h3>本地零算力百寶箱</h3>
         <p class="auth-sub">以下 60 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
-      <span class="badge badge-local">0% VPS CPU · 完全離線</span>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button type="button" id="tb-copy-deeplink" class="btn btn-ghost btn-sm" title="複製目前本地工具的直達書籤連結">複製直達連結</button>
+        <span class="badge badge-local">0% VPS CPU · 完全離線</span>
+      </div>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
@@ -259,6 +263,11 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
         <button type="button" class="chip-btn" data-tb-filter="dev" aria-pressed="false">開發與隱私</button>
       </div>
+    </div>
+
+    <div id="tb-search-empty" class="empty-state hidden" style="margin-bottom:8px;">
+      找不到符合關鍵字的本地工具。
+      <button type="button" id="tb-search-reset" class="btn btn-ghost btn-sm" style="margin-left:8px;">清除篩選</button>
     </div>
 
     <div id="tb-recent-bar" class="scenario-row hidden" role="group" aria-label="最近使用的本地工具" style="margin-bottom:8px;"></div>
@@ -2129,22 +2138,53 @@ README.md</textarea>
     </div>
   `;
 
-  // 子分頁切換＋零耗能即時搜尋與分類篩選
+  // 子分頁切換＋零耗能即時搜尋、分類計數、空狀態與無障礙鍵盤導覽
   let activeTbCat = "all";
   const tbSearchIn = container.querySelector("#tb-tool-search");
+  const tbSearchEmpty = container.querySelector("#tb-search-empty");
+  const tbSearchReset = container.querySelector("#tb-search-reset");
+  const tbSubtabsEl = container.querySelector(".tb-subtabs");
   const tbTabsAll = [...container.querySelectorAll(".tb-tab")];
   const tbFilterPills = [...container.querySelectorAll("[data-tb-filter]")];
 
+  // 動態計算各分類膠囊數量，確保永遠與實際工具數 100% 同步
+  const tbCatCounts = { all: tbTabsAll.length };
+  tbTabsAll.forEach((btn) => {
+    const c = btn.dataset.tbCat || "other";
+    tbCatCounts[c] = (tbCatCounts[c] || 0) + 1;
+  });
+  tbFilterPills.forEach((pill) => {
+    const key = pill.dataset.tbFilter || "all";
+    const baseLabel = pill.textContent.replace(/\s*\(\d+\)\s*$/, "").trim();
+    const count = tbCatCounts[key] || 0;
+    pill.textContent = `${baseLabel} (${count})`;
+  });
+
   const applyTbFilter = () => {
     const q = (tbSearchIn?.value || "").trim().toLowerCase();
+    let visibleCount = 0;
     tbTabsAll.forEach((btn) => {
       const catOk = activeTbCat === "all" || btn.dataset.tbCat === activeTbCat;
-      const hay = `${btn.textContent} ${btn.dataset.tbKw || ""}`.toLowerCase();
+      const hay = `${btn.textContent} ${btn.dataset.tbKw || ""} ${btn.dataset.tb || ""}`.toLowerCase();
       const kwOk = !q || hay.includes(q);
-      btn.classList.toggle("hidden", !(catOk && kwOk));
+      const show = catOk && kwOk;
+      btn.classList.toggle("hidden", !show);
+      if (show) visibleCount += 1;
     });
+    tbSearchEmpty?.classList.toggle("hidden", visibleCount > 0);
   };
   tbSearchIn?.addEventListener("input", applyTbFilter);
+  tbSearchReset?.addEventListener("click", () => {
+    if (tbSearchIn) tbSearchIn.value = "";
+    activeTbCat = "all";
+    tbFilterPills.forEach((p) => {
+      const on = p.dataset.tbFilter === "all";
+      p.classList.toggle("active", on);
+      p.setAttribute("aria-pressed", String(on));
+    });
+    applyTbFilter();
+    tbSearchIn?.focus();
+  });
   tbFilterPills.forEach((pill) => {
     pill.addEventListener("click", () => {
       activeTbCat = pill.dataset.tbFilter || "all";
@@ -2155,6 +2195,31 @@ README.md</textarea>
       });
       applyTbFilter();
     });
+  });
+
+  container.querySelector("#tb-copy-deeplink")?.addEventListener("click", async () => {
+    const activeBtn = tbTabsAll.find((b) => b.classList.contains("active")) || tbTabsAll[0];
+    const toolId = activeBtn?.dataset.tb || "";
+    const url = buildToolDeepLinkUrl(window.location.origin, window.location.pathname, "toolbox", toolId);
+    const ok = await copyTextSafe(url);
+    showToast(ok ? `已複製「${activeBtn?.textContent?.trim() || toolId}」直達連結` : "無法寫入剪貼簿", !ok);
+  });
+
+  // 無障礙鍵盤導覽（ArrowLeft / ArrowRight / Home / End 切換可見分頁）
+  tbSubtabsEl?.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    const visible = tbTabsAll.filter((b) => !b.classList.contains("hidden"));
+    if (!visible.length) return;
+    const curIdx = visible.indexOf(document.activeElement);
+    if (curIdx < 0) return;
+    e.preventDefault();
+    let nextIdx = curIdx;
+    if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % visible.length;
+    else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + visible.length) % visible.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = visible.length - 1;
+    visible[nextIdx].focus();
+    visible[nextIdx].click();
   });
 
   const tbRecentBar = container.querySelector("#tb-recent-bar");

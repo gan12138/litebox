@@ -18,13 +18,15 @@ import {
 } from "./local-engines.js?v=26";
 import {
   applyQuickScenarioPreset,
+  buildToolDeepLinkUrl,
   copyTextSafe,
   getQuickScenarioPresets,
+  parseDeepLinkTarget,
   prioritizeRecentCommands,
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=25";
+} from "./text-tools.js?v=26";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1155,7 +1157,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=46");
+        const mod = await import("./toolbox.js?v=47");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2919,18 +2921,86 @@ $("#pdf-tool-grid")?.addEventListener("click", (e) => {
   syncPdfToolUi();
 });
 
+// PDF 工具箱分類計數、即時搜尋、無障礙鍵盤導覽與直達連結
+let activePdfCat = "all";
+const pdfToolSearchEl = $("#pdf-tool-search");
+const pdfSearchEmptyEl = $("#pdf-search-empty");
+const pdfToolButtonsAll = Array.from(document.querySelectorAll("#pdf-tool-grid [data-pdf-tool]"));
+
+const pdfCatCounts = { all: pdfToolButtonsAll.length };
+pdfToolButtonsAll.forEach((btn) => {
+  const c = btn.dataset.pdfCat || "other";
+  pdfCatCounts[c] = (pdfCatCounts[c] || 0) + 1;
+  btn.setAttribute("role", "radio");
+  btn.setAttribute("aria-checked", String(btn.classList.contains("active")));
+});
+document.querySelectorAll("[data-pdf-filter]").forEach((pill) => {
+  const key = pill.dataset.pdfFilter || "all";
+  const baseLabel = pill.textContent.replace(/\s*\(\d+\)\s*$/, "").trim();
+  pill.textContent = `${baseLabel} (${pdfCatCounts[key] || 0})`;
+});
+
+function applyPdfToolFilter() {
+  const q = (pdfToolSearchEl?.value || "").trim().toLowerCase();
+  let visibleCount = 0;
+  pdfToolButtonsAll.forEach((btn) => {
+    const catOk = activePdfCat === "all" || btn.dataset.pdfCat === activePdfCat;
+    const hay = `${btn.textContent} ${btn.dataset.pdfTool || ""}`.toLowerCase();
+    const kwOk = !q || hay.includes(q);
+    const show = catOk && kwOk;
+    btn.classList.toggle("hidden", !show);
+    if (show) visibleCount += 1;
+  });
+  pdfSearchEmptyEl?.classList.toggle("hidden", visibleCount > 0);
+}
+
+pdfToolSearchEl?.addEventListener("input", applyPdfToolFilter);
+$("#pdf-search-reset")?.addEventListener("click", () => {
+  if (pdfToolSearchEl) pdfToolSearchEl.value = "";
+  activePdfCat = "all";
+  document.querySelectorAll("[data-pdf-filter]").forEach((p) => {
+    const on = p.dataset.pdfFilter === "all";
+    p.classList.toggle("active", on);
+    p.setAttribute("aria-pressed", String(on));
+  });
+  applyPdfToolFilter();
+  pdfToolSearchEl?.focus();
+});
+
 document.querySelectorAll("[data-pdf-filter]").forEach((pill) => {
   pill.addEventListener("click", () => {
-    const cat = pill.dataset.pdfFilter || "all";
+    activePdfCat = pill.dataset.pdfFilter || "all";
     document.querySelectorAll("[data-pdf-filter]").forEach((p) => {
       const on = p === pill;
       p.classList.toggle("active", on);
       p.setAttribute("aria-pressed", String(on));
     });
-    document.querySelectorAll("#pdf-tool-grid [data-pdf-tool]").forEach((btn) => {
-      btn.classList.toggle("hidden", cat !== "all" && btn.dataset.pdfCat !== cat);
-    });
+    applyPdfToolFilter();
   });
+});
+
+$("#pdf-tool-grid")?.addEventListener("keydown", (e) => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+  const visible = pdfToolButtonsAll.filter((b) => !b.classList.contains("hidden"));
+  if (!visible.length) return;
+  const curIdx = visible.indexOf(document.activeElement);
+  if (curIdx < 0) return;
+  e.preventDefault();
+  let nextIdx = curIdx;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (curIdx + 1) % visible.length;
+  else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (curIdx - 1 + visible.length) % visible.length;
+  else if (e.key === "Home") nextIdx = 0;
+  else if (e.key === "End") nextIdx = visible.length - 1;
+  visible[nextIdx].focus();
+  visible[nextIdx].click();
+});
+
+$("#pdf-copy-deeplink")?.addEventListener("click", async () => {
+  const activeBtn = pdfToolButtonsAll.find((b) => b.dataset.pdfTool === state.pdfTool);
+  const label = activeBtn?.querySelector("strong")?.textContent?.trim() || state.pdfTool;
+  const url = buildToolDeepLinkUrl(window.location.origin, window.location.pathname, "pdf-tools", state.pdfTool);
+  const ok = await copyTextSafe(url);
+  showToast(ok ? `已複製「${label}」直達連結` : "無法寫入剪貼簿", !ok);
 });
 
 $("#pt-file-input")?.addEventListener("change", (e) => {
@@ -3402,7 +3472,9 @@ async function jumpToToolboxTool(toolId) {
   const searchEl = document.querySelector("#toolbox-root input[type='search']");
   if (searchEl) searchEl.value = "";
   document.querySelector('#toolbox-root [data-tb-filter="all"]')?.click();
-  const tbBtn = document.querySelector(`#toolbox-root [data-tb="${toolId}"]`);
+  const tbBtn = Array.from(document.querySelectorAll("#toolbox-root [data-tb]")).find(
+    (el) => el.dataset.tb === toolId
+  );
   if (tbBtn) {
     tbBtn.click();
     tbBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -3552,12 +3624,25 @@ window.addEventListener("online", () => {
   bootWorkbench();
 });
 
-function applyInitialTabFromUrl() {
+async function applyInitialTabFromUrl() {
   try {
-    const tab = new URLSearchParams(window.location.search).get("tab");
+    const { tab, tool } = parseDeepLinkTarget(window.location.search);
     if (!tab) return;
+    if (tab === "toolbox" && tool) {
+      await jumpToToolboxTool(tool);
+      return;
+    }
     const btn = Array.from(document.querySelectorAll(".mode-tab")).find((el) => el.dataset.mode === tab);
     if (btn) btn.click();
+    if (tab === "pdf-tools" && tool) {
+      if (pdfToolSearchEl) pdfToolSearchEl.value = "";
+      document.querySelector('[data-pdf-filter="all"]')?.click();
+      const pdfBtn = pdfToolButtonsAll.find((el) => el.dataset.pdfTool === tool);
+      if (pdfBtn) {
+        pdfBtn.click();
+        pdfBtn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
   } catch {
     // ignore malformed URL
   }

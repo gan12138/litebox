@@ -4802,3 +4802,50 @@ export function pivotSummaryToMarkdown(summary) {
     ...body.map((r) => `| ${r.map(escMd).join(" | ")} |`),
   ].join("\n");
 }
+
+// === 全站 100 項工具直達深層連結解析與產生器（防選擇器注入、離線 PWA 相容） ===
+const _DEEP_LINK_TAB_ALIASES = {
+  convert: "convert",
+  compress: "compress",
+  pdf: "pdf-tools",
+  "pdf-tools": "pdf-tools",
+  toolbox: "toolbox",
+  local: "toolbox",
+  tools: "toolbox",
+};
+const _SAFE_TOOL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+export function parseDeepLinkTarget(searchStr) {
+  const raw = String(searchStr || "").replace(/^\?/, "");
+  if (!raw) return { tab: null, tool: null };
+  const map = {};
+  for (const part of raw.split("&")) {
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    const rawK = eq >= 0 ? part.slice(0, eq) : part;
+    const rawV = eq >= 0 ? part.slice(eq + 1) : "";
+    try {
+      const k = decodeURIComponent(rawK.replace(/\+/g, " ")).trim().toLowerCase();
+      const v = decodeURIComponent(rawV.replace(/\+/g, " ")).trim().toLowerCase();
+      if (k && !(k in map)) map[k] = v;
+    } catch {
+      // 忽略異常百分比編碼片段
+    }
+  }
+  const tab = _DEEP_LINK_TAB_ALIASES[map.tab || ""] || null;
+  const rawTool = map.tool || "";
+  const tool = _SAFE_TOOL_SLUG_RE.test(rawTool) ? rawTool : null;
+  return { tab, tool };
+}
+
+export function buildToolDeepLinkUrl(origin, pathname, tab, tool = "") {
+  const normTab = _DEEP_LINK_TAB_ALIASES[String(tab || "").trim().toLowerCase()] || "toolbox";
+  const normTool = String(tool || "").trim().toLowerCase();
+  const baseOrigin = String(origin || "").replace(/\/+$/, "");
+  const cleanPath = String(pathname || "/").startsWith("/") ? String(pathname || "/") : "/";
+  const parts = [`tab=${encodeURIComponent(normTab)}`];
+  if (_SAFE_TOOL_SLUG_RE.test(normTool)) {
+    parts.push(`tool=${encodeURIComponent(normTool)}`);
+  }
+  return `${baseOrigin}${cleanPath}?${parts.join("&")}`;
+}

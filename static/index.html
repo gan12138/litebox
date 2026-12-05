@@ -433,17 +433,26 @@
           <h3>PDF 瑞士刀工具箱</h3>
           <p class="auth-sub">低耗能純 PyMuPDF 處理（單次 &lt; 1 秒）；純 JPG/PNG/WebP 多圖合 PDF 自動於瀏覽器本機合成（零上傳）。</p>
         </div>
-        <span class="badge badge-cat">超低 CPU 耗能</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="pdf-copy-deeplink" class="btn btn-ghost btn-sm" title="複製目前 PDF 工具的直達書籤連結">複製直達連結</button>
+          <span class="badge badge-cat">超低 CPU 耗能</span>
+        </div>
       </div>
 
-      <div class="tb-filter-bar" role="group" aria-label="PDF 工具分類篩選" style="margin-bottom:10px;">
-        <div class="tb-cat-pills">
+      <div class="tb-filter-bar" role="search" aria-label="篩選與搜尋 PDF 瑞士刀工具" style="margin-bottom:10px;">
+        <input type="search" id="pdf-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 40 項 PDF 工具（例：合併、拆分、浮水印、壓縮、轉圖、表格 CSV、深色模式、縮圖總覽）…" />
+        <div class="tb-cat-pills" role="group" aria-label="PDF 工具分類篩選">
           <button type="button" class="chip-btn active" data-pdf-filter="all" aria-pressed="true">全部 (40)</button>
           <button type="button" class="chip-btn" data-pdf-filter="pages" aria-pressed="false">合併與頁序</button>
           <button type="button" class="chip-btn" data-pdf-filter="print" aria-pressed="false">排版與列印</button>
           <button type="button" class="chip-btn" data-pdf-filter="security" aria-pressed="false">安全與隱私</button>
           <button type="button" class="chip-btn" data-pdf-filter="export" aria-pressed="false">轉圖與提取</button>
         </div>
+      </div>
+
+      <div id="pdf-search-empty" class="empty-state hidden" style="margin-bottom:10px;">
+        找不到符合關鍵字的 PDF 工具。
+        <button type="button" id="pdf-search-reset" class="btn btn-ghost btn-sm" style="margin-left:8px;">清除篩選</button>
       </div>
 
       <div id="pdf-tool-grid" class="pdf-tool-grid" role="radiogroup" aria-label="選擇 PDF 工具">
@@ -819,6 +828,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=73"></script>
+  <script type="module" src="/static/app.js?v=74"></script>
 </body>
 </html>
