@@ -1905,3 +1905,12 @@
      - `_normalize_admin_path()` 額外攔截雙斜線 `//` 與保留系統路徑（`/health`, `/docs`, `/redoc`, `/openapi.json`）；`_env_int()` 支援 `maximum` 並將 `PORT` 夾限 `1–65535`。
   4. **自動化驗證（`tests/test_stage117_db_and_config_resilience.py`）**：驗證全部 SQLite PRAGMA、審計日誌控制字元淨化、BOM `.env` 載入、管理路徑保留字保護與 `PORT` 夾限。
 - **驗證結果**：15/15 測試通過（0.90s）。
+
+## Stage 118 — 瀏覽器零 VPS 引擎即時透明清單、Escape 彈窗無障礙關閉與管理端離線停表／方向鍵分頁切換
+- **備份分支**：`backup/stage-118-engine-transparency-and-admin-a11y`
+- **目標**：讓使用者一眼看清目前瀏覽器啟用的全部零 VPS 本地引擎，同時為管理端補齊離線停表與無障礙鍵盤分頁操作。
+- **核心改動**：
+  1. **主頁引擎狀態彈窗升級（`static/app.js`）**：`updateEnginePopover()` 除呈現 7 項伺服器引擎外，即時列出 5 大「瀏覽器零 VPS 本地引擎」能力狀態（影像 WebP/AVIF/PNG8/PDF、Office 瘦身／抽字／原圖提取、短片編修 WebM/GIF/分鏡、Web Audio→WAV、60 項本地百寶箱＋40 項 PDF = 100 工具），並於 `detectClientCapabilities()` 解析後即時刷新、支援按 `Escape` 關閉並同步 `aria-expanded`。
+  2. **管理控制台離線停表與無障礙導覽（`static/admin.js`, `static/admin.html`）**：`refreshAdminQueueOnly()` 新增 `navigator.onLine === false` 檢查，掛載 `offline` 立即停表與 `online` 自動恢復，切回總覽分頁即刻刷新佇列，並為 6 顆管理導覽分頁加上 `ArrowLeft`/`ArrowRight`/`Home`/`End` 鍵盤切換。
+  3. **快取同步與驗證（`static/index.html`, `static/sw.js`, `tests/test_stage118_engine_transparency_and_admin_a11y.py`）**：升級至 `litebox-shell-v85`（`app.js?v=80`、`admin.js?v=12` 嚴格排除於 SW 快取外），通過全套守衛測試。
+- **驗證結果**：21/21 測試通過（0.71s）。

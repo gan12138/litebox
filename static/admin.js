@@ -112,13 +112,27 @@ function switchTab(tab) {
   ["overview", "tiers", "llm", "users", "invites", "audit"].forEach((name) => {
     $(`#tab-${name}`)?.classList.toggle("hidden", name !== tab);
   });
+  if (tab === "overview" && state.adminUser) refreshAdminQueueOnly();
   if (tab === "users") loadUsers();
   if (tab === "invites") loadInvites();
   if (tab === "audit") loadAuditLogs();
 }
 
-document.querySelectorAll(".admin-nav-btn").forEach((btn) => {
+const adminNavBtns = Array.from(document.querySelectorAll(".admin-nav-btn"));
+adminNavBtns.forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  btn.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const idx = adminNavBtns.indexOf(btn);
+    let next = idx;
+    if (e.key === "ArrowRight") next = (idx + 1) % adminNavBtns.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + adminNavBtns.length) % adminNavBtns.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = adminNavBtns.length - 1;
+    adminNavBtns[next].focus();
+    switchTab(adminNavBtns[next].dataset.tab);
+  });
 });
 
 // === 登入與登出 ===
@@ -394,7 +408,7 @@ function renderAdminQueueLive(sq) {
 }
 
 async function refreshAdminQueueOnly() {
-  if (document.hidden || state.tab !== "overview" || !state.adminUser) return;
+  if (document.hidden || navigator.onLine === false || state.tab !== "overview" || !state.adminUser) return;
   try {
     const data = await apiFetch("/api/admin/queue");
     const q = data.queue || {};
@@ -1223,5 +1237,13 @@ window.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("pagehide", stopQueuePolling);
+window.addEventListener("offline", stopQueuePolling);
+window.addEventListener("online", () => {
+  if (state.adminUser) {
+    stopQueuePolling();
+    state.queuePollTimer = setInterval(refreshAdminQueueOnly, 3000);
+    refreshAdminQueueOnly();
+  }
+});
 
 bootAdmin();

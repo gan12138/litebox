@@ -1065,32 +1065,61 @@ function updateStorageMeter(storage) {
 function updateEnginePopover(caps, queue) {
   if (!caps) return;
   const eng = caps.engines;
-  const items = [
+  const c = state.clientCaps || {};
+  const serverItems = [
     { name: "Apple HEIC / 照片", ok: eng.pillow_heif },
     { name: "AVIF / WebP 影像", ok: eng.pillow_avif && eng.pillow_webp },
     { name: "FFmpeg 語音 / 影片 / CAF", ok: eng.ffmpeg },
-    { name: "PyMuPDF / PDF 工具箱", ok: eng.pymupdf && eng.pdf2docx },
-    { name: "PP-OCRv6 離線辨識", ok: eng.rapidocr },
+    { name: "PyMuPDF / 40 項 PDF 瑞士刀", ok: eng.pymupdf && eng.pdf2docx },
+    { name: "PP-OCRv6 離線辨識（子行程隔離）", ok: eng.rapidocr },
     { name: "LibreOffice (Office)", ok: eng.libreoffice },
     { name: "Ghostscript (PDF 壓縮)", ok: eng.ghostscript },
   ];
-  $("#engine-list").innerHTML = items
-    .map(
-      (i) =>
-        `<div class="engine-item"><span>${escapeHtml(i.name)}</span><span class="${
-          i.ok ? "engine-state-ok" : "engine-state-off"
-        }">${i.ok ? "就緒" : "備援模式"}</span></div>`
-    )
-    .join("");
+  const localItems = [
+    {
+      name: "本地影像（JPG/WebP/PNG8/AVIF/PDF）",
+      ok: Boolean(c.canvasWebp || c.compressionStream),
+      okLabel: c.canvasAvif ? "全能就緒" : "0% VPS",
+    },
+    {
+      name: "本地 Office 瘦身／抽字／原圖提取",
+      ok: Boolean(c.decompressionStream),
+      okLabel: "0% VPS",
+    },
+    {
+      name: "本地短片編修（WebM / GIF / 分鏡）",
+      ok: Boolean(c.videoRecorderMime),
+      okLabel: "0% VPS",
+    },
+    {
+      name: "本地音訊處理（Web Audio → WAV）",
+      ok: Boolean(c.webAudio),
+      okLabel: "0% VPS",
+    },
+    {
+      name: "本地離線百寶箱（60 項 · 全站 100 工具）",
+      ok: true,
+      okLabel: "完全離線",
+    },
+  ];
+  const renderRow = (i) =>
+    `<div class="engine-item"><span>${escapeHtml(i.name)}</span><span class="${
+      i.ok ? "engine-state-ok" : "engine-state-off"
+    }">${escapeHtml(i.ok ? i.okLabel || "就緒" : "備援模式")}</span></div>`;
+
+  $("#engine-list").innerHTML =
+    serverItems.map(renderRow).join("") +
+    `<div class="engine-item" style="margin-top:6px; padding-top:6px; border-top:1px dashed var(--border-crisp); font-weight:600; color:var(--ink-secondary);"><span>瀏覽器零 VPS 本地引擎</span><span class="badge badge-local">省算力</span></div>` +
+    localItems.map(renderRow).join("");
 
   const dot = $("#engine-dot");
   if (!eng.libreoffice || !eng.ghostscript) {
     dot.classList.add("warn");
     $("#engine-hint").textContent =
-      "部分 Office / PDF 採用內建輕量備援引擎；部署隨附 Docker 映像檔至 VPS 後自動啟用完整 LibreOffice + Ghostscript。";
+      "瀏覽器優先分擔影像／Office 瘦身／短片／60 項離線工具；伺服器部分 Office/PDF 採輕量備援，部署 Docker 後自動啟用完整 LibreOffice + Ghostscript。";
   } else {
     dot.classList.remove("warn");
-    $("#engine-hint").textContent = "所有轉檔與壓縮引擎皆已就緒，單工排隊保護 1C1G 記憶體穩定運作。";
+    $("#engine-hint").textContent = "瀏覽器本地零算力引擎與伺服器引擎皆已就緒，單工排隊保護 1C1G 記憶體穩定運作。";
   }
 
   if (queue) {
@@ -1104,6 +1133,16 @@ $("#engine-btn").addEventListener("click", () => {
   const pop = $("#engine-popover");
   const open = pop.classList.toggle("hidden") === false;
   $("#engine-btn").setAttribute("aria-expanded", String(open));
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const pop = $("#engine-popover");
+    if (pop && !pop.classList.contains("hidden")) {
+      pop.classList.add("hidden");
+      $("#engine-btn")?.setAttribute("aria-expanded", "false");
+    }
+  }
 });
 
 $("#purge-btn").addEventListener("click", async () => {
@@ -3811,6 +3850,7 @@ if (typeof navigator !== "undefined" && navigator.onLine === false) {
 
 detectClientCapabilities().then((caps) => {
   state.clientCaps = caps;
+  if (state.info?.capabilities) updateEnginePopover(state.info.capabilities, null);
   renderStaging();
 });
 restoreUserPrefs();
