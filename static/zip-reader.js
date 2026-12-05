@@ -8,6 +8,7 @@ const SIG_LFH = 0x04034b50;
 const MAX_SAFE_ENTRY_BYTES = 256 * 1024 * 1024;
 const MAX_SAFE_RATIO = 120;
 const RATIO_CHECK_MIN_BYTES = 5 * 1024 * 1024;
+const MAX_INSPECT_ENTRIES = 10000;
 
 // IEEE 802.3 標準 CRC-32 查表（用於驗證 ZIP 抽出資料完整性）
 const CRC32_TABLE = (() => {
@@ -73,8 +74,8 @@ export function safeZipEntryBasename(rawPath) {
   return base;
 }
 
-/** 解析 ZIP 二進位緩衝區的中央目錄（不立即解壓，毫秒級列出全部項目、壓縮率與風險標記）。 */
-export function inspectZipArchive(arrayBuffer) {
+/** 解析 ZIP 二進位緩衝區的中央目錄（不立即解壓，毫秒級列出全部項目、壓縮率與風險標記，並防萬筆目錄炸彈卡死頁面）。 */
+export function inspectZipArchive(arrayBuffer, options = {}) {
   const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const len = bytes.byteLength;
@@ -104,12 +105,17 @@ export function inspectZipArchive(arrayBuffer) {
     throw new Error("ZIP 中央目錄偏移異常，檔案可能未下載完整。");
   }
 
+  const maxEntries =
+    Number.isFinite(options?.maxEntries) && options.maxEntries > 0
+      ? Math.min(MAX_INSPECT_ENTRIES, Math.floor(options.maxEntries))
+      : MAX_INSPECT_ENTRIES;
+  const limitCount = Math.min(entryCount, maxEntries);
   const entries = [];
   let ptr = cdOffset;
   let totalCompressed = 0;
   let totalUncompressed = 0;
 
-  for (let i = 0; i < entryCount && ptr + 46 <= len; i++) {
+  for (let i = 0; i < limitCount && ptr + 46 <= len; i++) {
     if (view.getUint32(ptr, true) !== SIG_CDFH) break;
     const flags = view.getUint16(ptr + 8, true);
     const method = view.getUint16(ptr + 10, true);
@@ -159,6 +165,8 @@ export function inspectZipArchive(arrayBuffer) {
     totalCompressed,
     totalUncompressed,
     hasSuspicious: entries.some((e) => e.suspicious),
+    truncated: entryCount > limitCount,
+    totalEntriesDeclared: entryCount,
   };
 }
 

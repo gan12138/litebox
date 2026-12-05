@@ -3395,7 +3395,7 @@ export function extractPlainTextFromPptxSlideXml(xmlText) {
 
 /** 自本機 DOCX / PPTX 位元組陣列直接解析並抽出純文字（0% VPS 算力）。 */
 export async function extractTextFromOfficeArchiveBytes(zipBytes, ext, zipMod = null) {
-  const zm = zipMod || (await import("./zip-reader.js?v=2"));
+  const zm = zipMod || (await import("./zip-reader.js?v=3"));
   const info = zm.inspectZipArchive(zipBytes);
   const normExt = String(ext || "").toLowerCase();
   const MAX_XML_BUDGET = 30 * 1024 * 1024;
@@ -3443,7 +3443,7 @@ export async function extractTextFromOfficeArchiveBytes(zipBytes, ext, zipMod = 
 
 /** 瀏覽器端無損提取 DOCX / PPTX 內嵌原圖並免壓縮打包成 ZIP（0% VPS 算力與零上傳流量）。 */
 export async function extractOfficeMediaToZipLocally(file, zipMod = null) {
-  const zm = zipMod || (await import("./zip-reader.js?v=2"));
+  const zm = zipMod || (await import("./zip-reader.js?v=3"));
   const ab = await file.arrayBuffer();
   const info = zm.inspectZipArchive(ab);
   const mediaEntries = info.entries.filter((e) => {
@@ -3543,7 +3543,7 @@ async function _recompressOoxmlImageInBrowser(rawBytes, ext, cfg, caps) {
  */
 export async function compressOoxmlArchiveBytes(archiveBytes, presetKey = "balanced", opts = {}) {
   const srcBytes = archiveBytes instanceof Uint8Array ? archiveBytes : new Uint8Array(archiveBytes);
-  const zm = opts.zipMod || (await import("./zip-reader.js?v=2"));
+  const zm = opts.zipMod || (await import("./zip-reader.js?v=3"));
   const cfg = OOXML_LOCAL_PRESETS[presetKey] || OOXML_LOCAL_PRESETS.balanced;
   const recompressMedia =
     typeof opts.recompressMedia === "function"

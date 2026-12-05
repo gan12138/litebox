@@ -39,7 +39,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=34";
+} from "./local-engines.js?v=35";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   UNIT_GROUPS,
@@ -132,7 +132,7 @@ import {
   suggestAccessibleColor,
   sumDurationLines,
 } from "./text-tools.js?v=30";
-import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
+import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=3";
 
 function esc(s) {
   return String(s ?? "")

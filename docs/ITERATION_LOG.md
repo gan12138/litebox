@@ -2204,3 +2204,14 @@
   2. **離線 OCR 子行程防呆強化（`app/converters/ocr_worker.py`）**：對 `pages_csv` 執行保序去重（`dict.fromkeys`）避免重複消耗 340 MB ONNX 算力；針對 `pts.ndim != 2` 或空座標框安全略過防單框崩潰；結果 JSON 改採暫存檔＋`os.replace()` 原子寫入。
   3. **自動化驗證（`tests/test_stage143_db_atomic_and_ocr_worker_hardening.py`）**：實測 65 筆滾動審計上限、備份目標衝突回收暫存與 OCR 重複頁碼／畸形框處理。
 - **驗證結果**：12/12 測試通過（2.02s）。
+
+## Stage 144 — OMML 數學公式防深層 `\sum` 遞迴崩潰、XML 1.0 全屬性淨化與瀏覽器 ZIP 目錄筆數防卡頓上限
+- **備份分支**：`backup/stage-144-omml-recursion-and-zip-entry-cap`
+- **目標**：封堵 LaTeX 連續大算子（`\sum` × 1500）繞過 `_MAX_MATH_DEPTH` 觸發 `RecursionError` 的解析器漏洞、補齊 OMML 數學 XML 1.0 淨化，並為瀏覽器免上傳 ZIP 檢視器加上萬筆目錄項目防卡頓上限。
+- **核心改動**：
+  1. **OMML 數學解析器遞迴與 XML 1.0 防護（`app/converters/omml_math.py`）**：
+     - `_OMML_CTRL_RE` 升級為 `[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]`，並同時淨化 `\left`/`\right` 伸縮括號屬性 `begChr`/`endChr`；
+     - `_parse_summand_term()` 納入 `_depth >= _MAX_MATH_DEPTH` 遞迴深度計數與 `prev_pos` 防原地卡死保護，徹底免疫惡意連續 `\sum`/`\prod`/`\int` 炸彈。
+  2. **瀏覽器免上傳 ZIP 萬筆目錄防凍結上限（`static/zip-reader.js?v=3`, `static/local-engines.js?v=35`, `static/toolbox.js?v=61`, `static/app.js?v=89`, `static/index.html`, `static/sw.js` → `litebox-shell-v95`）**：`inspectZipArchive()` 新增 `MAX_INSPECT_ENTRIES = 10000` 上限與 `truncated`/`totalEntriesDeclared` 標記，避免萬筆空項目惡意 ZIP 卡死瀏覽器頁籤。
+  3. **自動化驗證（`tests/test_stage144_omml_recursion_and_zip_entry_cap.py`）**：實測 `\sum` × 1500、非法 XML 1.0 字元與 `\left\x00`/`\right\uffff`，並以 JSC 搭配 Python `zipfile` 驗證目錄上限截斷。
+- **驗證結果**：26/26 測試通過（2.97s）。

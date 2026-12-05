@@ -15,7 +15,7 @@ import re
 
 from lxml import etree
 
-_OMML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_OMML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 _MAX_MATH_TOKENS = 8000
 _MAX_MATH_DEPTH = 32
 
@@ -277,34 +277,43 @@ class _OMMLParser:
 
     def _parse_summand_term(self) -> list[etree._Element]:
         """為 \\sum / \\prod / \\int 抓取緊隨其後的完整乘積項（直到頂層 +, -, =, , 等分隔符），符合 Word 原生 `<m:nary><m:e>` 結構。"""
-        out: list[etree._Element] = []
-        paren_depth = 0
-        while self.pos < len(self.tokens):
-            tok = self._peek()
-            if tok is None:
-                break
-            if tok.kind in ("RBRACE", "RBRACK"):
-                break
-            if tok.kind == "CMD" and tok.val == "right":
-                break
-            if paren_depth == 0 and out:
-                if tok.kind == "CHAR" and tok.val in _TERM_STOP_CHARS:
+        if self._depth >= _MAX_MATH_DEPTH:
+            return []
+        self._depth += 1
+        try:
+            out: list[etree._Element] = []
+            paren_depth = 0
+            while self.pos < len(self.tokens):
+                tok = self._peek()
+                if tok is None:
                     break
-                if tok.kind == "CMD" and tok.val in _TERM_STOP_CMDS:
+                if tok.kind in ("RBRACE", "RBRACK"):
                     break
-            if tok.kind == "CHAR" and tok.val == "(":
-                paren_depth += 1
-            elif tok.kind == "CHAR" and tok.val == ")":
-                if paren_depth == 0:
+                if tok.kind == "CMD" and tok.val == "right":
                     break
-                paren_depth -= 1
-            elem = self._parse_atom_with_scripts()
-            if elem is not None:
-                if isinstance(elem, list):
-                    out.extend(elem)
-                else:
-                    out.append(elem)
-        return out
+                if paren_depth == 0 and out:
+                    if tok.kind == "CHAR" and tok.val in _TERM_STOP_CHARS:
+                        break
+                    if tok.kind == "CMD" and tok.val in _TERM_STOP_CMDS:
+                        break
+                if tok.kind == "CHAR" and tok.val == "(":
+                    paren_depth += 1
+                elif tok.kind == "CHAR" and tok.val == ")":
+                    if paren_depth == 0:
+                        break
+                    paren_depth -= 1
+                prev_pos = self.pos
+                elem = self._parse_atom_with_scripts()
+                if elem is not None:
+                    if isinstance(elem, list):
+                        out.extend(elem)
+                    else:
+                        out.append(elem)
+                elif self.pos == prev_pos:
+                    self._next()
+            return out
+        finally:
+            self._depth -= 1
 
     def _parse_group_nodes(self, as_script: bool = False) -> list[etree._Element]:
         if self._depth >= _MAX_MATH_DEPTH:
@@ -520,9 +529,9 @@ class _OMMLParser:
                 d = etree.Element(f"{M}d")
                 dPr = etree.SubElement(d, f"{M}dPr")
                 beg = etree.SubElement(dPr, f"{M}begChr")
-                beg.set(f"{M}val", open_ch)
+                beg.set(f"{M}val", _OMML_CTRL_RE.sub("", open_ch))
                 end = etree.SubElement(dPr, f"{M}endChr")
-                end.set(f"{M}val", close_ch)
+                end.set(f"{M}val", _OMML_CTRL_RE.sub("", close_ch))
                 e_el = etree.SubElement(d, f"{M}e")
                 _wrap_nodes(e_el, inner)
                 return d

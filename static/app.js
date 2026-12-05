@@ -19,7 +19,7 @@ import {
   recordLocalSavings,
   resetLocalSavings,
   shouldRunImageToDocxLocally,
-} from "./local-engines.js?v=34";
+} from "./local-engines.js?v=35";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -1220,7 +1220,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=60");
+        const mod = await import("./toolbox.js?v=61");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
