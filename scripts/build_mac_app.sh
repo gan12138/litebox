@@ -68,9 +68,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>3.5.0</string>
   <key>CFBundleVersion</key>
-  <string>1.0.0</string>
+  <string>3.5.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
@@ -87,8 +87,8 @@ set -euo pipefail
 PROJECT_DIR="${PROJECT_DIR}"
 PORT="8000"
 if [ -f "\${PROJECT_DIR}/.env" ]; then
-  ENV_PORT=\$(grep -E '^PORT=' "\${PROJECT_DIR}/.env" | tail -n 1 | cut -d '=' -f2 | tr -d '[:space:]' || true)
-  if [ -n "\${ENV_PORT}" ]; then
+  ENV_PORT=\$(grep -E '^PORT=' "\${PROJECT_DIR}/.env" | tail -n 1 | cut -d '=' -f2 | cut -d '#' -f1 | tr -d '[:space:]"'\''' || true)
+  if [[ "\${ENV_PORT}" =~ ^[0-9]+$ ]]; then
     PORT="\${ENV_PORT}"
   fi
 fi

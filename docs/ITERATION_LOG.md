@@ -2182,3 +2182,16 @@
   1. **17 支 JSC 測試跨平台保護（`tests/test_stage28..42`, `test_stage61..72`, `test_stage134`, `test_stage137`）**：於 macOS 維持完整執行、於無 `jsc` 之 Linux CI 自動 `pytest.skip`，同時於 `tests/test_stage141_ci_portability_and_ghcr_hardening.py` 新增永久守護規則杜絕日後再次寫入未防護的 macOS 路徑斷言。
   2. **GHCR 部署檔 1C1G 安全對齊（`docker-compose.ghcr.yml`, `Dockerfile`）**：補齊 `init: true`（防殭屍子行程）、`${BIND_HOST:-0.0.0.0}` 監聽位址隔離、`pids_limit: 128`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]` 與低負擔 `HEAD /api/health` 健康檢查，並更新 `Dockerfile` 待機記憶體說明為 `~45 MB`。
 - **驗證結果**：44/44 測試通過（3.84s）。
+
+## Stage 142 — `RuntimeConfig` 數值／模型名驗證強化與全體 Shell 維運腳本安全檢查
+- **備份分支**：`backup/stage-142-runtime-config-and-shell-scripts`
+- **目標**：杜絕動態設定整數夾緊遇 `±Inf`/`NaN` 拋出 `OverflowError`、提前於儲存階段攔截惡意模型路徑／查詢注入，並強化 macOS 打包與停止腳本避免 PID 複用誤殺其他程序。
+- **核心改動**：
+  1. **動態設定邊界強化（`app/runtime_config.py`）**：
+     - `_clamp_int()` 加入 `math.isfinite()` 與 `OverflowError` 捕捉，對 `±Inf`/`NaN`/`bool` 安全回退預設值；
+     - `RuntimeConfigManager.update()` 對 `llm_model` 拒絕 `?`/`#`/`..` 與空白字元，同時保留 OpenRouter 等合法單斜線模型 ID（如 `openai/gpt-4.1-mini`）。
+  2. **Shell 腳本安全與版號同步（`scripts/build_mac_app.sh`, `scripts/stop_litebox.sh`）**：
+     - `build_mac_app.sh` 同步 macOS App `Info.plist` 版本為 `3.5.0`，修正 `.env` 讀取 `PORT` 時剝除行尾註解與引號並驗證純數字；
+     - `stop_litebox.sh` 執行 `kill` 前檢查 PID 格式與 `ps -o command=` 是否屬於 `litebox|uvicorn`，徹底消除陳舊 PID 檔誤殺無關系統程序的風險。
+  3. **自動化驗證（`tests/test_stage142_runtime_config_and_shell_scripts.py`）**：實測 `_clamp_int`、`llm_model` 過濾，並以 `bash -n` 檢查全倉庫 3 支 Shell 腳本語法。
+- **驗證結果**：18/18 測試通過（1.17s）。

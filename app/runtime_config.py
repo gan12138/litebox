@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 import threading
 from dataclasses import dataclass, field
@@ -21,12 +22,14 @@ _UI_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u20
 
 
 def _clamp_int(val: Any, default: int, minimum: int, maximum: int) -> int:
-    # Python 的 bool 是 int 子類；嚴格拒收 bool，防止 {"guest_daily_jobs": false} 誤變 0（無上限）
+    # Python 的 bool 是 int 子類；嚴格拒收 bool 與 NaN/±Inf，防止誤變 0 或拋出 OverflowError
     if isinstance(val, bool):
         return default
     try:
+        if isinstance(val, float) and not math.isfinite(val):
+            return default
         n = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(minimum, min(maximum, n))
 
@@ -400,7 +403,13 @@ class RuntimeConfigManager:
                 updates["llm_base_url"] = burl
 
             if "llm_model" in payload and payload["llm_model"] is not None:
-                updates["llm_model"] = _clean_text_field(payload["llm_model"], 120)
+                model_clean = _clean_text_field(payload["llm_model"], 120)
+                if model_clean and (
+                    any(tok in model_clean for tok in ("?", "#", ".."))
+                    or any(ch.isspace() for ch in model_clean)
+                ):
+                    raise ValueError("視覺模型名稱不可包含空白、?、# 或路徑跳脫字元（..）。")
+                updates["llm_model"] = model_clean
 
             if "site_announcement" in payload and payload["site_announcement"] is not None:
                 updates["site_announcement"] = _clean_text_field(payload["site_announcement"], 300)
