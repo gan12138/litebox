@@ -131,7 +131,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=28";
+} from "./text-tools.js?v=29";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -3602,9 +3602,7 @@ README.md</textarea>
   const zrList = container.querySelector("#tb-zr-list");
   const zrMeta = container.querySelector("#tb-zr-meta");
 
-  container.querySelector("#tb-zr-input").addEventListener("change", async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
+  const loadZipArchiveFile = async (f) => {
     if (!f) return;
     try {
       zrBuffer = await f.arrayBuffer();
@@ -3643,6 +3641,12 @@ README.md</textarea>
       zrList.className = "tb-mini-list empty-state";
       zrList.textContent = "解析失敗。";
     }
+  };
+
+  container.querySelector("#tb-zr-input").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    await loadZipArchiveFile(f);
   });
 
   zrList.addEventListener("click", async (e) => {
@@ -4987,13 +4991,18 @@ README.md</textarea>
     vaultDecBtn.disabled = !hasFile || !hasPw;
   };
 
-  vaultInput.addEventListener("change", () => {
-    vaultFile = vaultInput.files?.[0] || null;
-    vaultInput.value = "";
+  const loadVaultFile = (f) => {
+    vaultFile = f || null;
     if (!vaultFile) return;
     const isEnc = /\.lbxenc$/i.test(vaultFile.name);
     vaultStatus.textContent = `已選取「${vaultFile.name}」（${fmtBytes(vaultFile.size)}）— ${isEnc ? "偵測為 .lbxenc 加密檔，輸入密碼後點「解密還原原檔」" : "輸入至少 4 字元密碼後點「AES-256 加密」"}。`;
     syncVaultButtons();
+  };
+
+  vaultInput.addEventListener("change", () => {
+    const f = vaultInput.files?.[0] || null;
+    vaultInput.value = "";
+    loadVaultFile(f);
   });
   vaultPw.addEventListener("input", syncVaultButtons);
 
@@ -7308,8 +7317,22 @@ README.md</textarea>
   });
   renderCsvPivot(true);
 
+  // 接收來自主工作台拖放直達的二進位本機檔案（.zip / .lbxenc），免重複點選檔案選擇器
+  container.addEventListener("litebox:drop-file", (ev) => {
+    const { fileInputId, file } = ev.detail || {};
+    if (!file) return;
+    if (fileInputId === "tb-zr-input") {
+      loadZipArchiveFile(file);
+    } else if (fileInputId === "tb-vault-input") {
+      loadVaultFile(file);
+    }
+  });
+
   // 離頁時統一回收百寶箱全部計時器、錄音/錄屏串流、預覽 Blob URL、離屏 ImageBitmap 與暫存 Canvas，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {
+    zrBuffer = null;
+    zrEntries = [];
+    vaultFile = null;
     try { clearInterval(totpTimerId); } catch {}
     try { stopMicStream(); } catch {}
     try { stopScreenRecordingCleanup(); } catch {}

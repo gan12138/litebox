@@ -1319,7 +1319,8 @@ export function convertConfigFormat(rawText, fromFmt, toFmt, opts = {}) {
 const LOCAL_DROP_ROUTES = {
   zip: {
     tool: "zip-lab",
-    note: "ZIP 免上傳至伺服器！已為你開啟本地「ZIP 檢視與打包」零算力工具",
+    fileInputId: "tb-zr-input",
+    note: "ZIP 免上傳至伺服器！已開啟本地「ZIP 檢視與打包」並自動載入內容",
   },
   md: {
     tool: "md-viewer",
@@ -1333,7 +1334,8 @@ const LOCAL_DROP_ROUTES = {
   },
   lbxenc: {
     tool: "file-vault",
-    note: "偵測到輕匣加密檔 (.lbxenc)！已開啟本地「AES 檔案加密保險箱」解密",
+    fileInputId: "tb-vault-input",
+    note: "偵測到輕匣加密檔 (.lbxenc)！已開啟本地「AES 檔案加密保險箱」並自動載入待解密",
   },
   srt: {
     tool: "subtitle",
@@ -1422,6 +1424,40 @@ const LOCAL_DROP_ROUTES = {
 export function resolveLocalDropRoute(ext) {
   const clean = String(ext || "").trim().toLowerCase().replace(/^\./, "");
   return LOCAL_DROP_ROUTES[clean] || null;
+}
+
+/** 彙總待處理佇列中「瀏覽器零 VPS 本地處理」與「伺服器佇列」分流統計，供送出前即時呈現透明省流效益。 */
+export function summarizeStagingSplit(items = []) {
+  let localCount = 0;
+  let serverCount = 0;
+  let localBytes = 0;
+  let serverBytes = 0;
+  for (const it of Array.isArray(items) ? items : []) {
+    const sz = Math.max(0, Number(it?.size) || 0);
+    if (it?.isLocal) {
+      localCount += 1;
+      localBytes += sz;
+    } else {
+      serverCount += 1;
+      serverBytes += sz;
+    }
+  }
+  const total = localCount + serverCount;
+  const allLocal = total > 0 && serverCount === 0;
+  let text = "";
+  let startLabel = `開始處理（${total} 個檔案）`;
+  if (total === 0) {
+    text = "";
+  } else if (allLocal) {
+    text = `⚡ 全數 ${localCount} 檔本機零上傳（0% VPS・不扣額度）`;
+    startLabel = `⚡ 本機零上傳處理（${localCount} 個檔案）`;
+  } else if (localCount > 0) {
+    text = `⚡ ${localCount} 檔本機零上傳 ＋ ☁️ ${serverCount} 檔走伺服器佇列`;
+    startLabel = `開始處理（${localCount} 本地＋${serverCount} 雲端）`;
+  } else {
+    text = `☁️ ${serverCount} 檔將由伺服器單工佇列處理`;
+  }
+  return { localCount, serverCount, total, localBytes, serverBytes, allLocal, text, startLabel };
 }
 
 /** 依檔案分類回傳一鍵實戰情境快捷預設（全於瀏覽器端套用參數，零 VPS 負擔）。 */

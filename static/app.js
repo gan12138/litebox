@@ -30,7 +30,8 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=28";
+  summarizeStagingSplit,
+} from "./text-tools.js?v=29";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1219,7 +1220,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=55");
+        const mod = await import("./toolbox.js?v=56");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1460,7 +1461,19 @@ function addFilesToStaging(files) {
   if (localRouteHit && addedCount === 0) {
     showToast(localRouteHit.note);
     jumpToToolboxTool(localRouteHit.tool).then(async () => {
-      if (!localRouteHit.fillId || !localRouteHit.file || localRouteHit.file.size > 2 * 1024 * 1024) return;
+      if (!localRouteHit.file) return;
+      if (localRouteHit.fileInputId) {
+        const root = document.getElementById("toolbox-root");
+        root?.dispatchEvent(
+          new CustomEvent("litebox:drop-file", {
+            detail: { fileInputId: localRouteHit.fileInputId, file: localRouteHit.file },
+          })
+        );
+        recordLocalSavings(localRouteHit.file.size);
+        updateLocalSavingsBadge();
+        return;
+      }
+      if (!localRouteHit.fillId || localRouteHit.file.size > 2 * 1024 * 1024) return;
       try {
         const text = await localRouteHit.file.text();
         if (localRouteHit.presetSelectId && localRouteHit.presetSelectVal) {
@@ -1494,12 +1507,23 @@ function renderStaging() {
   $("#staging-count").textContent = String(state.staged.length);
   $("#start-btn").textContent = `開始處理（${state.staged.length} 個檔案）`;
 
+  const splitPill = $("#staging-split-pill");
   if (state.staged.length === 0) {
     sec.classList.add("hidden");
     listEl.innerHTML = "";
+    splitPill?.classList.add("hidden");
     return;
   }
   sec.classList.remove("hidden");
+  const split = summarizeStagingSplit(
+    state.staged.map((item) => ({ isLocal: canRunInBrowser(item), size: item.file?.size || 0 }))
+  );
+  $("#start-btn").textContent = split.startLabel;
+  if (splitPill) {
+    splitPill.textContent = split.text;
+    splitPill.className = split.localCount > 0 ? "badge-local" : "count-pill";
+    splitPill.classList.toggle("hidden", !split.text);
+  }
 
   const categories = new Set(state.staged.map((s) => s.category));
   const batchBar = $("#batch-bar");

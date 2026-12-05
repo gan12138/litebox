@@ -2001,3 +2001,14 @@
   3. **`app/runtime_config.py`**：管理端更新 `llm_base_url`／`llm_api_key` 時同步過濾控制與換行字元。
   4. **自動化驗證（`tests/test_stage125_llm_ssrf_lazy_and_storage_symlinks.py`）**：獨立子行程零載入驗證、6 種混淆 IP/CRLF 參數化測試、IPv6 zone ID DNS 模擬、模型注入阻擋與外部目錄符號連結安全清理測試。
 - **驗證結果**：26/26 測試通過（3.02s）。
+
+## Stage 126 — `.ZIP`／`.LBXENC` 二進位拖放直達自動載入與待處理區零 VPS 分流摘要
+- **備份分支**：`backup/stage-126-binary-drop-and-staging-split`
+- **目標**：補齊拖放 `.zip` 與 `.lbxenc` 到主工作台時仍須手動重新選檔的體驗斷點，並在待處理區即時顯示本機零上傳與伺服器佇列分流筆數，讓隱私與省流效益一目了然。
+- **核心改動**：
+  1. **二進位檔案拖放直達百寶箱自動載入（`static/text-tools.js?v=29`, `static/app.js?v=84`, `static/toolbox.js?v=56`）**：
+     - 為 `LOCAL_DROP_ROUTES` 中的 `zip`（`tb-zr-input`）與 `lbxenc`（`tb-vault-input`）新增 `fileInputId`，主工作台透過 `CustomEvent("litebox:drop-file")` 無縫將拖放檔案直送百寶箱內部的 `loadZipArchiveFile()` 與 `loadVaultFile()` 立即解析／備妥解密，完全不觸碰後端伺服器（後端 `POST /api/jobs` 仍嚴格以 HTTP 400 拒收 `.zip`/`.md`），並於 `pagehide` 釋放 `zrBuffer`/`vaultFile`。
+  2. **待處理區零 VPS 即時分流摘要（`static/text-tools.js?v=29`, `static/app.js?v=84`, `static/index.html`）**：
+     - 新增純函式 `summarizeStagingSplit()` 計算本地零上傳 vs 伺服器佇列檔數與容量，即時渲染 `#staging-split-pill`（如 `⚡ 全數 3 檔本機零上傳（0% VPS・不扣額度）`）並動態調整主按鈕文案（`⚡ 本機零上傳處理（3 個檔案）`）。
+  3. **快取同步與自動化驗證（`static/sw.js` → `litebox-shell-v89`, `tests/test_stage126_binary_drop_and_staging_split.py`）**：驗證四種佇列分流情境、二進位路由 DOM 對應以及後端 `.zip`/`.md` HTTP 400 鐵律。
+- **驗證結果**：23/23 測試通過（1.15s）。
