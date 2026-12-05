@@ -1723,3 +1723,16 @@
 
 
 
+
+## Stage 104 — 百寶箱突破 58 項（總計 98 項專精工具）：#57 純 JS SHA-256／HMAC-SHA256＋UUID v7／ULID／NanoID ＋ #58 多人旅遊最小轉帳路徑分帳結算（0% VPS）
+- **備份分支**：`backup/stage-104-id-hmac-and-split-bill`
+- **目標**：補齊內網純 HTTP 環境也能安全運作的離線加密簽章／時間序識別碼工具，以及多人出遊聚餐的高頻分帳最小轉帳引擎，全程 0% VPS 算力與零隱私上傳。
+- **核心改動**：
+  1. **#57 離線 UUID v7 / v4 / ULID / NanoID 與純 JS HMAC-SHA256 驗簽器（`id-hmac`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作零依賴 FIPS 180-4 `sha256BytesPure()` 與 RFC 2104 `computeHmacSha256Pure()`（支援 `> 64B` 長金鑰與 UTF-8，在非 HTTPS 區域網路無 `crypto.subtle` 時照樣精準運作），內建 `sha256=` 前綴相容驗簽與 Hex/Base64 複製。
+     - 實作 RFC 9562 時間排序 `generateUuidV7()`、`generateUuidV4()`、26 碼 Crockford Base32 `generateUlid()` 與自訂長度 `generateNanoId()`，支援一鍵批次產生。
+  2. **#58 多人旅遊／聚餐最小轉帳路徑分帳結算神器（`split-bill`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `parseSplitBillLines()`（相容 `|`、Tab、中英文逗號、幣別符號與 `#` 註解並自動彙總同人多筆墊付）與貪婪最小轉帳演算法 `computeMinSettlementTransfers()`（含 0–30% 服務費精算、保證轉帳筆數 ≤ N−1 與總帳守恆），一鍵複製 LINE 群組對帳單。
+  3. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 58 項，升級至 `litebox-shell-v76`（`app.js?v=72`, `toolbox.js?v=45`, `text-tools.js?v=24`）。
+  4. **自動化驗證（`tests/test_stage104_id_hmac_and_split_bill.py`）**：以 Python `hashlib.sha256` 與 `hmac.new`（含 RFC 4231 測試向量與 131B 長金鑰）逐位元交叉驗證純 JS 實作，並驗證 UUID v7 單調排序、分帳總帳守恆與 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：19/19 測試通過（0.75s）。

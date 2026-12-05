@@ -24,7 +24,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=23";
+} from "./text-tools.js?v=24";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1155,7 +1155,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=44");
+        const mod = await import("./toolbox.js?v=45");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3263,6 +3263,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "data-stats", title: "離線統計分析・直方圖", desc: "即時計算 Mean/Median/Std/IQR/P95/P99、離群值並匯出直方圖 PNG", kw: "統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析" },
   { id: "unit-conv", title: "萬用單位換算（坪／臺斤）", desc: "長度、重量、面積（含臺灣坪與臺斤）、溫度、速度與體積全量即時換算", kw: "單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖" },
   { id: "loan-calc", title: "房貸攤還表・複利試算", desc: "本息／本金平均攤還（含寬限期）、省息對比 CSV 匯出與定期定額複利試算", kw: "房貸 貸款 利率 寬限期 本息攤還 本金攤還 複利 定期定額 投資 儲蓄 csv" },
+  { id: "split-bill", title: "多人分帳最小轉帳結算", desc: "聚餐／旅遊多人墊付自動算出最少轉帳筆數，一鍵複製 LINE 群組對帳單", kw: "分帳 拆帳 聚餐 旅遊 AA 轉帳 結算 服務費 10% line 對帳單" },
   { id: "data-uri", title: "圖片 Base64 Data-URI", desc: "圖片／檔案與 CSS/HTML Base64 Data-URI 雙向互轉", kw: "base64 datauri 圖片 編碼 解碼" },
   { id: "hash-exif", title: "雜湊與 EXIF 隱私", desc: "計算 SHA-256 校驗碼與檢視照片 GPS/EXIF 資訊", kw: "hash sha256 雜湊 exif gps 隱私" },
   { id: "pii-mask", title: "文字個資脫敏器", desc: "一鍵遮蔽 API Key、手機、Email、身分證與信用卡號", kw: "個資 脫敏 遮蔽 隱私 log api key pii" },
@@ -3279,6 +3280,7 @@ const CMDK_LOCAL_TOOLS = [
   { id: "tree-rename", title: "目錄樹・批次改名打包", desc: "一鍵生成專案 ASCII/Markdown 目錄樹，並可批次改名本機打包 ZIP", kw: "目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號" },
   { id: "http-curl", title: "cURL 轉程式碼・HTTP 速查", desc: "將含 Token 的 cURL 離線轉成 JS fetch / Python httpx 並速查 HTTP 狀態碼", kw: "curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查" },
   { id: "code-fmt", title: "SQL / XML / CSS 格式化", desc: "離線美化縮排或單行壓縮 SQL、XML/HTML 與 CSS，嚴格保護引號字串", kw: "sql xml html css 格式化 美化 縮排 壓縮 minify beautify 程式碼" },
+  { id: "id-hmac", title: "UUID v7 / ULID・HMAC 簽章", desc: "離線批次產生 RFC 9562 UUID v7/v4/ULID/NanoID 並計算比對 HMAC-SHA256", kw: "uuid v7 v4 ulid nanoid hmac sha256 webhook 金流 簽章 驗證 密鑰" },
   { id: "qr-dev", title: "QR Code 與編碼", desc: "SVG/PNG QR Code（含 Wi-Fi）與 JSON/Base64 編解碼", kw: "qr qrcode 二維碼 wifi json base64" },
 ];
 

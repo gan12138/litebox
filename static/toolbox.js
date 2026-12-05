@@ -60,8 +60,10 @@ import {
   computeChmodFromOctal,
   computeCompoundGrowth,
   computeDescriptiveStats,
+  computeHmacSha256Pure,
   computeInvoiceTotals,
   computeLoanSchedule,
+  computeMinSettlementTransfers,
   computePrintSize,
   computeTextStats,
   computeTotp,
@@ -92,7 +94,11 @@ import {
   formatWorldClocks,
   formatXmlHtmlSafe,
   formatZhTypeset,
+  generateNanoId,
   generateSecurePassword,
+  generateUlid,
+  generateUuidV4,
+  generateUuidV7,
   hexToColorFormats,
   jsonToCsv,
   jsonToPythonDataclass,
@@ -106,6 +112,7 @@ import {
   parseDelimitedOrMarkdownTable,
   parseInvoiceItemLines,
   parseNumericSeries,
+  parseSplitBillLines,
   parseSubtitles,
   parseUrlQuery,
   redactSensitiveText,
@@ -118,7 +125,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=23";
+} from "./text-tools.js?v=24";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -233,15 +240,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 56 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 58 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 56 項工具（例：長截圖切圖、SQL 美化、房貸複利、圓形頭像、坪數、cURL、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 58 項工具（例：UUID v7、HMAC 簽章、分帳拆帳、長截圖切圖、SQL 美化、房貸複利、TOTP）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (56)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (58)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -291,6 +298,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="data-stats" data-tb-cat="doc" data-tb-kw="統計 平均 中位數 標準差 p95 p99 iqr 離群值 直方圖 histogram 數據 分析">離線統計分析・直方圖</button>
       <button type="button" class="tb-tab" data-tb="unit-conv" data-tb-cat="doc" data-tb-kw="單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖">萬用單位換算（坪／臺斤）</button>
       <button type="button" class="tb-tab" data-tb="loan-calc" data-tb-cat="doc" data-tb-kw="房貸 貸款 利率 寬限期 本息攤還 本金攤還 複利 定期定額 投資 儲蓄 csv">房貸攤還表・複利試算</button>
+      <button type="button" class="tb-tab" data-tb="split-bill" data-tb-cat="doc" data-tb-kw="分帳 拆帳 聚餐 旅遊 AA 轉帳 結算 服務費 10% line 對帳單">多人分帳最小轉帳結算</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -307,6 +315,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="tree-rename" data-tb-cat="dev" data-tb-kw="目錄樹 tree ascii 專案 結構 檔案 批次 改名 重命名 rename zip 流水號">目錄樹・批次改名打包</button>
       <button type="button" class="tb-tab" data-tb="http-curl" data-tb-cat="dev" data-tb-kw="curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查">cURL 轉程式碼・HTTP 速查</button>
       <button type="button" class="tb-tab" data-tb="code-fmt" data-tb-cat="dev" data-tb-kw="sql xml html css 格式化 美化 縮排 壓縮 minify beautify 程式碼">SQL / XML / CSS 格式化</button>
+      <button type="button" class="tb-tab" data-tb="id-hmac" data-tb-cat="dev" data-tb-kw="uuid v7 v4 ulid nanoid hmac sha256 webhook 金流 簽章 驗證 密鑰">UUID v7 / ULID・HMAC 簽章</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -1988,6 +1997,61 @@ README.md</textarea>
           <textarea id="tb-cf-out" class="text-input mono" rows="7" style="font-size:12px;" readonly></textarea>
         </div>
       </div>
+    </div>
+
+    <!-- 57. RFC 9562 UUID v7 / v4 / ULID / NanoID 批次產生器＋純 JS HMAC-SHA256 Webhook 簽章驗證 -->
+    <div class="tb-pane hidden" data-tb-pane="id-hmac">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">加密識別碼批次產生</strong>
+        <select id="tb-idh-type" class="select-input select-sm" aria-label="識別碼格式">
+          <option value="uuid7" selected>UUID v7（RFC 9562 時間遞增推薦）</option>
+          <option value="uuid4">UUID v4（純隨機）</option>
+          <option value="ulid">ULID（26 碼時間排序）</option>
+          <option value="nanoid">NanoID（21 碼網址友善）</option>
+        </select>
+        <input id="tb-idh-cnt" type="number" class="text-input mono" style="width:74px;" min="1" max="50" value="5" aria-label="產生筆數" />
+        <button type="button" id="tb-idh-gen" class="btn btn-primary btn-sm">立即產生</button>
+        <button type="button" id="tb-idh-copy" class="btn btn-subtle btn-sm">複製全部</button>
+      </div>
+      <textarea id="tb-idh-out" class="text-input mono" rows="4" style="margin-top:8px; font-size:12px;" readonly></textarea>
+
+      <hr style="border:0; border-top:1px solid var(--border-crisp); margin:12px 0;" />
+      <div class="form-grid">
+        <div class="form-field">
+          <label class="field-label" for="tb-hmac-key">HMAC-SHA256 密鑰（Secret Key，純 JS 離線運算支援內網 HTTP）</label>
+          <input id="tb-hmac-key" type="text" class="text-input mono" value="whsec_litebox_demo_key" placeholder="輸入 Webhook Secret" />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="tb-hmac-expect">選填：貼入預期簽章值立即比對（支援 Hex / Base64）</label>
+          <input id="tb-hmac-expect" type="text" class="text-input mono" placeholder="留空僅計算，填入則驗證是否相符" />
+        </div>
+      </div>
+      <div class="form-field" style="margin-top:6px;">
+        <label class="field-label" for="tb-hmac-msg">待簽章原始訊息 / Webhook Payload</label>
+        <textarea id="tb-hmac-msg" class="text-input mono" rows="3" style="font-size:12px;">{"event":"payment.succeeded","amount":1280}</textarea>
+      </div>
+      <div id="tb-hmac-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8; word-break:break-all;"></div>
+      <div class="tb-controls-row" style="margin-top:6px;">
+        <button type="button" id="tb-hmac-copy-hex" class="btn btn-subtle btn-sm">複製 Hex 簽章</button>
+        <button type="button" id="tb-hmac-copy-b64" class="btn btn-ghost btn-sm">複製 Base64 簽章</button>
+      </div>
+    </div>
+
+    <!-- 58. 多人旅遊／聚餐最小轉帳路徑分帳結算神器 -->
+    <div class="tb-pane hidden" data-tb-pane="split-bill">
+      <div class="form-field">
+        <label class="field-label" for="tb-sb-in">輸入每人墊付明細（每行 <code>姓名 | 金額 | 備註</code>，未墊付請填 0；同人多筆自動加總）</label>
+        <textarea id="tb-sb-in" class="text-input mono" rows="5" style="font-size:12px;">小明 | 4800 | 民宿住宿
+小華 | 1650 | 租車與油資
+小美 | 950 | 晚餐聚餐
+阿傑 | 0 | 未墊付</textarea>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <label class="field-label" for="tb-sb-fee" style="margin:0;">服務費加成 (%)</label>
+        <input id="tb-sb-fee" type="number" class="text-input mono" style="width:74px;" min="0" max="30" step="1" value="0" />
+        <button type="button" id="tb-sb-copy" class="btn btn-primary btn-sm">複製 LINE 群組對帳單</button>
+      </div>
+      <div id="tb-sb-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
     </div>
   `;
 
@@ -6800,6 +6864,107 @@ README.md</textarea>
     showToast(ok ? "已複製格式化程式碼" : "無法寫入剪貼簿", !ok);
   });
   runCodeFmt("pretty");
+
+  // === 工具 57：UUID v7 / v4 / ULID / NanoID 批次產生器＋純 JS HMAC-SHA256（0% VPS） ===
+  const idhType = container.querySelector("#tb-idh-type");
+  const idhCnt = container.querySelector("#tb-idh-cnt");
+  const idhOut = container.querySelector("#tb-idh-out");
+  const genIds = () => {
+    const n = Math.max(1, Math.min(50, Number(idhCnt.value || 5)));
+    const mode = idhType.value;
+    const now = Date.now();
+    const arr = [];
+    for (let i = 0; i < n; i++) {
+      if (mode === "uuid7") arr.push(generateUuidV7(now + i));
+      else if (mode === "uuid4") arr.push(generateUuidV4());
+      else if (mode === "ulid") arr.push(generateUlid(now + i));
+      else arr.push(generateNanoId(21));
+    }
+    idhOut.value = arr.join("\n");
+  };
+  container.querySelector("#tb-idh-gen").addEventListener("click", genIds);
+  idhType.addEventListener("change", genIds);
+  container.querySelector("#tb-idh-copy").addEventListener("click", async () => {
+    const ok = await copyTextSafe(idhOut.value);
+    showToast(ok ? "已複製產生的識別碼清單" : "無法寫入剪貼簿", !ok);
+  });
+  genIds();
+
+  const hmacKey = container.querySelector("#tb-hmac-key");
+  const hmacMsg = container.querySelector("#tb-hmac-msg");
+  const hmacExpect = container.querySelector("#tb-hmac-expect");
+  const hmacOut = container.querySelector("#tb-hmac-out");
+  let lastHmac = { hex: "", base64: "" };
+  const renderHmac = () => {
+    const res = computeHmacSha256Pure(hmacKey.value, hmacMsg.value);
+    lastHmac = res;
+    const exp = hmacExpect.value.trim();
+    let verifyHtml = "";
+    if (exp) {
+      const cleanExp = exp.replace(/^sha256=/i, "");
+      const ok = cleanExp.toLowerCase() === res.hex.toLowerCase() || cleanExp === res.base64;
+      verifyHtml = ok
+        ? `<div><span class="badge badge-local">簽章比對一致 ✓</span></div>`
+        : `<div><span class="badge badge-err">簽章不相符 ✕</span></div>`;
+    }
+    hmacOut.innerHTML =
+      `${verifyHtml}<div><strong>Hex：</strong>${esc(res.hex)}</div>` +
+      `<div><strong>Base64：</strong>${esc(res.base64)}</div>`;
+  };
+  [hmacKey, hmacMsg, hmacExpect].forEach((el) => el.addEventListener("input", renderHmac));
+  container.querySelector("#tb-hmac-copy-hex").addEventListener("click", async () => {
+    const ok = await copyTextSafe(lastHmac.hex);
+    showToast(ok ? "已複製 HMAC-SHA256 (Hex)" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-hmac-copy-b64").addEventListener("click", async () => {
+    const ok = await copyTextSafe(lastHmac.base64);
+    showToast(ok ? "已複製 HMAC-SHA256 (Base64)" : "無法寫入剪貼簿", !ok);
+  });
+  renderHmac();
+
+  // === 工具 58：多人旅遊／聚餐最小轉帳路徑分帳結算神器（0% VPS） ===
+  const sbIn = container.querySelector("#tb-sb-in");
+  const sbFee = container.querySelector("#tb-sb-fee");
+  const sbOut = container.querySelector("#tb-sb-out");
+  let lastSbText = "";
+  const renderSplitBill = () => {
+    try {
+      const recs = parseSplitBillLines(sbIn.value);
+      const res = computeMinSettlementTransfers(recs, { serviceFeePct: Number(sbFee.value || 0) });
+      const transferLines = res.transfers.length
+        ? res.transfers.map((t, i) => `${i + 1}. ${t.from} → 轉帳給 ${t.to}：$${t.amount.toLocaleString("en-US")}`)
+        : ["所有人墊付金額剛好一致，無須轉帳！"];
+      const balLines = res.balances.map(
+        (b) => `・${b.name}：已墊 $${b.paid.toLocaleString("en-US")}（${b.net >= 0 ? `應收 +$${b.net}` : `應付 -$${Math.abs(b.net)}`}）`
+      );
+      lastSbText = [
+        `【分帳結算清單（共 ${res.peopleCount} 人）】`,
+        `總支出：$${res.totalAmount.toLocaleString("en-US")}${res.serviceFeePct ? `（含 ${res.serviceFeePct}% 服務費）` : ""} ｜ 每人平均：$${res.perPerson.toLocaleString("en-US")}`,
+        "",
+        "最少轉帳結清方式：",
+        ...transferLines,
+        "",
+        "每人墊付明細：",
+        ...balLines,
+      ].join("\n");
+      sbOut.innerHTML =
+        `<div>共 <strong>${res.peopleCount}</strong> 人 · 總消費 <strong>$${res.totalAmount.toLocaleString("en-US")}</strong> · 每人平均 <strong>$${res.perPerson.toLocaleString("en-US")}</strong></div>` +
+        `<div style="margin-top:6px;"><strong>最少轉帳方案（僅需 ${res.transfers.length} 筆）：</strong></div>` +
+        transferLines.map((l) => `<div>${esc(l)}</div>`).join("") +
+        `<div style="margin-top:6px; color:var(--ink-muted);">${balLines.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`;
+    } catch (err) {
+      lastSbText = "";
+      sbOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  sbIn.addEventListener("input", renderSplitBill);
+  sbFee.addEventListener("input", renderSplitBill);
+  container.querySelector("#tb-sb-copy").addEventListener("click", async () => {
+    if (!lastSbText) return;
+    const ok = await copyTextSafe(lastSbText);
+    showToast(ok ? "已複製分帳對帳單（可直接貼到 LINE 群組）" : "無法寫入剪貼簿", !ok);
+  });
+  renderSplitBill();
 
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {

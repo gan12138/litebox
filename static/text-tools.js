@@ -4302,3 +4302,263 @@ export function minifyCssSafe(rawCss) {
     .trim();
   return _restoreQuotedStrings(compact, tokens);
 }
+
+// === 工具 #57：純 JS FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 ＋ RFC 9562 UUID v7 / v4 / ULID / NanoID（0% VPS，支援純 HTTP 內網） ===
+const _SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function _utf8BytesPure(str) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(String(str ?? ""));
+  const enc = unescape(encodeURIComponent(String(str ?? "")));
+  const out = new Uint8Array(enc.length);
+  for (let i = 0; i < enc.length; i++) out[i] = enc.charCodeAt(i);
+  return out;
+}
+
+export function sha256BytesPure(input) {
+  const data = input instanceof Uint8Array ? input : _utf8BytesPure(input);
+  const bitLenHi = Math.floor((data.length * 8) / 0x100000000);
+  const bitLenLo = (data.length * 8) >>> 0;
+  const paddedLen = Math.ceil((data.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data);
+  buf[data.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = (rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) >>> 0;
+      const s1 = (rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)) >>> 0;
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+      const ch = ((e & f) ^ (~e & g)) >>> 0;
+      const t1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
+      const S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+      const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const digest = new Uint8Array(32);
+  const dv = new DataView(digest.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((val, idx) => dv.setUint32(idx * 4, val, false));
+  return digest;
+}
+
+function _bytesToBase64Pure(u8) {
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < u8.length; i += 3) {
+    const a = u8[i];
+    const b = i + 1 < u8.length ? u8[i + 1] : 0;
+    const c = i + 2 < u8.length ? u8[i + 2] : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += alpha[(triple >>> 18) & 63];
+    out += alpha[(triple >>> 12) & 63];
+    out += i + 1 < u8.length ? alpha[(triple >>> 6) & 63] : "=";
+    out += i + 2 < u8.length ? alpha[triple & 63] : "=";
+  }
+  return out;
+}
+
+export function computeHmacSha256Pure(keyInput, msgInput) {
+  const keyRaw = keyInput instanceof Uint8Array ? keyInput : _utf8BytesPure(keyInput);
+  const msgRaw = msgInput instanceof Uint8Array ? msgInput : _utf8BytesPure(msgInput);
+  const blockKey = new Uint8Array(64);
+  if (keyRaw.length > 64) {
+    blockKey.set(sha256BytesPure(keyRaw));
+  } else {
+    blockKey.set(keyRaw);
+  }
+  const ipad = new Uint8Array(64 + msgRaw.length);
+  const opad = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i++) {
+    ipad[i] = blockKey[i] ^ 0x36;
+    opad[i] = blockKey[i] ^ 0x5c;
+  }
+  ipad.set(msgRaw, 64);
+  opad.set(sha256BytesPure(ipad), 64);
+  const mac = sha256BytesPure(opad);
+  const hex = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return { hex, base64: _bytesToBase64Pure(mac), bytes: mac };
+}
+
+function _randomBytesSafe(n) {
+  const u8 = new Uint8Array(n);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(u8);
+  } else {
+    for (let i = 0; i < n; i++) u8[i] = Math.floor(Math.random() * 256);
+  }
+  return u8;
+}
+
+function _formatUuidBytes(u8) {
+  const h = [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/** 產生 RFC 9562 標準時間排序 UUID v7（48-bit 毫秒時間戳 + 74-bit 加密隨機數）。 */
+export function generateUuidV7(nowMs = Date.now()) {
+  const ts = Math.max(0, Math.floor(Number(nowMs) || Date.now()));
+  const u8 = _randomBytesSafe(16);
+  u8[0] = Math.floor(ts / 0x10000000000) & 0xff;
+  u8[1] = Math.floor(ts / 0x100000000) & 0xff;
+  u8[2] = (ts >>> 24) & 0xff;
+  u8[3] = (ts >>> 16) & 0xff;
+  u8[4] = (ts >>> 8) & 0xff;
+  u8[5] = ts & 0xff;
+  u8[6] = (u8[6] & 0x0f) | 0x70; // version 7
+  u8[8] = (u8[8] & 0x3f) | 0x80; // RFC 4122/9562 variant 10xx
+  return _formatUuidBytes(u8);
+}
+
+export function generateUuidV4() {
+  const u8 = _randomBytesSafe(16);
+  u8[6] = (u8[6] & 0x0f) | 0x40;
+  u8[8] = (u8[8] & 0x3f) | 0x80;
+  return _formatUuidBytes(u8);
+}
+
+const _CROCKFORD_B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+export function generateUlid(nowMs = Date.now()) {
+  let ts = Math.max(0, Math.floor(Number(nowMs) || Date.now()));
+  const timeChars = new Array(10);
+  for (let i = 9; i >= 0; i--) {
+    timeChars[i] = _CROCKFORD_B32[ts % 32];
+    ts = Math.floor(ts / 32);
+  }
+  const rnd = _randomBytesSafe(16);
+  let rndStr = "";
+  for (let i = 0; i < 16; i++) rndStr += _CROCKFORD_B32[rnd[i] & 31];
+  return timeChars.join("") + rndStr;
+}
+
+const _NANOID_ALPHA = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+
+export function generateNanoId(length = 21) {
+  const len = Math.max(8, Math.min(64, Math.trunc(Number(length) || 21)));
+  const rnd = _randomBytesSafe(len);
+  let out = "";
+  for (let i = 0; i < len; i++) out += _NANOID_ALPHA[rnd[i] & 63];
+  return out;
+}
+
+// === 工具 #58：多人旅遊／聚餐最小轉帳路徑分帳結算引擎（0% VPS） ===
+export function parseSplitBillLines(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const records = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.includes("|")
+      ? line.split("|").map((s) => s.trim())
+      : line.includes("\t")
+      ? line.split("\t").map((s) => s.trim())
+      : line.split(/[,，]/).map((s) => s.trim());
+    const name = parts[0] || "";
+    if (!name) continue;
+    const amtRaw = (parts[1] || "0").replace(/^(?:NT\$|US\$|\$|￥|¥)/i, "").replace(/,/g, "");
+    const amount = Number(amtRaw);
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new Error(`「${name}」的金額格式無效：${parts[1] || ""}`);
+    }
+    records.push({ name, amount, memo: parts[2] || "" });
+  }
+  return records;
+}
+
+export function computeMinSettlementTransfers(records, opts = {}) {
+  const list = Array.isArray(records) ? records : [];
+  const serviceFeePct = Math.max(0, Math.min(30, Number(opts.serviceFeePct) || 0));
+  const paidMap = new Map();
+
+  for (const r of list) {
+    const name = String(r.name || "").trim();
+    if (!name) continue;
+    const amt = Math.max(0, Number(r.amount) || 0);
+    paidMap.set(name, (paidMap.get(name) || 0) + amt);
+  }
+  if (paidMap.size < 2) {
+    throw new Error("至少需要 2 位參與者才能進行分帳結算（未墊付者金額填 0 即可）。");
+  }
+
+  // 以分（cent）或整數為精算單位，避免浮點誤差
+  const multiplier = 1 + serviceFeePct / 100;
+  const people = [...paidMap.entries()].map(([name, rawPaid]) => ({
+    name,
+    paid: Math.round(rawPaid * multiplier * 100) / 100,
+  }));
+  const totalAmount = Math.round(people.reduce((s, p) => s + p.paid, 0) * 100) / 100;
+  const perPerson = Math.round((totalAmount / people.length) * 100) / 100;
+
+  const balances = people.map((p) => ({
+    name: p.name,
+    paid: p.paid,
+    net: Math.round((p.paid - perPerson) * 100) / 100,
+  }));
+
+  const debtors = balances
+    .filter((b) => b.net < -0.009)
+    .map((b) => ({ name: b.name, remain: -b.net }))
+    .sort((a, b) => b.remain - a.remain);
+  const creditors = balances
+    .filter((b) => b.net > 0.009)
+    .map((b) => ({ name: b.name, remain: b.net }))
+    .sort((a, b) => b.remain - a.remain);
+
+  const transfers = [];
+  let di = 0;
+  let ci = 0;
+  while (di < debtors.length && ci < creditors.length) {
+    const d = debtors[di];
+    const c = creditors[ci];
+    const amt = Math.round(Math.min(d.remain, c.remain) * 100) / 100;
+    if (amt >= 0.01) {
+      transfers.push({ from: d.name, to: c.name, amount: amt });
+    }
+    d.remain = Math.round((d.remain - amt) * 100) / 100;
+    c.remain = Math.round((c.remain - amt) * 100) / 100;
+    if (d.remain < 0.01) di++;
+    if (c.remain < 0.01) ci++;
+  }
+
+  return {
+    peopleCount: people.length,
+    serviceFeePct,
+    totalAmount,
+    perPerson,
+    balances,
+    transfers,
+  };
+}
