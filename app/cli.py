@@ -386,7 +386,17 @@ def _cmd_doctor(*, as_json: bool = False) -> int:
         else:
             add("linux_swap", "ok", "Linux Swap 配置", f"SwapTotal {swap_mb} MB")
 
-    # 5. 磁碟空間
+    # 5. 磁碟空間與暫存目錄可寫性
+    storage_manager.ensure_dir()
+    temp_writable = os.access(storage_manager.temp_dir, os.W_OK | os.X_OK)
+    add(
+        "temp_dir_writable",
+        "ok" if temp_writable else "fail",
+        "暫存工作目錄權限",
+        f"{storage_manager.temp_dir} 可正常讀寫"
+        if temp_writable
+        else f"{storage_manager.temp_dir} 無法寫入，請檢查容器掛載 UID/GID 權限",
+    )
     disk = storage_manager.get_disk_stats()
     free_mb = round(disk["disk_free_bytes"] / (1024 * 1024), 1)
     add(

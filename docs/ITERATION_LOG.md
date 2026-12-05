@@ -1803,3 +1803,15 @@
      - 升級至 `litebox-shell-v79`（`app.js?v=75`, `local-engines.js?v=27`, `toolbox.js?v=48`）。
      - 以真實組裝的 DOCX（含表格、XML 實體、追蹤修訂刪除文字、同名圖片）與亂序 PPTX（slide10/slide2/slide1）於 JSC 完整驗證，同步通過 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：17/17 測試通過（0.71s）。
+
+## Stage 110 — 303 項全站回歸總檢里程碑：跨用戶嚴格隱私隔離、10 輪混合轉檔壓力與零殘留驗證、`doctor` 暫存可寫檢查與測試模組隔離強化
+- **備份分支**：`backup/stage-110-soak-isolation-and-303-checkpoint`
+- **目標**：針對 Stages 99–109 的大規模功能擴充與客戶端下放執行全套 303 項回歸總檢，驗證跨會員隔離、多輪轉檔零殘留與全套維運 CLI 閉環。
+- **核心改動**：
+  1. **`litebox doctor` 暫存工作目錄權限診斷（`app/cli.py`）**：新增 `temp_dir_writable` 檢查，於 VPS Docker 掛載 UID/GID 權限異常時主動回報 `FAIL`，避免上線後首次上傳才發生 500。
+  2. **跨測試模組訪客配額隔離（`tests/conftest.py`）**：全套測試首度揪出 `test_stage106`（按字母序先於 `test_stage52` 執行）耗盡 `guest_ip:*` 每日 3 次配額導致跨模組 429 干擾；新增不提前匯入重模組的模組級清理夾具（精準清理 `daily_usage.actor_key LIKE 'guest%'` 與限流桶）。
+  3. **多維度整合壓力測試（`tests/test_stage110_soak_isolation_and_cli.py`）**：
+     - 驗證會員 A 與會員 B 之間嚴格隔離（越權查詢、下載、批次打包、取消、刪除一律 `404`）。
+     - 連續 10 輪混合轉檔（TXT→PDF、HTML→DOCX、PNG→WebP 與 7 項 PDF 瑞士刀）＋ `delete_after=true` ＋ `trim_process_memory()`，驗證暫存目錄 0 孤兒殘留且 `ocr_isolated == True`。
+     - 驗證 5 項核心維運 CLI（`check`、`doctor`、`stats`、`db-optimize`、`purge`）JSON 閉環全通過。
+- **驗證結果**：**全站 303/303 測試通過（45.56s）**，冷啟動 RSS **44.9–47.1 MB**，`heavy_loaded: []`，`litebox doctor` **8 項正常 / 0 建議 / 0 異常**。
