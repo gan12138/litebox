@@ -2225,3 +2225,11 @@
      - `renderQrToSvg()` 與 `renderQrToCanvas()` 同步補上 `Number.isFinite` 靜默邊距／畫布尺寸防呆與 `safeSvgColor()` 色彩白名單。
   2. **設計系統與 CSP 永久守護（`tests/test_stage145_qr_runlength_svg_and_design_tokens.py`）**：JSC 逐像素驗證連程合併 SVG 與 `NaN`/負數邊界，並永久驗證全部 24 項 CSS 自訂變數零懸空、326 個 HTML ID 零重複及兩頁 HTML 零行內 `<script>`。
 - **驗證結果**：23/23 測試通過（0.66s）。
+
+## Stage 146 — 最終 `v3.5.0` 簽核、設定金鑰原子清理與全倉庫 414 項測試全綠驗收
+- **備份分支**：`backup/stage-146-final-v3.5.0-signoff`（同步更新 `backup/stage-final-v3.5.0`）
+- **目標**：完成 `.secret_key` 寫入替換失敗暫存回收與 `.env`／`ADMIN_PATH` 邊界防禦、驗證全套文件相對連結零斷鏈，並完成全倉庫 414 項自動化回歸測試驗收。
+- **核心改動**：
+  1. **設定與金鑰原子清理（`app/config.py`）**：將 `os.replace(tmp_key, key_file)` 納入 `try/except` 保護，避免替換失敗時遺留 `.secret_key.tmp.*` 暫存檔。
+  2. **最終簽核測試（`tests/test_stage146_final_v350_signoff.py`）**：驗證 `_normalize_admin_path` 攔截保留與畸形路徑、`_load_dotenv` 保留含 `#` 密碼同時剝除行尾註解，並確認中英文 README 與專案 Skill 文件零斷鏈。
+- **驗證結果**：`.venv/bin/pytest -q tests/` **414 / 414 全部通過（55.69s）**。

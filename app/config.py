@@ -98,10 +98,10 @@ def _load_or_create_secret_key(db_path: Path) -> str:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(generated)
+                os.replace(tmp_key, key_file)
             except Exception:
                 tmp_key.unlink(missing_ok=True)
                 raise
-            os.replace(tmp_key, key_file)
         else:
             key_file.write_text(generated, encoding="utf-8")
         return generated
