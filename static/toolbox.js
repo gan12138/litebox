@@ -39,7 +39,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=35";
+} from "./local-engines.js?v=36";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=3";
 import {
   UNIT_GROUPS,

@@ -966,8 +966,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   transition: width 0.18s ease;
 }
 
-.progress-determinate.is-upload {
-  background: var(--accent-mint);
+.progress-determinate.is-upload,
+.progress-determinate.is-local {
+  background: linear-gradient(
+    90deg,
+    var(--accent-mint) 0%,
+    var(--accent-cobalt) 50%,
+    var(--accent-mint) 100%
+  );
+  background-size: 200% 100%;
+  animation: progress-shimmer 1.6s linear infinite;
+}
+
+@keyframes progress-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
 }
 
 @keyframes slide-rail {

@@ -19,7 +19,7 @@ import {
   recordLocalSavings,
   resetLocalSavings,
   shouldRunImageToDocxLocally,
-} from "./local-engines.js?v=35";
+} from "./local-engines.js?v=36";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -136,9 +136,13 @@ const state = {
   sharedQueue: null, // /api/queue 即時共用排隊快照
   llm: loadSavedLLM(),
   staged: [],
-  uploadingJobs: [], // 點擊開始處理後立刻顯示上傳進度，杜絕大檔上傳期間畫面消失
+  uploadingJobs: [], // 點擊開始處理後立刻顯示本地／上傳進度，杜絕任務短暫消失
   localJobs: [],
   serverJobs: [],
+  serverJobsFetchSeq: 0,
+  serverJobsAppliedSeq: 0,
+  serverJobsMutEpoch: 0,
+  recentServerJobIds: new Set(),
   jobFilter: "all",
   pdfTool: "merge",
   pdfFiles: [],
@@ -1220,7 +1224,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=62");
+        const mod = await import("./toolbox.js?v=63");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1976,20 +1980,23 @@ window.addEventListener("pagehide", () => {
   }
 });
 
-// === 瀏覽器本地極速處理分派器（圖片 / 純文字文件 / Web Audio / 影片分鏡＆音軌＆WebM，零 VPS 算力） ===
-async function processItemLocally(item) {
+// === 瀏覽器本地極速處理分派器（圖片 / 純文字文件 / Web Audio / 影片分鏡＆音軌＆WebM，零 VPS 算力＋即時進度回報） ===
+async function processItemLocally(item, onProgress = null) {
+  const report = (pct, detail) => {
+    if (typeof onProgress === "function") onProgress(pct, detail);
+  };
   if (item.category === "image") {
-    const res = await runLocalImageEngine(item, state.clientCaps, { encodeFramesToGifBlob });
+    const res = await runLocalImageEngine(item, state.clientCaps, { encodeFramesToGifBlob, onProgress: report });
     if (res) updateLocalSavingsBadge();
     return res;
   }
   if (item.category === "document") {
-    const res = await processTextDocumentLocally(item, state.clientCaps);
+    const res = await processTextDocumentLocally(item, state.clientCaps, report);
     if (res) updateLocalSavingsBadge();
     return res;
   }
   if (item.category === "audio") {
-    const res = await processAudioJobLocally(item);
+    const res = await processAudioJobLocally(item, report);
     if (res) updateLocalSavingsBadge();
     return res;
   }
@@ -2004,6 +2011,7 @@ async function processItemLocally(item) {
         rotateDeg: Number(item.videoRotate || 0),
         flip: item.videoFlip || "",
         aspect: item.videoAspect || "",
+        onProgress: report,
       });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}_storyboard.jpg`;
@@ -2032,7 +2040,7 @@ async function processItemLocally(item) {
       };
     }
     if (item.action === "convert" && tgt === "wav") {
-      const res = await processAudioJobLocally(item);
+      const res = await processAudioJobLocally(item, report);
       if (res) updateLocalSavingsBadge();
       return res;
     }
@@ -2049,6 +2057,7 @@ async function processItemLocally(item) {
         rotateDeg: Number(item.videoRotate || 0),
         flip: item.videoFlip || "",
         aspect: item.videoAspect || "",
+        onProgress: report,
       });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}.gif`;
@@ -2079,19 +2088,23 @@ async function processItemLocally(item) {
     if (item.localVideoWebm) {
       const maxHMap = { high: 720, balanced: 480, small: 360, tiny: 360, remux: 480 };
       const bpsMap = { high: 1_200_000, balanced: 750_000, small: 450_000, tiny: 280_000, remux: 750_000 };
-      const res = await compressVideoLocallyWebm(item.file, {
-        maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
-        videoBitsPerSecond: bpsMap[item.preset] || 750_000,
-        startSec: parseClientTimecodeSec(item.trimStart) || 0,
-        endSec: parseClientTimecodeSec(item.trimEnd) || 0,
-        rotateDeg: Number(item.videoRotate || 0),
-        flip: item.videoFlip || "",
-        aspect: item.videoAspect || "",
-        speed: Number(item.videoSpeed || 1),
-        fps: Number(item.videoFps || 24),
-        mute: Boolean(item.muteVideo),
-        targetSizeMb: Number(item.targetSizeMb || 0),
-      });
+      const res = await compressVideoLocallyWebm(
+        item.file,
+        {
+          maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
+          videoBitsPerSecond: bpsMap[item.preset] || 750_000,
+          startSec: parseClientTimecodeSec(item.trimStart) || 0,
+          endSec: parseClientTimecodeSec(item.trimEnd) || 0,
+          rotateDeg: Number(item.videoRotate || 0),
+          flip: item.videoFlip || "",
+          aspect: item.videoAspect || "",
+          speed: Number(item.videoSpeed || 1),
+          fps: Number(item.videoFps || 24),
+          mute: Boolean(item.muteVideo),
+          targetSizeMb: Number(item.targetSizeMb || 0),
+        },
+        (pct, detail) => report(pct, detail || "正在瀏覽器即時編修壓縮 WebM…")
+      );
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}_local.webm`;
       const blobUrl = URL.createObjectURL(res.blob);
@@ -2197,6 +2210,19 @@ function uploadJobWithProgress(formData, upJob) {
   });
 }
 
+function updateLocalJobProgress(liveJob, pct, detail = "") {
+  if (!liveJob || liveJob.cancelled) return;
+  const clamped = Math.max(1, Math.min(99, Math.round(Number(pct) || 0)));
+  liveJob.local_pct = clamped;
+  if (detail) liveJob.local_detail = detail;
+  const bar = document.querySelector(`[data-local-bar="${liveJob.id}"]`);
+  const txt = document.querySelector(`[data-local-text="${liveJob.id}"]`);
+  if (bar) bar.style.width = `${clamped}%`;
+  if (txt) {
+    txt.textContent = `瀏覽器本地處理 ${clamped}%${liveJob.local_detail ? ` · ${liveJob.local_detail}` : ""}`;
+  }
+}
+
 // === 提交任務 ===
 $("#start-btn").addEventListener("click", async () => {
   if (state.isSubmitting || state.staged.length === 0) return;
@@ -2220,80 +2246,90 @@ $("#start-btn").addEventListener("click", async () => {
   const startBtn = $("#start-btn");
   startBtn.disabled = true;
 
+  // 若目前篩選停在「已完成」或「失敗」，自動切回「全部」確保新送出進度卡片立即可見
+  if (state.jobFilter === "done" || state.jobFilter === "error") {
+    state.jobFilter = "all";
+  }
+
   const batch = [...state.staged];
   state.staged = [];
   renderStaging();
 
-  // 先為每個需要送往伺服器的檔案立刻建立「上傳中」卡片，點擊瞬間即出現在工作匣絕不消失
+  // 無論「瀏覽器本地零上傳」或「伺服器上傳」，點擊瞬間一律先建立即時進度卡片，杜絕任何檔案從畫面短暫消失！
   const nowSec = Date.now() / 1000;
   const plan = batch.map((item, idx) => {
     const localCandidate = canRunInBrowser(item);
-    let upJob = null;
-    if (!localCandidate) {
-      upJob = {
-        id: `up_${Date.now()}_${idx}_${Math.random().toString(16).slice(2, 6)}`,
-        isUploading: true,
-        status: "upload_queued",
-        category: item.category,
-        action: item.action,
-        original_filename: item.name,
-        source_ext: item.normExt,
-        target_ext: item.action === "compress" ? item.normExt : item.target,
-        original_size: item.file.size,
-        uploaded_bytes: 0,
-        upload_pct: 0,
-        error: null,
-        xhr: null,
-        cancelled: false,
-        origItem: item,
-        created_at: nowSec + idx * 0.001,
-      };
-      state.uploadingJobs.unshift(upJob);
-    }
+    const upJob = {
+      id: `${localCandidate ? "loc" : "up"}_${Date.now()}_${idx}_${Math.random().toString(16).slice(2, 6)}`,
+      isUploading: true,
+      isLocal: localCandidate,
+      status: localCandidate ? "local_queued" : "upload_queued",
+      category: item.category,
+      action: item.action,
+      original_filename: item.name,
+      source_ext: item.normExt,
+      target_ext: item.action === "compress" ? item.normExt : item.target,
+      original_size: item.file.size,
+      uploaded_bytes: 0,
+      upload_pct: 0,
+      local_pct: 0,
+      local_detail: localCandidate ? "等待瀏覽器本地處理…" : "",
+      error: null,
+      xhr: null,
+      cancelled: false,
+      origItem: item,
+      created_at: nowSec + idx * 0.001,
+    };
+    state.uploadingJobs.unshift(upJob);
     return { item, localCandidate, upJob };
   });
   renderJobs();
+  const jobsSec = $("#jobs-section");
+  if (jobsSec) {
+    const rect = jobsSec.getBoundingClientRect();
+    if (rect.top > window.innerHeight - 80 || rect.bottom < 0) {
+      jobsSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
 
   for (const entry of plan) {
-    const { item, localCandidate } = entry;
-    let { upJob } = entry;
+    const { item, localCandidate, upJob } = entry;
+    if (!upJob || upJob.cancelled) continue;
 
     if (localCandidate) {
+      upJob.status = "local_processing";
+      upJob.local_pct = 5;
+      upJob.local_detail = "正在啟動瀏覽器零上傳引擎…";
+      renderJobs();
+      await new Promise((r) => setTimeout(r, 16));
+
       try {
-        const localResult = await processItemLocally(item);
+        const localResult = await processItemLocally(item, (pct, detail) =>
+          updateLocalJobProgress(upJob, pct, detail)
+        );
         if (localResult) {
+          localResult.created_at = upJob.created_at;
+          state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== upJob.id);
           pushLocalJob(localResult);
           renderJobs();
           continue;
         }
       } catch {
-        // 本地解碼失敗時自動無縫改交伺服器處理
+        // 本地解碼失敗時保留同一張卡片，無縫切換為伺服器上傳進度，絕不閃爍消失
       }
-      upJob = {
-        id: `up_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
-        isUploading: true,
-        status: "uploading",
-        category: item.category,
-        action: item.action,
-        original_filename: item.name,
-        source_ext: item.normExt,
-        target_ext: item.action === "compress" ? item.normExt : item.target,
-        original_size: item.file.size,
-        uploaded_bytes: 0,
-        upload_pct: 0,
-        error: null,
-        xhr: null,
-        cancelled: false,
-        origItem: item,
-        created_at: Date.now() / 1000,
-      };
-      state.uploadingJobs.unshift(upJob);
+
+      if (upJob.cancelled) continue;
+      upJob.isLocal = false;
+      upJob.status = "uploading";
+      upJob.upload_pct = 0;
+      upJob.uploaded_bytes = 0;
+      upJob.local_detail = "";
+      upJob.fallbackNote = "瀏覽器無法直接解碼此編碼，已自動無縫改交伺服器上傳…";
+      renderJobs();
+    } else {
+      upJob.status = "uploading";
       renderJobs();
     }
-
-    if (!upJob || upJob.cancelled) continue;
-    upJob.status = "uploading";
-    renderJobs();
 
     const formData = new FormData();
     formData.append("file", item.file);
@@ -2364,6 +2400,8 @@ $("#start-btn").addEventListener("click", async () => {
 });
 
 function upsertServerJob(job) {
+  state.serverJobsMutEpoch += 1;
+  state.recentServerJobIds.add(job.id);
   const idx = state.serverJobs.findIndex((j) => j.id === job.id);
   if (idx >= 0) state.serverJobs[idx] = job;
   else state.serverJobs.unshift(job);
@@ -2371,9 +2409,26 @@ function upsertServerJob(job) {
 
 // === 佇列輪詢與倒數計時 ===
 async function refreshServerJobs() {
+  const reqSeq = ++state.serverJobsFetchSeq;
+  const mutBefore = state.serverJobsMutEpoch;
   try {
     const res = await apiFetch("/api/jobs");
-    state.serverJobs = res.jobs.filter((j) => j.status !== "deleted");
+    if (reqSeq < state.serverJobsAppliedSeq) return;
+    state.serverJobsAppliedSeq = reqSeq;
+    const freshJobs = res.jobs.filter((j) => j.status !== "deleted");
+    const freshIds = new Set(freshJobs.map((j) => j.id));
+    for (const id of [...state.recentServerJobIds]) {
+      if (freshIds.has(id)) state.recentServerJobIds.delete(id);
+    }
+    if (state.serverJobsMutEpoch !== mutBefore && state.recentServerJobIds.size > 0) {
+      // 請求途中有剛提交完成的新任務：保留於列表頂部，避免過期 GET /api/jobs 快照讓卡片短暫消失
+      const preserved = state.serverJobs.filter(
+        (j) => state.recentServerJobIds.has(j.id) && !freshIds.has(j.id)
+      );
+      state.serverJobs = [...preserved, ...freshJobs];
+    } else {
+      state.serverJobs = freshJobs;
+    }
     updateStorageMeter(res.storage);
     if (res.shared_queue) renderSharedQueueBar(res.shared_queue);
     if (state.info) {
@@ -2478,7 +2533,11 @@ function allCombinedJobs() {
 }
 
 function matchesJobFilter(job, filter) {
-  if (filter === "active") return ["queued", "processing", "uploading", "upload_queued"].includes(job.status);
+  if (filter === "active") {
+    return ["queued", "processing", "uploading", "upload_queued", "local_queued", "local_processing"].includes(
+      job.status
+    );
+  }
   if (filter === "done") return job.status === "done";
   if (filter === "local") return Boolean(job.isLocal);
   if (filter === "error") return job.status === "error" || job.status === "cancelled";
@@ -2496,7 +2555,9 @@ function renderJobs() {
   $("#download-all-btn").classList.toggle("hidden", doneJobs.length < 2);
   $("#clear-done-btn").classList.toggle(
     "hidden",
-    jobs.filter((j) => !["queued", "processing", "uploading", "upload_queued"].includes(j.status)).length === 0
+    jobs.filter(
+      (j) => !["queued", "processing", "uploading", "upload_queued", "local_queued", "local_processing"].includes(j.status)
+    ).length === 0
   );
 
   if (filterBar) {
@@ -2550,7 +2611,7 @@ function renderJobCard(job) {
   const stateCls =
     job.status === "done"
       ? "is-done"
-      : job.status === "processing" || job.status === "uploading" || job.status === "upload_queued"
+      : ["processing", "uploading", "upload_queued", "local_queued", "local_processing"].includes(job.status)
       ? "is-processing"
       : job.status === "error"
       ? "is-error"
@@ -2559,7 +2620,26 @@ function renderJobCard(job) {
   let bodyHtml = "";
   let actionsHtml = "";
 
-  if (job.status === "upload_queued") {
+  if (job.status === "local_queued") {
+    bodyHtml = `
+      <div class="progress-rail"><div class="progress-determinate is-local" style="width:0%"></div></div>
+      <div class="job-foot">
+        <span>等待瀏覽器本地零上傳處理…</span>
+        <span class="mono">${formatBytes(job.original_size)}</span>
+      </div>
+    `;
+    actionsHtml = `<button type="button" class="btn btn-ghost btn-sm" data-cancel-upload="${job.id}">取消</button>`;
+  } else if (job.status === "local_processing") {
+    const pct = Math.max(2, Math.min(99, job.local_pct || 5));
+    const detail = job.local_detail ? ` · ${job.local_detail}` : "";
+    bodyHtml = `
+      <div class="progress-rail"><div class="progress-determinate is-local" data-local-bar="${job.id}" style="width:${pct}%"></div></div>
+      <div class="job-foot">
+        <span data-local-text="${job.id}">${escapeHtml(`瀏覽器本地處理 ${pct}%${detail}`)}</span>
+        <span class="mono">${formatBytes(job.original_size)}</span>
+      </div>
+    `;
+  } else if (job.status === "upload_queued") {
     bodyHtml = `
       <div class="progress-rail"><div class="progress-determinate is-upload" style="width:0%"></div></div>
       <div class="job-foot">
@@ -2573,6 +2653,8 @@ function renderJobCard(job) {
     const statusLine =
       pct >= 100
         ? "檔案已傳送完畢，正在寫入並加入共用排隊佇列…"
+        : pct === 0 && job.fallbackNote
+        ? job.fallbackNote
         : `正在上傳至伺服器 ${pct}%（${formatBytes(job.uploaded_bytes || 0)} / ${formatBytes(job.original_size)}）`;
     bodyHtml = `
       <div class="progress-rail"><div class="progress-determinate is-upload" data-up-bar="${job.id}" style="width:${pct}%"></div></div>
@@ -2730,7 +2812,7 @@ $("#jobs-list").addEventListener("click", async (e) => {
       if (target.xhr) target.xhr.abort();
       state.uploadingJobs = state.uploadingJobs.filter((u) => u.id !== id);
       renderJobs();
-      showToast("已取消檔案上傳");
+      showToast(target.isLocal ? "已取消本地待處理任務" : "已取消檔案上傳");
     }
     return;
   }
@@ -2800,10 +2882,14 @@ $("#jobs-list").addEventListener("click", async (e) => {
     try {
       const res = await apiFetch(`/api/jobs/${id}`, { method: "DELETE" });
       updateStorageMeter(res.storage);
+      state.serverJobsMutEpoch += 1;
+      state.recentServerJobIds.delete(id);
       state.serverJobs = state.serverJobs.filter((j) => j.id !== id);
       renderJobs();
       await refreshServerJobs();
     } catch {
+      state.serverJobsMutEpoch += 1;
+      state.recentServerJobIds.delete(id);
       state.serverJobs = state.serverJobs.filter((j) => j.id !== id);
       renderJobs();
     }
@@ -2890,7 +2976,9 @@ $("#clear-done-btn").addEventListener("click", async () => {
     if (lj.blobUrl) URL.revokeObjectURL(lj.blobUrl);
   }
   state.localJobs = [];
-  state.uploadingJobs = state.uploadingJobs.filter((u) => u.status === "uploading" || u.status === "upload_queued");
+  state.uploadingJobs = state.uploadingJobs.filter((u) =>
+    ["uploading", "upload_queued", "local_queued", "local_processing"].includes(u.status)
+  );
   if (navigator.onLine !== false && state.serverJobs.length > 0) {
     try {
       const res = await apiFetch("/api/storage/purge", { method: "POST" });

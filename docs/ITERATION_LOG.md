@@ -2250,3 +2250,19 @@
 - **核心改動**：
   1. **CLI JSON 契約測試（`tests/test_stage148_cli_json_outputs_and_final_audit.py`）**：驗證三大 `--json` 指令皆回傳合法 JSON、`version == "3.5.0"`、`healthy/ok == True`、`fail_count == 0` 與 `ocr_isolated == True`。
 - **驗證結果**：`.venv/bin/pytest -q tests/` **416 / 416 全部通過（57.09s）**。
+
+
+## Stage 149 — 修復本地零上傳（含音／影片轉 `.WAV`）即時進度條與開始轉換卡片短暫消失問題
+- **備份分支**：`backup/stage-149-local-job-progress-and-no-vanish`（同步更新 `backup/stage-final-v3.5.0`）
+- **目標**：解決使用者點擊「開始處理」將音訊／影片於本地轉成 `.WAV`（及其他零上傳本地任務）時，因未即時建立任務卡片與缺乏分階段進度回報而造成卡片短暫消失、看不到進度條與回退上傳進度的問題，並根治背景輪詢 `GET /api/jobs` 舊快照覆寫剛提交任務的競態。
+- **核心改動**：
+  1. **點擊瞬間 100% 保留即時卡片＋本地解碼失敗原地切換伺服器上傳（`static/app.js?v=91`, `static/styles.css?v=19`）**：
+     - `#start-btn` 無論 `localCandidate` 為真或偽，皆在清空待處理區當下立刻建立 `state.uploadingJobs` 即時卡片（`local_queued` → `local_processing` 或 `upload_queued` → `uploading`），若篩選器停在「已完成」或「失敗」自動切回「全部」並在需要時平滑捲動至工作匣；
+     - 新增 `updateLocalJobProgress()` 即時更新 `[data-local-bar]` / `[data-local-text]`，並替 `.progress-determinate.is-local` / `.is-upload` 補上流動漸層光影；
+     - 本地解碼失敗改交伺服器時，保留同一張卡片原地切換為 XHR 上傳進度並顯示清楚提示；
+     - 為 `refreshServerJobs()` 補上序號與異動紀元（`serverJobsFetchSeq` / `serverJobsAppliedSeq` / `serverJobsMutEpoch` / `recentServerJobIds`），徹底杜絕過期輪詢把剛提交的新任務覆寫掉。
+  2. **全本地引擎分階段即時進度回報與記憶體減半（`static/local-engines.js?v=36`, `static/toolbox.js?v=63`）**：
+     - `processAudioToWavLocally()` 依序回報 `8%`（讀取本機檔）→ `25%`（Web Audio 解碼音軌）→ `55%`（分析片段與參數）→ `72%`（本地混音與重取樣）→ `88%`（封裝 16-bit WAV）→ `98%`（即將完成），並於各階段透過 `_yieldUiTick()`（16ms）讓瀏覽器穩定繪製畫面、同時移除多餘 `arrayBuf.slice(0)` 節省一半大檔峰值記憶體；
+     - 同步串接本地圖片、純文字／Office、影片 3×3 分鏡、短片 GIF 與 WebM 壓縮進度回報。
+  3. **快取同步與回歸測試（`static/index.html`, `static/admin.html`, `static/sw.js` → `litebox-shell-v97`, `tests/test_stage149_local_job_progress_and_no_vanish.py`）**：驗證無條件即時建卡、本地 WAV 多階段回報、防過期輪詢競態與 JSC 實機行為。
+- **驗證結果**：43/43 相關回歸與前端永久守衛測試通過（2.64s）。

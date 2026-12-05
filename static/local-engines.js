@@ -1149,8 +1149,10 @@ export async function renderImageToCanvas(file, options = {}) {
  * 回傳 null 表示此格式需交由 VPS 後端處理（例如 Apple HEIC 或需要保留原始 EXIF 時）。
  */
 export async function processImageLocally(item, caps, helpers = {}) {
+  const onProgress = typeof helpers?.onProgress === "function" ? helpers.onProgress : null;
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const quality = QUALITY_MAP[item.preset] ?? 0.75;
+  onProgress?.(18, "正在瀏覽器解碼與準備影像…");
 
   // SVG 壓縮瘦身（純文字精簡＋安全淨化，零上傳）
   if (item.normExt === "svg" && targetExt === "svg") {
@@ -1395,20 +1397,29 @@ export function encodeAudioBufferToWav(audioBuffer) {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+const _yieldUiTick = () => new Promise((r) => setTimeout(r, 16));
+
 export async function processAudioToWavLocally(file, options = {}) {
+  const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) throw new Error("此瀏覽器不支援 Web Audio API");
 
+  onProgress?.(8, "正在讀取本地檔案至瀏覽器記憶體…");
+  await _yieldUiTick();
   const arrayBuf = await file.arrayBuffer();
+  onProgress?.(25, "正在透過瀏覽器 Web Audio 解碼音軌…");
+  await _yieldUiTick();
   const decodeCtx = new AudioCtx();
   let decoded;
   try {
-    decoded = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+    decoded = await decodeCtx.decodeAudioData(arrayBuf);
   } finally {
     decodeCtx.close().catch(() => {});
   }
 
+  onProgress?.(55, "音軌解碼完成，正在分析片段與參數…");
+  await _yieldUiTick();
   const totalDur = decoded.duration;
   const parsedStart =
     typeof options.trimStart === "string" ? parseTimecodeToSeconds(options.trimStart) : Number(options.trimStart);
@@ -1470,6 +1481,8 @@ export async function processAudioToWavLocally(file, options = {}) {
 
   src.connect(destNode);
   src.start(0, startSec, clipDur);
+  onProgress?.(72, "正在瀏覽器本地混音與重取樣…");
+  await _yieldUiTick();
   const rendered = await offline.startRendering();
   const gainDb = Number(options.gainDb) || 0;
   const fadeSec = Number(options.fadeSec) || 0;
@@ -1478,7 +1491,10 @@ export async function processAudioToWavLocally(file, options = {}) {
     for (let ch = 0; ch < rendered.numberOfChannels; ch++) chs.push(rendered.getChannelData(ch));
     applyGainAndFadeToChannels(chs, rendered.sampleRate, { gainDb, fadeSec });
   }
+  onProgress?.(88, "正在封裝無損 16-bit WAV 檔案…");
+  await _yieldUiTick();
   const blob = encodeAudioBufferToWav(rendered);
+  onProgress?.(98, "即將完成本地轉換…");
 
   return {
     blob,
@@ -1629,8 +1645,8 @@ export function parseTimecodeToSeconds(raw) {
   return null;
 }
 
-/** 主工作台語音轉 WAV 本地分流（零 VPS 負擔，支援剪輯與響度峰值正規化）。 */
-export async function processAudioJobLocally(item) {
+/** 主工作台語音轉 WAV 本地分流（零 VPS 負擔，支援剪輯、響度峰值正規化與分階段即時進度回報）。 */
+export async function processAudioJobLocally(item, onProgress = null) {
   const preset = AUDIO_PRESET_LOCAL[item.preset] || AUDIO_PRESET_LOCAL.balanced;
   const trimStart = parseTimecodeToSeconds(item.trimStart);
   const trimEnd = parseTimecodeToSeconds(item.trimEnd);
@@ -1642,6 +1658,7 @@ export async function processAudioJobLocally(item) {
     normalize: Boolean(item.audioNormalize),
     gainDb: Number(item.audioGainDb) || 0,
     fadeSec: Number(item.audioFade) || 0,
+    onProgress,
   });
 
   const stem = item.name.replace(/\.[^.]+$/, "");
@@ -1897,6 +1914,7 @@ export async function compressVideoLocallyWebm(file, options = {}, onProgress = 
     });
 
     const plan = computeLocalVideoEncodePlan(video.videoWidth, video.videoHeight, video.duration || 0, options);
+    onProgress?.(6, "影片已載入，啟動瀏覽器即時編修壓縮…");
 
     canvas = document.createElement("canvas");
     canvas.width = plan.width;
@@ -3646,9 +3664,13 @@ export async function compressOoxmlArchiveBytes(archiveBytes, presetKey = "balan
   return { outBytes: repacked, mediaCompressed, keptOriginal: false };
 }
 
-export async function processTextDocumentLocally(item, caps = {}) {
+export async function processTextDocumentLocally(item, caps = {}, onProgress = null) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
+  onProgress?.(15, "正在讀取文件緩衝區…");
+  await _yieldUiTick();
   const rawBytes = new Uint8Array(await item.file.arrayBuffer());
+  onProgress?.(45, "正在瀏覽器本地解析與處理文件…");
+  await _yieldUiTick();
 
   // 優先處理純瀏覽器 DOCX / PPTX 內嵌媒體智慧壓縮（0% VPS 算力，失敗自動退回伺服器）
   if (item.action === "compress" && (item.normExt === "docx" || item.normExt === "pptx") && targetExt === item.normExt) {
@@ -4092,6 +4114,10 @@ export async function createVideoStoryboardLocally(file, options = {}) {
     const stamps = computeStoryboardTimestamps(dur, count, options.startSec || 0, options.endSec || 0);
     for (let i = 0; i < stamps.length; i++) {
       await _seekVideoSafe(video, stamps[i]);
+      options.onProgress?.(
+        Math.min(92, Math.max(10, Math.round(((i + 1) / stamps.length) * 90))),
+        `正在擷取第 ${i + 1} / ${stamps.length} 格分鏡…`
+      );
 
       const r = Math.floor(i / cols);
       const c = i % cols;
@@ -4247,13 +4273,22 @@ export async function createVideoGifLocally(file, options = {}) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
     const frames = [];
-    for (const ts of sched.timestamps) {
+    for (let fi = 0; fi < sched.timestamps.length; fi++) {
+      const ts = sched.timestamps[fi];
       await _seekVideoSafe(video, ts);
       _drawVideoFrameWithPlan(ctx, video, plan, 0, 0, plan.outWidth, plan.outHeight, stageCanvas);
       const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, plan.outWidth, plan.outHeight).data);
       frames.push({ rgba, delayMs: sched.delayMs });
+      if (fi % 2 === 0 || fi === sched.timestamps.length - 1) {
+        options.onProgress?.(
+          Math.min(86, Math.max(8, Math.round(((fi + 1) / sched.timestamps.length) * 85))),
+          `正在擷取動態幀 ${fi + 1} / ${sched.timestamps.length}…`
+        );
+      }
     }
 
+    options.onProgress?.(92, "正在以純 JS LZW 編碼動態 GIF…");
+    await _yieldUiTick();
     const blob = encodeFn(frames, {
       width: plan.outWidth,
       height: plan.outHeight,
