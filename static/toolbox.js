@@ -40,7 +40,7 @@ import {
   renderImageToCanvas,
   renderSvgFileToCanvas,
 } from "./local-engines.js?v=35";
-import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
+import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=3";
 import {
   UNIT_GROUPS,
   addBusinessDays,

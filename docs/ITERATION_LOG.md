@@ -2215,3 +2215,13 @@
   2. **瀏覽器免上傳 ZIP 萬筆目錄防凍結上限（`static/zip-reader.js?v=3`, `static/local-engines.js?v=35`, `static/toolbox.js?v=61`, `static/app.js?v=89`, `static/index.html`, `static/sw.js` → `litebox-shell-v95`）**：`inspectZipArchive()` 新增 `MAX_INSPECT_ENTRIES = 10000` 上限與 `truncated`/`totalEntriesDeclared` 標記，避免萬筆空項目惡意 ZIP 卡死瀏覽器頁籤。
   3. **自動化驗證（`tests/test_stage144_omml_recursion_and_zip_entry_cap.py`）**：實測 `\sum` × 1500、非法 XML 1.0 字元與 `\left\x00`/`\right\uffff`，並以 JSC 搭配 Python `zipfile` 驗證目錄上限截斷。
 - **驗證結果**：26/26 測試通過（2.97s）。
+
+## Stage 145 — 純 JS 離線 QR SVG 水平連程合併精簡 50%、`NaN` 防呆與 CSS／HTML／CSP 設計系統永久守護
+- **備份分支**：`backup/stage-145-qr-runlength-svg-and-design-tokens`
+- **目標**：最佳化離線 QR Code SVG 匯出結構（消除相鄰模組子像素白縫並大幅縮減檔案大小）、補強 `quietZone`/`pixelSize` 數值與色彩防呆，並將 CSS 變數零懸空、HTML 唯一 ID 與零行內腳本（CSP `script-src 'self'`）納入永久自動化防線。
+- **核心改動**：
+  1. **QR Code 水平連程合併與參數防呆（`static/qr.js?v=3`, `static/toolbox.js?v=62`, `static/app.js?v=90`, `static/index.html`, `static/sw.js` → `litebox-shell-v96`）**：
+     - `renderQrToSvg()` 將每列連續深色模組壓併為單一 `<rect width="runLen" height="1"/>`，節點數與 SVG 體積大幅縮減且逐像素與原矩陣 100% 等價；
+     - `renderQrToSvg()` 與 `renderQrToCanvas()` 同步補上 `Number.isFinite` 靜默邊距／畫布尺寸防呆與 `safeSvgColor()` 色彩白名單。
+  2. **設計系統與 CSP 永久守護（`tests/test_stage145_qr_runlength_svg_and_design_tokens.py`）**：JSC 逐像素驗證連程合併 SVG 與 `NaN`/負數邊界，並永久驗證全部 24 項 CSS 自訂變數零懸空、326 個 HTML ID 零重複及兩頁 HTML 零行內 `<script>`。
+- **驗證結果**：23/23 測試通過（0.66s）。

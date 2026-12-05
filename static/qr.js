@@ -433,13 +433,21 @@ export function encodeQrMatrix(text) {
 export function renderQrToSvg(qr, quietZone = 4, fg = "#0f172a", bg = "#ffffff") {
   const safeFg = safeSvgColor(fg, "#0f172a");
   const safeBg = safeSvgColor(bg, "#ffffff");
-  const dim = qr.size + quietZone * 2;
+  const qz = Number.isFinite(Number(quietZone)) ? Math.max(0, Math.min(16, Math.round(Number(quietZone)))) : 4;
+  const dim = qr.size + qz * 2;
   const rects = [];
+  // 水平連程合併相鄰深色格為單一 <rect width="run">，精簡 ~50% SVG 體積並消除相鄰模組子像素白縫
   for (let r = 0; r < qr.size; r++) {
-    for (let c = 0; c < qr.size; c++) {
-      if (qr.modules[r][c]) {
-        rects.push(`<rect x="${c + quietZone}" y="${r + quietZone}" width="1" height="1"/>`);
+    const row = qr.modules[r];
+    let c = 0;
+    while (c < qr.size) {
+      if (!row[c]) {
+        c++;
+        continue;
       }
+      const start = c;
+      while (c < qr.size && row[c]) c++;
+      rects.push(`<rect x="${start + qz}" y="${r + qz}" width="${c - start}" height="1"/>`);
     }
   }
   return (
@@ -450,20 +458,24 @@ export function renderQrToSvg(qr, quietZone = 4, fg = "#0f172a", bg = "#ffffff")
 }
 
 export function renderQrToCanvas(qr, pixelSize = 320, quietZone = 4, fg = "#0f172a", bg = "#ffffff") {
-  const dim = qr.size + quietZone * 2;
-  const cell = Math.max(4, Math.floor(pixelSize / dim));
+  const safeFg = safeSvgColor(fg, "#0f172a");
+  const safeBg = safeSvgColor(bg, "#ffffff");
+  const qz = Number.isFinite(Number(quietZone)) ? Math.max(0, Math.min(16, Math.round(Number(quietZone)))) : 4;
+  const px = Number.isFinite(Number(pixelSize)) && Number(pixelSize) > 0 ? Math.min(2048, Number(pixelSize)) : 320;
+  const dim = qr.size + qz * 2;
+  const cell = Math.max(4, Math.floor(px / dim));
   const total = cell * dim;
   const canvas = document.createElement("canvas");
   canvas.width = total;
   canvas.height = total;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = bg;
+  ctx.fillStyle = safeBg;
   ctx.fillRect(0, 0, total, total);
-  ctx.fillStyle = fg;
+  ctx.fillStyle = safeFg;
   for (let r = 0; r < qr.size; r++) {
     for (let c = 0; c < qr.size; c++) {
       if (qr.modules[r][c]) {
-        ctx.fillRect((c + quietZone) * cell, (r + quietZone) * cell, cell, cell);
+        ctx.fillRect((c + qz) * cell, (r + qz) * cell, cell, cell);
       }
     }
   }
