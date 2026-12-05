@@ -47,15 +47,33 @@ def _build_ocr_engine() -> Any:
 
 
 def _preprocess_for_ocr(pil_img: Any) -> Any:
-    """輕微強化對比與筆畫銳利度，提升繁體中文密集筆畫與細小數學符號的辨識準確率。"""
+    """輕微強化對比與筆畫銳利度，提升繁體中文密集筆畫與細小數學符號的辨識準確率，並即時釋放中繼 PIL 緩衝區。"""
     import numpy as np
     from PIL import ImageEnhance, ImageFilter
 
     rgb = pil_img.convert("RGB") if pil_img.mode != "RGB" else pil_img
-    # 輕量銳化與對比微調（不破壞灰階細節）
-    sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.8, percent=120, threshold=3))
-    enhanced = ImageEnhance.Contrast(sharp).enhance(1.12)
-    return np.asarray(enhanced)
+    sharp = None
+    enhanced = None
+    try:
+        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.8, percent=120, threshold=3))
+        enhanced = ImageEnhance.Contrast(sharp).enhance(1.12)
+        return np.array(enhanced, copy=True)
+    finally:
+        if enhanced is not None:
+            try:
+                enhanced.close()
+            except Exception:
+                pass
+        if sharp is not None:
+            try:
+                sharp.close()
+            except Exception:
+                pass
+        if rgb is not pil_img:
+            try:
+                rgb.close()
+            except Exception:
+                pass
 
 
 def compute_safe_ocr_dpi(page_width_pt: float, page_height_pt: float, target_dpi: int) -> int:
@@ -74,17 +92,44 @@ def compute_safe_ocr_dpi(page_width_pt: float, page_height_pt: float, target_dpi
     return max(72, int(dpi * scale))
 
 
+def compute_safe_ocr_matrix_scale(page_width_pt: float, page_height_pt: float, target_dpi: int) -> float:
+    """計算實際給 PyMuPDF Matrix 使用的安全縮放倍率，即使面對超巨幅工程圖（如 8500×5670 pt）也嚴守 ≤2800px 與 ≤6MP。"""
+    w_pt = max(1.0, float(page_width_pt or 595.0))
+    h_pt = max(1.0, float(page_height_pt or 842.0))
+    dpi = max(72, min(260, int(target_dpi)))
+    zoom = dpi / 72.0
+    w_px = w_pt * zoom
+    h_px = h_pt * zoom
+    if max(w_px, h_px) > _MAX_OCR_EDGE_PX:
+        zoom *= _MAX_OCR_EDGE_PX / max(w_px, h_px)
+        w_px = w_pt * zoom
+        h_px = h_pt * zoom
+    if w_px * h_px > _MAX_OCR_PIXELS:
+        zoom *= (_MAX_OCR_PIXELS / max(1.0, w_px * h_px)) ** 0.5
+    return max(0.05, zoom)
+
+
 def _ocr_page_items(engine: Any, page: Any, dpi: int) -> dict[str, Any]:
     import numpy as np
+    import pymupdf
     from PIL import Image
 
-    safe_dpi = compute_safe_ocr_dpi(page.rect.width, page.rect.height, dpi)
-    pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
+    if page.rect.width <= 0 or page.rect.height <= 0:
+        return {"width": 0, "height": 0, "items": []}
+
+    zoom = compute_safe_ocr_matrix_scale(page.rect.width, page.rect.height, dpi)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    pil_img = None
     try:
         pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         arr = _preprocess_for_ocr(pil_img)
         w, h = pix.width, pix.height
     finally:
+        if pil_img is not None:
+            try:
+                pil_img.close()
+            except Exception:
+                pass
         pix = None
 
     res = engine(arr)
@@ -129,7 +174,11 @@ def run_cli(argv: list[str]) -> int:
     pdf_path = Path(argv[1])
     pages_csv = argv[2].strip()
     out_json = Path(argv[3])
-    dpi = max(140, min(260, int(argv[4]))) if len(argv) >= 5 else 210
+    try:
+        raw_dpi = int(argv[4]) if len(argv) >= 5 else 210
+    except ValueError:
+        raw_dpi = 210
+    dpi = max(140, min(260, raw_dpi))
 
     page_indices = [int(p) for p in pages_csv.split(",") if p.strip().isdigit()]
     engine = _build_ocr_engine()

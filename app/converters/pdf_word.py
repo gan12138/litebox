@@ -334,15 +334,21 @@ def _run_ocr_subprocess(
                 continue
     except Exception:
         _kill_ocr_proc_group(proc)
+        out_json.unlink(missing_ok=True)
         raise
     finally:
         if job is not None:
             job.unregister_process(proc)
 
     try:
+        if proc.returncode in (-9, 137):
+            raise RuntimeError(
+                "離線 OCR 子行程因伺服器記憶體不足（OOM）遭作業系統中止，建議先將 PDF 拆分為較少頁數再試，或改用 AI 視覺模型。"
+            )
         if proc.returncode != 0 or not out_json.is_file():
             err_lines = (stderr_txt or stdout_txt or "").strip().splitlines()
             tail = err_lines[-1] if err_lines else "OCR 子行程執行失敗"
+            tail = re.sub(r"/(?:app|Users|home|tmp|var|private)/[^\s'\":]+", "[path]", tail)[:180]
             raise RuntimeError(f"OCR 辨識失敗：{tail}")
 
         payload = json.loads(out_json.read_text(encoding="utf-8"))

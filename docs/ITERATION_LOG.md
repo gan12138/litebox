@@ -1842,3 +1842,16 @@
   3. **主工作臺分流與快取同步（`static/app.js`, `static/toolbox.js`, `static/index.html`, `static/sw.js`）**：解除 `canRunInBrowser()` 對空間編修／倍速／目標 MB 的封鎖並移除多餘變數，升級至 `litebox-shell-v81`（`app.js?v=77`, `local-engines.js?v=29`, `toolbox.js?v=50`）。
   4. **自動化驗證（`tests/test_stage112_client_video_editor_offload.py`）**：於 JSC 驗證 5 分鐘長片截 20 秒＋2× 加速＋90° 旋轉＋9:16 裁切偶數對齊與目標 MB 碼率計算，並靜態驗證所有資源釋放與逾時守衛。
 - **驗證結果**：19/19 測試通過（0.77s）。
+
+## Stage 113 — OCR 隔離工作器、PDF→Word 與 HTML→DOCX 1C1G 韌性硬化：巨幅工程圖矩陣上限、OOM 訊號友善回報與非有限 CSS 防溢位
+- **備份分支**：`backup/stage-113-ocr-math-html-docx-hardening`
+- **目標**：針對 1C1G VPS 最容易觸發 OOM 的離線 OCR 光柵化、子行程訊號處理與 AI HTML→Word 重建路徑進行深度邊界加固。
+- **核心改動**：
+  1. **巨幅工程圖 OCR 矩陣上限與即時緩衝區釋放（`app/converters/ocr_worker.py`）**：
+     - 新增 `compute_safe_ocr_matrix_scale()` 並改以 `pymupdf.Matrix(zoom, zoom)` 光柵化，即便遇到 `8500×5670 pt`（3 公尺寬）超巨幅工程圖仍嚴格保證單頁 `≤ 2800px` 且 `≤ 6 MP`（保留 `compute_safe_ocr_dpi()` 完全向後相容）。
+     - 在 `_preprocess_for_ocr()` 與 `_ocr_page_items()` 的 `finally` 中立即關閉中繼 PIL 影像並回傳獨立 numpy 拷貝，並對無效 DPI 參數與 `0×0` 空頁加上防呆；維持頂層 100% 延遲匯入。
+  2. **OCR 子行程 OOM 訊號辨識、路徑脫敏與全路徑暫存回收（`app/converters/pdf_word.py`）**：
+     - 偵測子行程退出碼 `-9`/`137`（Linux OOM Killer）時輸出繁體中文記憶體處理指引；其餘錯誤皆遮蔽 `/app|/Users|/home|/tmp` 等內部路徑，且於異常路徑立即清理 `_ocr_result.json`。
+  3. **非有限 CSS 數值防溢位（`app/converters/html_docx.py`）**：`_parse_css_pt()` 與 `_parse_css_pct()` 加入 `math.isfinite()` 與 `abs(val) <= 10000` 守衛，杜絕超大 CSS 長度引發 `OverflowError`。
+  4. **自動化驗證（`tests/test_stage113_ocr_math_and_html_docx_hardening.py`）**：驗證 3 公尺藍圖 OCR 像素不超標、`ocr_worker` 延遲匯入不變量、OOM `-9` 友善訊息與路徑遮蔽、畸形 CSS／超大 `colspan`/`rowspan`／45 層巢狀 LaTeX 皆可產出合法 `.docx`。
+- **驗證結果**：16/16 測試通過（1.87s）。

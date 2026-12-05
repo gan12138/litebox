@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -158,7 +159,12 @@ def _parse_css_pt(raw: str | None) -> float | None:
     m = _CSS_LEN_RE.search(raw)
     if not m:
         return None
-    val = float(m.group(1))
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    if not math.isfinite(val) or abs(val) > 10_000.0:
+        return None
     unit = m.group(2).lower()
     if unit == "pt":
         return val
@@ -181,7 +187,13 @@ def _parse_css_pct(raw: str | None) -> float | None:
     m = _CSS_PCT_RE.search(raw)
     if not m:
         return None
-    return max(1.0, min(100.0, float(m.group(1))))
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    return max(1.0, min(100.0, val))
 
 
 def _parse_hex_color(raw: str | None) -> str | None:
