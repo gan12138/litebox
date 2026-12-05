@@ -9,6 +9,7 @@ import {
   detectClientCapabilities,
   extractOfficeMediaToZipLocally,
   getLocalSavings,
+  inspectPdfFileLocally,
   parseClientTimecodeSec,
   probeMediaInBrowser,
   processAudioJobLocally,
@@ -17,7 +18,7 @@ import {
   recordLocalSavings,
   resetLocalSavings,
   shouldRunImageToDocxLocally,
-} from "./local-engines.js?v=31";
+} from "./local-engines.js?v=32";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -1218,7 +1219,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=54");
+        const mod = await import("./toolbox.js?v=55");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -2889,13 +2890,39 @@ async function runPdfQuickInspect(file) {
     bar.classList.add("hidden");
     return;
   }
+  bar.textContent = `正在於瀏覽器本地快速檢視 ${file.name} 結構（零上傳）…`;
+  bar.classList.remove("hidden");
+
+  // 優先於瀏覽器端進行零上傳、零 VPS 算力的 PDF 結構即時體檢（離線亦可用！）
+  try {
+    const localInfo = await inspectPdfFileLocally(file);
+    if (localInfo.confident) {
+      if (localInfo.needs_pass) {
+        bar.textContent = `PDF 本地體檢（0% VPS・零上傳）：${file.name} 已受密碼保護（請選擇「解除密碼」或在對應工具輸入密碼）。`;
+        return;
+      }
+      const parts = [
+        `共 ${localInfo.page_count} 頁`,
+        localInfo.paper_size || "",
+        localInfo.pdf_version ? `PDF ${localInfo.pdf_version}` : "",
+        localInfo.has_text_layer ? "含文字字型層" : "掃描圖片型 PDF",
+      ];
+      if (localInfo.has_bookmarks) parts.push("含書籤目錄");
+      if (localInfo.has_forms) parts.push("含互動表單");
+      if (localInfo.has_images) parts.push("含內嵌影像");
+      bar.textContent = `PDF 本地即時體檢（0% VPS・零上傳）：${parts.filter(Boolean).join(" · ")}`;
+      return;
+    }
+  } catch {
+    // 本地解析失敗時退回伺服器檢視
+  }
+
   if (navigator.onLine === false) {
     bar.textContent = "目前為離線狀態：PDF 結構體檢需連線伺服器，可改用本地零算力百寶箱。";
     bar.classList.remove("hidden");
     return;
   }
-  bar.textContent = `正在快速檢視 ${file.name} 結構（零配額）…`;
-  bar.classList.remove("hidden");
+  bar.textContent = `正在由伺服器深度檢視 ${file.name} 結構（零配額）…`;
   try {
     const fd = new FormData();
     fd.append("file", file);
@@ -3211,10 +3238,11 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
   const runBtn = $("#pt-run-btn");
   runBtn.disabled = true;
 
-  // 若為多圖合 PDF 且全部為瀏覽器原生支援照片，直接於本地零上傳合成！
+  // 若為多圖合 PDF 且全部為瀏覽器原生支援照片（或含 SVG 需沙箱安全渲染），直接於本地零上傳合成！
+  const hasSvgImg = state.pdfFiles.some((f) => getExt(f.name) === "svg");
   const allLocalImg =
     tool === "images_to_pdf" &&
-    $("#opt-local-image")?.checked &&
+    ($("#opt-local-image")?.checked || hasSvgImg) &&
     state.pdfFiles.every((f) => BROWSER_DEC_IMG_EXTS.has(getExt(f.name)));
 
   if (allLocalImg) {

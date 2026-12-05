@@ -1975,3 +1975,16 @@
   3. **佇列清理與路徑安全強化（`app/queue_manager.py`）**：`purge_for_owner()` 補齊 `job.scrub_secrets()` 與 `expires_at = 0.0`；`_prune_old_metadata()` 逾期轉狀態時同步歸零 `expires_at`；完成後刪除原始上傳檔時改採 `resolve()` 安全比對防符號連結誤刪。
   4. **自動化驗證（`tests/test_stage123_zero_import_caps_and_proxy_auth.py`）**：獨立子行程實測 `/api/info` 零重型模組載入、TTL 快取與防竄改測試、反代標頭與公網防偽測試、以及 `purge_for_owner` 機密抹除隔離測試。
 - **驗證結果**：13/13 測試通過（2.61s）。
+
+## Stage 124 — 瀏覽器端零上傳 PDF 結構即時體檢引擎、多圖合 PDF 支援 SVG 與 Web Audio 記憶體釋放
+- **備份分支**：`backup/stage-124-client-pdf-inspect-and-media-fixes`
+- **目標**：將 PDF 工具箱選檔即自動觸發的「PDF 結構體檢」由整檔上傳至 VPS 下放至瀏覽器本地零上傳解析，並修復多圖合 PDF 遇到 `.svg` 崩潰與音訊轉 WAV 殘留解碼緩衝區的問題。
+- **核心改動**：
+  1. **純 JS 零上傳 PDF 結構即時體檢（`static/local-engines.js?v=32`, `static/app.js?v=83`）**：
+     - 新增 `inspectPdfBytesLocally()` 與切片式 `inspectPdfFileLocally()`（大檔僅讀頭尾各 1.5 MB 防爆行動端 RAM），於毫秒內辨識 PDF 版本、密碼加密（`/Encrypt`）、根樹總頁數（`/Type /Pages /Count`）、紙張規格（A4/A3/A5/Letter 直橫向與自訂 mm）、文字字型層、書籤目錄、互動表單與內嵌影像，完全不消耗 VPS CPU／頻寬且離線可用。
+     - 若遇高度壓縮 PDF 1.5+ `ObjStm` 無法在明文判讀頁數時，誠實回傳 `confident: false` 並於連線狀態無縫退回 `/api/pdf-tools/inspect`。
+  2. **多圖合 PDF 支援 SVG 與沙箱強制分流（`static/local-engines.js?v=32`, `static/app.js?v=83`）**：
+     - `buildImagesPdfBlob()` 改經 `renderImageToCanvas(entry.file, { maxDim, fillWhite: true })`，解決傳入 `.svg` 時直接呼叫 `createImageBitmap` 拋出 `InvalidStateError` 的崩潰，同時保留 EXIF 自動擺正、白底去透明與 16MP 安全上限；`images_to_pdf` 若包含 `.svg` 亦強制於瀏覽器本地沙箱完成。
+  3. **Web Audio 記憶體釋放與 `MM:SS` 時間碼相容（`static/local-engines.js?v=32`）**：`processAudioToWavLocally()` 不再回傳全站無人取用的大型未壓縮 `decodedBuffer`（立即回收數十 MB Float32 PCM），並支援直接傳入 `"01:15"` 等時間碼字串。
+  4. **快取同步與跨引擎實測（`static/toolbox.js?v=55`, `static/index.html`, `static/sw.js` → `litebox-shell-v88`, `tests/test_stage124_client_pdf_inspect_and_media_fixes.py`）**：以 PyMuPDF 產生真實多頁 A4 直／橫向、Letter、書籤與 AES-256 加密 PDF 送入 JSC 驗證 100% 吻合。
+- **驗證結果**：21/21 測試通過（0.97s）。

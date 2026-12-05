@@ -309,22 +309,10 @@ export async function buildImagesPdfBlob(imageEntries, options = {}) {
       let canvas = entry.canvas;
       let ownedCanvas = false;
       if (!canvas && entry.file) {
-        const bmp = await decodeImageBitmapSafe(entry.file);
-        try {
-          const clamped = clampCanvasDimensions(bmp.width, bmp.height, maxDim);
-          const w = clamped.width;
-          const h = clamped.height;
-          canvas = document.createElement("canvas");
-          ownedCanvas = true;
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(bmp, 0, 0, w, h);
-        } finally {
-          bmp.close();
-        }
+        // 統一改由 renderImageToCanvas 解碼，同時相容 SVG 向量轉圖、EXIF 自動擺正、白底去透明與 16MP 安全上限
+        const rendered = await renderImageToCanvas(entry.file, { maxDim, fillWhite: true });
+        canvas = rendered.canvas;
+        ownedCanvas = true;
       }
       if (!canvas) continue;
       pxW = canvas.width;
@@ -1422,8 +1410,15 @@ export async function processAudioToWavLocally(file, options = {}) {
   }
 
   const totalDur = decoded.duration;
-  let startSec = Math.max(0, Math.min(totalDur, Number(options.trimStart) || 0));
-  const rawEnd = options.trimEnd != null && options.trimEnd !== "" ? Number(options.trimEnd) : totalDur;
+  const parsedStart =
+    typeof options.trimStart === "string" ? parseTimecodeToSeconds(options.trimStart) : Number(options.trimStart);
+  let startSec = Math.max(0, Math.min(totalDur, Number.isFinite(parsedStart) ? parsedStart : 0));
+  const rawEnd =
+    options.trimEnd != null && options.trimEnd !== ""
+      ? typeof options.trimEnd === "string"
+        ? parseTimecodeToSeconds(options.trimEnd)
+        : Number(options.trimEnd)
+      : totalDur;
   let endSec = Math.max(startSec + 0.05, Math.min(totalDur, Number.isFinite(rawEnd) ? rawEnd : totalDur));
 
   if (options.trimSilence) {
@@ -1491,8 +1486,136 @@ export async function processAudioToWavLocally(file, options = {}) {
     origDuration: totalDur,
     sampleRate: targetRate,
     channels: targetChannels,
-    decodedBuffer: decoded,
   };
+}
+
+function _latin1FromBytes(u8) {
+  let out = "";
+  const chunk = 16384;
+  for (let i = 0; i < u8.length; i += chunk) {
+    const sub = u8.subarray(i, Math.min(u8.length, i + chunk));
+    out += String.fromCharCode.apply(null, sub);
+  }
+  return out;
+}
+
+function _classifyPaperSizeMm(wMm, hMm) {
+  const near = (a, b, tol) => Math.abs(a - b) <= tol;
+  if (near(wMm, 210, 6) && near(hMm, 297, 6)) return "A4 直向";
+  if (near(wMm, 297, 6) && near(hMm, 210, 6)) return "A4 橫向";
+  if (near(wMm, 297, 8) && near(hMm, 420, 8)) return "A3 直向";
+  if (near(wMm, 420, 8) && near(hMm, 297, 8)) return "A3 橫向";
+  if (near(wMm, 148, 5) && near(hMm, 210, 5)) return "A5 直向";
+  if (near(wMm, 210, 5) && near(hMm, 148, 5)) return "A5 橫向";
+  if (near(wMm, 216, 6) && near(hMm, 279, 6)) return "Letter 直向";
+  if (near(wMm, 279, 6) && near(hMm, 216, 6)) return "Letter 橫向";
+  return `${wMm}×${hMm} mm`;
+}
+
+/**
+ * 純 JS 瀏覽器端 PDF 結構即時快速體檢（0% VPS 算力、零上傳、完全離線可用）。
+ * 解析 PDF 版本、密碼加密標記（/Encrypt）、總頁數（/Type /Pages /Count）、紙張尺寸（/MediaBox）與書籤／表單／影像結構。
+ * 若遇高度壓縮之 PDF 1.5+ ObjStm 無法於明文精確判讀頁數，回傳 confident: false 讓前端自動改走伺服器檢視。
+ */
+export function inspectPdfBytesLocally(rawBytes) {
+  const u8 = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes || 0);
+  if (u8.byteLength < 8) {
+    return { valid: false, confident: false };
+  }
+  const headSlice = u8.subarray(0, Math.min(u8.byteLength, 1024));
+  const headText = _latin1FromBytes(headSlice);
+  const verMatch = headText.match(/%PDF-(\d+\.\d+)/);
+  if (!verMatch) {
+    return { valid: false, confident: false };
+  }
+  const pdfVersion = verMatch[1];
+
+  // 大檔僅掃描頭尾各 1.5 MB（涵蓋 PDF 標頭、Pages 根節點與 trailer），避免吃爆行動裝置記憶體
+  const MAX_SIDE = 1536 * 1024;
+  let text = "";
+  if (u8.byteLength <= MAX_SIDE * 2) {
+    text = _latin1FromBytes(u8);
+  } else {
+    text =
+      _latin1FromBytes(u8.subarray(0, MAX_SIDE)) +
+      "\n" +
+      _latin1FromBytes(u8.subarray(u8.byteLength - MAX_SIDE));
+  }
+
+  const needsPass = /\/Encrypt\s*(?:<<|\d+\s+\d+\s+R)/.test(text);
+  const hasObjStm = /\/Type\s*\/ObjStm\b/.test(text);
+
+  // 解析 /Type /Pages 根樹的 /Count（取最大 /Count 即為全份文件總頁數，容許鍵值先後任意排列）
+  let pagesTreeCount = 0;
+  const pagesDictRe = /<<[\s\S]{0,600}?\/Type\s*\/Pages\b[\s\S]{0,600}?>>/g;
+  let m;
+  while ((m = pagesDictRe.exec(text)) !== null) {
+    const cm = m[0].match(/\/Count\s+(\d+)/);
+    if (cm) {
+      const n = Number(cm[1]);
+      if (Number.isFinite(n) && n > pagesTreeCount && n <= 100000) {
+        pagesTreeCount = n;
+      }
+    }
+  }
+  // 補充比對 /Type /Page 葉節點數（排除 /Pages）
+  let leafPageCount = 0;
+  if (pagesTreeCount === 0) {
+    const leafMatches = text.match(/\/Type\s*\/Page(?![a-zA-Z0-9])/g);
+    leafPageCount = leafMatches ? leafMatches.length : 0;
+  }
+  const pageCount = pagesTreeCount > 0 ? pagesTreeCount : leafPageCount;
+
+  // 解析第一組有效 /MediaBox 判定紙張規格
+  let paperSize = "";
+  const mbMatch = text.match(
+    /\/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]/
+  );
+  if (mbMatch) {
+    const wPt = Math.abs(Number(mbMatch[3]) - Number(mbMatch[1]));
+    const hPt = Math.abs(Number(mbMatch[4]) - Number(mbMatch[2]));
+    if (wPt > 10 && hPt > 10 && wPt < 50000 && hPt < 50000) {
+      paperSize = _classifyPaperSizeMm(Math.round((wPt * 25.4) / 72), Math.round((hPt * 25.4) / 72));
+    }
+  }
+
+  const hasTextLayer = /\/Type\s*\/Font\b|\/BaseFont\b/.test(text);
+  const hasImages = /\/Subtype\s*\/Image\b/.test(text);
+  const hasBookmarks = /\/Outlines\s+\d+\s+\d+\s+R|\/Type\s*\/Outlines\b/.test(text);
+  const hasForms = /\/AcroForm\b/.test(text);
+
+  const confident = needsPass || (pageCount > 0 && (!hasObjStm || pagesTreeCount > 0));
+  return {
+    valid: true,
+    confident,
+    pdf_version: pdfVersion,
+    needs_pass: needsPass,
+    page_count: pageCount,
+    paper_size: paperSize,
+    has_text_layer: hasTextLayer,
+    has_images: hasImages,
+    has_bookmarks: hasBookmarks,
+    has_forms: hasForms,
+    has_objstm: hasObjStm,
+  };
+}
+
+/** 對瀏覽器 File 物件執行切片式本地 PDF 快速體檢（大檔亦僅讀取頭尾 ≤ 3 MB，0% VPS 流量）。 */
+export async function inspectPdfFileLocally(file) {
+  if (!file) return { valid: false, confident: false };
+  const MAX_SIDE = 1536 * 1024;
+  if (file.size <= MAX_SIDE * 2) {
+    const ab = await file.arrayBuffer();
+    return inspectPdfBytesLocally(new Uint8Array(ab));
+  }
+  const [headBuf, tailBuf] = await Promise.all([
+    file.slice(0, MAX_SIDE).arrayBuffer(),
+    file.slice(Math.max(0, file.size - MAX_SIDE)).arrayBuffer(),
+  ]);
+  const combined = new Uint8Array(headBuf.byteLength + tailBuf.byteLength);
+  combined.set(new Uint8Array(headBuf), 0);
+  combined.set(new Uint8Array(tailBuf), headBuf.byteLength);
+  return inspectPdfBytesLocally(combined);
 }
 
 export function parseTimecodeToSeconds(raw) {
