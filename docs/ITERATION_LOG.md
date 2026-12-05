@@ -2073,3 +2073,14 @@
   3. **HTML 壓縮器動態防碰撞哨兵（`static/local-engines.js?v=33`）**：`minifyHtmlSafe()` 動態避讓原文內容，杜絕私用區或字面哨兵字串被誤替換。
   4. **快取同步與跨引擎驗證（`static/app.js?v=86`, `static/toolbox.js?v=58`, `static/index.html`, `static/sw.js` → `litebox-shell-v92`, `tests/test_stage132_vault_and_ooxml_xml10_hardening.py`）**：以 JSC 搭配 Python `python-docx` 與 `zipfile` 交叉驗證。
 - **驗證結果**：21/21 測試通過（1.12s）。
+
+## Stage 133 — 離線百寶箱深層連結 0ms 秒開、PDF `⌘/Ctrl+Enter` 送出、100 工具搜尋文案統一與 GIF 編碼 `NaN` 防呆
+- **備份分支**：`backup/stage-133-offline-deeplink-shortcuts-and-gif-guard`
+- **目標**：讓離線或弱網開啟 `/?tab=toolbox&tool=...` 零算力直達連結無須等待 `/api/info` 逾時即刻秒開，補齊 PDF 工具箱快捷送出與彈窗防誤觸，同步更新 100 項工具搜尋提示文案並加固 GIF89a 編碼參數邊界。
+- **核心改動**：
+  1. **離線零延遲百寶箱深層連結（`static/app.js?v=87`）**：若網址直指 `tab=toolbox`，不等 `bootWorkbench()` 網路請求完成即於 0ms 展開目標離線工具；同時在背景非同步啟動系統狀態同步。
+  2. **鍵盤快捷鍵與彈窗防誤觸（`static/app.js?v=87`, `static/index.html`）**：
+     - `Ctrl / ⌘ + Enter` 新增對「PDF 瑞士刀」分頁的即時送出支援；單鍵快捷鍵（`1–7`、`O`、`D`、`?`）於 `contentEditable` 或任何彈窗（登入／帳號／AI／⌘K）開啟時自動略過防誤觸背景。
+     - 將 `static/index.html` 3 處舊版「60+ 工具」全面更新為「100+ 項工具」，並新增永久自動化測試驗證 60 項本地百寶箱與 `CMDK_LOCAL_TOOLS` 100% 一致、40 項 PDF 瑞士刀完全對齊。
+  3. **GIF89a 編碼器 `NaN` 防呆（`static/gif-encoder.js?v=3`, `static/toolbox.js?v=59`, `static/sw.js` → `litebox-shell-v93`）**：`encodeFramesToGifBytes()` 對 `options.delayMs`、`options.loop` 與 `frame.delayMs` 套用 `Number.isFinite` 保護，並透過 JSC＋Pillow 交叉解碼驗證 2 幀動態 GIF 輸出。
+- **驗證結果**：20/20 測試通過（1.04s）。

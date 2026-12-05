@@ -219,8 +219,10 @@ export function encodeFramesToGifBytes(frames, options = {}) {
   }
   const width = Math.max(1, Math.min(4096, Math.round(options.width || 0)));
   const height = Math.max(1, Math.min(4096, Math.round(options.height || 0)));
-  const defaultDelayMs = Math.max(20, Math.min(10000, Number(options.delayMs) || 250));
-  const loop = Math.max(0, Math.min(65535, Number(options.loop ?? 0)));
+  const rawDelay = Number(options.delayMs);
+  const defaultDelayMs = Math.max(20, Math.min(10000, Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 250));
+  const rawLoop = Number(options.loop ?? 0);
+  const loop = Math.max(0, Math.min(65535, Number.isFinite(rawLoop) ? Math.round(rawLoop) : 0));
   const dither = options.dither !== false;
 
   const chunks = [];
@@ -255,7 +257,9 @@ export function encodeFramesToGifBytes(frames, options = {}) {
 
   // 4. 逐影格寫入 Graphic Control Extension + Image Descriptor + LZW Data
   for (const frame of frames) {
-    const delayCs = Math.max(2, Math.min(6000, Math.round((frame.delayMs || defaultDelayMs) / 10)));
+    const fDelay = Number(frame.delayMs);
+    const effDelayMs = Number.isFinite(fDelay) && fDelay > 0 ? fDelay : defaultDelayMs;
+    const delayCs = Math.max(2, Math.min(6000, Math.round(effDelayMs / 10)));
     chunks.push(
       new Uint8Array([
         0x21, 0xf9, 0x04,

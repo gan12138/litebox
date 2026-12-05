@@ -1,5 +1,5 @@
 // 輕匣 LiteBox v3.0 — 模組化零建置前端工作台（影片引擎 + 瀏覽器極限本地分流 + PDF 工具箱 + 本地百寶箱 + 預設 AI 視覺）
-import { encodeFramesToGifBlob } from "./gif-encoder.js?v=2";
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=3";
 import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
@@ -1220,7 +1220,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=58");
+        const mod = await import("./toolbox.js?v=59");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3835,14 +3835,29 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-    if (state.staged.length > 0 && !state.isSubmitting) {
+    if (state.mode === "pdf-tools" && state.pdfFiles.length > 0 && !$("#pt-run-btn")?.disabled) {
+      e.preventDefault();
+      $("#pt-run-btn")?.click();
+    } else if (state.staged.length > 0 && !state.isSubmitting) {
       e.preventDefault();
       $("#start-btn")?.click();
     }
     return;
   }
-  const tag = (document.activeElement?.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select" || e.metaKey || e.ctrlKey || e.altKey) return;
+  const activeEl = document.activeElement;
+  const tag = (activeEl?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || activeEl?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
+    return;
+  }
+  // 任何全螢幕彈窗開啟時不觸發背景單鍵切換分頁
+  if (
+    cmdkState.open ||
+    !$("#auth-overlay")?.classList.contains("hidden") ||
+    !$("#llm-overlay")?.classList.contains("hidden") ||
+    !$("#account-overlay")?.classList.contains("hidden")
+  ) {
+    return;
+  }
 
   if (e.key === "?") {
     e.preventDefault();
@@ -3933,4 +3948,11 @@ restoreUserPrefs();
 updateLocalSavingsBadge();
 syncPdfToolUi();
 updateAcceptAttr();
-bootWorkbench().then(applyInitialTabFromUrl);
+// 若網址深層連結直指本地零算力百寶箱，0ms 立即開啟（離線或弱網免等 /api/info 逾時）
+const initialDeepLink = parseDeepLinkTarget(window.location.search);
+if (initialDeepLink.tab === "toolbox") {
+  applyInitialTabFromUrl();
+  bootWorkbench();
+} else {
+  bootWorkbench().then(applyInitialTabFromUrl);
+}

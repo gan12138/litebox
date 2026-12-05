@@ -1,5 +1,5 @@
 // 輕匣 LiteBox — 100% 客戶端零伺服器算力百寶箱（動態延遲載入，0% VPS CPU / RAM）
-import { encodeFramesToGifBlob } from "./gif-encoder.js?v=2";
+import { encodeFramesToGifBlob } from "./gif-encoder.js?v=3";
 import {
   SOCIAL_KIT_PRESETS,
   applyGainAndFadeToChannels,
