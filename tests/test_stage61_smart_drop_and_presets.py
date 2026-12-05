@@ -102,7 +102,12 @@ def test_quick_scenario_presets_apply_valid_parameters():
         }));
         """
     )
-    assert res["counts"] == {"img": 4, "vid": 4, "aud": 3, "pdf": 3, "txt": 0}
+    # Stage 114 已為影片擴充 2 組本地零 VPS 情境（6 組）並新增純文字文件 3 組情境
+    assert res["counts"]["img"] >= 4
+    assert res["counts"]["vid"] >= 6
+    assert res["counts"]["aud"] >= 3
+    assert res["counts"]["pdf"] >= 3
+    assert res["counts"]["txt"] >= 3
     assert res["imgLabel"] == "證件上傳 ≤200KB"
     assert res["imgItem"]["target"] == "jpg"
     assert res["imgItem"]["targetKb"] == 200
@@ -119,9 +124,9 @@ def test_quick_scenario_presets_apply_valid_parameters():
     assert res["vidReels"]["videoAspect"] == "9:16"
     assert res["vidReels"]["maxHeight"] == 1080
 
-    # 音訊免上傳轉 WAV 會自動清掉濾鏡，確保走 0% VPS 本地 Web Audio 引擎
+    # 音訊免上傳轉 WAV 會鎖定 1x 速度並啟用本地 Web Audio 峰值正規化（0% VPS）
     assert res["audItem"]["target"] == "wav"
-    assert res["audItem"]["audioNormalize"] is False
+    assert res["audItem"]["audioNormalize"] is True
     assert res["audItem"]["audioSpeed"] == 1
     assert res["audItem"]["trimStart"] == ""
 

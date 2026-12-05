@@ -24,7 +24,9 @@ def test_stage120_all_backend_popen_callers_close_pipes_in_finally() -> None:
         "app/converters/pdf_word.py",
     ):
         text = (ROOT / rel).read_text(encoding="utf-8")
-        assert "for pipe in (proc.stdout, proc.stderr):" in text, f"{rel} missing pipe cleanup in finally"
+        assert 'for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):' in text, (
+            f"{rel} missing pipe cleanup in finally"
+        )
 
 
 def test_stage120_doc_run_cmd_cancels_cleanly_without_hanging(tmp_path: Path) -> None:

@@ -145,7 +145,7 @@ def _run_cmd(
         _kill_proc_group(proc)
         raise
     finally:
-        for pipe in (proc.stdout, proc.stderr):
+        for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
             if pipe is not None:
                 try:
                     pipe.close()

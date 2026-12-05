@@ -337,7 +337,7 @@ def _run_ocr_subprocess(
         out_json.unlink(missing_ok=True)
         raise
     finally:
-        for pipe in (proc.stdout, proc.stderr):
+        for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
             if pipe is not None:
                 try:
                     pipe.close()

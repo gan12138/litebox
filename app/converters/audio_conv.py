@@ -454,7 +454,7 @@ def _run_ffmpeg_with_progress(
             pass
         raise
     finally:
-        for pipe in (proc.stdout, proc.stderr):
+        for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
             if pipe is not None:
                 try:
                     pipe.close()

@@ -2034,3 +2034,11 @@
      - 為 AVIF 與 HEIC 補上 8192px 1C1G 安全邊長等比上限，防止 `libaom`/`libx265` OOM。
   3. **自動化驗證（`tests/test_stage128_media_converters_hardening.py`）**：驗證 `Inf`/`NaN` 參數、旋轉＋去白邊＋掃描增強＋目標體積／ICO／PDF 完整管線、目標體積預取消立即中止，以及 `32×9000` 超長圖轉 AVIF 自動縮放至 `≤ 8192px`。
 - **驗證結果**：14/14 測試通過（0.62s）。
+
+## Stage 129 — 363 項全站回歸檢查點與防禦式子行程管線關閉統一
+- **備份分支**：`backup/stage-129-full-363-checkpoint`
+- **目標**：在持續迭代進入最後一小時前執行全站所有 128 階段完整回歸測試，即時清除任何跨階段累積的相容性落差，並驗證 1C1G 常駐記憶體水位。
+- **核心改動**：
+  1. **四大子行程 `finally` 防禦式管線關閉（`app/converters/audio_conv.py`, `doc_conv.py`, `pdf_word.py`, `video_conv.py`）**：全面改為 `for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):`，即使遇無管線子行程或精簡 Mock 物件亦絕不拋出 `AttributeError`，並同步升級 `tests/test_stage120_deploy_and_subprocess_fd_hardening.py` 靜態守門檢查。
+  2. **情境預設回歸對齊（`tests/test_stage61_smart_drop_and_presets.py`）**：更新早期固定筆數與 `aud-wav-local` 舊斷言，吻合 Stage 114 擴充後的 6 組影片情境、3 組純文字情境與本地 Web Audio 峰值正規化能力。
+- **驗證結果**：**363/363 測試 100% 通過**（49.16s）；`litebox doctor` **8 項正常 / 0 項建議 / 0 項異常**，主行程冷啟動實測 RSS 僅 **44.2 MB**（OCR 100% 隔離未載入）。
