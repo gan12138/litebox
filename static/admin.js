@@ -23,6 +23,7 @@ const state = {
   invites: [],
   clearKeyFlag: false,
   queuePollTimer: null,
+  auditSearchTimer: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -59,6 +60,17 @@ function showToast(msg, isError = false) {
   setTimeout(() => el.remove(), 3600);
 }
 
+async function withSubmitLock(formEl, fn) {
+  const btn = formEl?.querySelector?.('button[type="submit"]');
+  if (btn?.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    await fn();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function apiFetch(url, opts = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...opts });
   const contentType = res.headers.get("content-type") || "";
@@ -77,6 +89,10 @@ function stopQueuePolling() {
   if (state.queuePollTimer) {
     clearInterval(state.queuePollTimer);
     state.queuePollTimer = null;
+  }
+  if (state.auditSearchTimer) {
+    clearTimeout(state.auditSearchTimer);
+    state.auditSearchTimer = null;
   }
 }
 
@@ -163,16 +179,29 @@ $("#admin-login-form").addEventListener("submit", async (e) => {
 });
 
 $("#admin-logout-btn").addEventListener("click", async () => {
-  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  try {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  } catch {
+    // 即使網路暫斷亦清空後台狀態
+  }
   showAdminLoginGate("已登出管理控制台。");
 });
 
 $("#admin-refresh-btn").addEventListener("click", async () => {
-  await loadOverview();
-  if (state.tab === "users") await loadUsers();
-  if (state.tab === "invites") await loadInvites();
-  if (state.tab === "audit") await loadAuditLogs();
-  showToast("已重新載入最新狀態");
+  const btn = $("#admin-refresh-btn");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await loadOverview();
+    if (state.tab === "users") await loadUsers();
+    if (state.tab === "invites") await loadInvites();
+    if (state.tab === "audit") await loadAuditLogs();
+    showToast("已重新載入最新狀態");
+  } catch (err) {
+    showToast(err.message || "重新載入失敗", true);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // === 總覽與設定填入 ===
@@ -605,62 +634,66 @@ $("#ov-purge-btn").addEventListener("click", async () => {
 
 $("#system-settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  try {
-    const res = await apiFetch("/api/admin/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        site_announcement: $("#cfg-announcement").value.trim(),
-        queue_mode: $("#cfg-queue-mode").value,
-        max_queue_size: Number($("#cfg-queue-max").value),
-        guest_max_pending_jobs: Number($("#cfg-guest-pending").value),
-        user_max_pending_jobs: Number($("#cfg-user-pending").value),
-        queue_public_status: $("#cfg-queue-public").checked,
-        file_ttl_minutes: Number($("#cfg-ttl").value),
-        max_temp_dir_mb: Number($("#cfg-max-temp").value),
-        min_free_disk_mb: Number($("#cfg-min-disk").value),
-        job_timeout_seconds: Number($("#cfg-timeout").value),
-        video_max_duration_seconds: Number($("#cfg-video-dur")?.value || 600),
-      }),
-    });
-    populateSettingsForms(res.settings);
-    await refreshAdminQueueOnly();
-    showToast("排隊模式與系統保護參數已即時生效");
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    try {
+      const res = await apiFetch("/api/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          site_announcement: $("#cfg-announcement").value.trim(),
+          queue_mode: $("#cfg-queue-mode").value,
+          max_queue_size: Number($("#cfg-queue-max").value),
+          guest_max_pending_jobs: Number($("#cfg-guest-pending").value),
+          user_max_pending_jobs: Number($("#cfg-user-pending").value),
+          queue_public_status: $("#cfg-queue-public").checked,
+          file_ttl_minutes: Number($("#cfg-ttl").value),
+          max_temp_dir_mb: Number($("#cfg-max-temp").value),
+          min_free_disk_mb: Number($("#cfg-min-disk").value),
+          job_timeout_seconds: Number($("#cfg-timeout").value),
+          video_max_duration_seconds: Number($("#cfg-video-dur")?.value || 600),
+        }),
+      });
+      populateSettingsForms(res.settings);
+      await refreshAdminQueueOnly();
+      showToast("排隊模式與系統保護參數已即時生效");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 $("#tiers-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const guestCats = [...document.querySelectorAll('input[name="guest_cat"]:checked')].map((el) => el.value);
-  const userCats = [...document.querySelectorAll('input[name="user_cat"]:checked')].map((el) => el.value);
-  try {
-    const res = await apiFetch("/api/admin/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        guest_enabled: $("#cfg-guest-enabled").checked,
-        guest_max_file_size_mb: Number($("#cfg-guest-mb").value),
-        guest_daily_jobs: Number($("#cfg-guest-jobs").value),
-        guest_allowed_categories: guestCats,
-        guest_allow_ocr: $("#cfg-guest-ocr").checked,
-        guest_allow_byok_llm: $("#cfg-guest-byok").checked,
-        registration_mode: $("#cfg-reg-mode").value,
-        require_email: $("#cfg-req-email").checked,
-        user_max_file_size_mb: Number($("#cfg-user-mb").value),
-        user_daily_jobs: Number($("#cfg-user-jobs").value),
-        user_allowed_categories: userCats,
-        user_allow_ocr: $("#cfg-user-ocr").checked,
-        user_allow_byok_llm: $("#cfg-user-byok").checked,
-        user_default_preset_llm: $("#cfg-user-default-llm").checked,
-      }),
-    });
-    populateSettingsForms(res.settings);
-    showToast("訪客與會員限額規則已即時生效");
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    const guestCats = [...document.querySelectorAll('input[name="guest_cat"]:checked')].map((el) => el.value);
+    const userCats = [...document.querySelectorAll('input[name="user_cat"]:checked')].map((el) => el.value);
+    try {
+      const res = await apiFetch("/api/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          guest_enabled: $("#cfg-guest-enabled").checked,
+          guest_max_file_size_mb: Number($("#cfg-guest-mb").value),
+          guest_daily_jobs: Number($("#cfg-guest-jobs").value),
+          guest_allowed_categories: guestCats,
+          guest_allow_ocr: $("#cfg-guest-ocr").checked,
+          guest_allow_byok_llm: $("#cfg-guest-byok").checked,
+          registration_mode: $("#cfg-reg-mode").value,
+          require_email: $("#cfg-req-email").checked,
+          user_max_file_size_mb: Number($("#cfg-user-mb").value),
+          user_daily_jobs: Number($("#cfg-user-jobs").value),
+          user_allowed_categories: userCats,
+          user_allow_ocr: $("#cfg-user-ocr").checked,
+          user_allow_byok_llm: $("#cfg-user-byok").checked,
+          user_default_preset_llm: $("#cfg-user-default-llm").checked,
+        }),
+      });
+      populateSettingsForms(res.settings);
+      showToast("訪客與會員限額規則已即時生效");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 $("#cfg-llm-provider").addEventListener("change", () => {
@@ -715,42 +748,51 @@ $("#adm-llm-test-btn").addEventListener("click", async () => {
 
 $("#admin-llm-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const payload = {
-    preset_llm_enabled: $("#cfg-llm-enabled").checked,
-    llm_provider: $("#cfg-llm-provider").value,
-    llm_base_url: $("#cfg-llm-url").value.trim(),
-    llm_model: $("#cfg-llm-model").value.trim(),
-    llm_max_pages: Number($("#cfg-llm-max-pages").value),
-    llm_timeout_seconds: Number($("#cfg-llm-timeout").value),
-    user_daily_llm_jobs: Number($("#cfg-llm-user-jobs").value),
-    user_daily_llm_pages: Number($("#cfg-llm-user-pages").value),
-    global_daily_llm_pages: Number($("#cfg-llm-global-pages").value),
-  };
-  const newKey = $("#cfg-llm-key").value.trim();
-  if (newKey) {
-    payload.llm_api_key = newKey;
-  } else if (state.clearKeyFlag) {
-    payload.clear_llm_api_key = true;
-  }
-  try {
-    const res = await apiFetch("/api/admin/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    populateSettingsForms(res.settings);
-    showToast("伺服器預設大模型設定已加密保存並生效");
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    const payload = {
+      preset_llm_enabled: $("#cfg-llm-enabled").checked,
+      llm_provider: $("#cfg-llm-provider").value,
+      llm_base_url: $("#cfg-llm-url").value.trim(),
+      llm_model: $("#cfg-llm-model").value.trim(),
+      llm_max_pages: Number($("#cfg-llm-max-pages").value),
+      llm_timeout_seconds: Number($("#cfg-llm-timeout").value),
+      user_daily_llm_jobs: Number($("#cfg-llm-user-jobs").value),
+      user_daily_llm_pages: Number($("#cfg-llm-user-pages").value),
+      global_daily_llm_pages: Number($("#cfg-llm-global-pages").value),
+    };
+    const newKey = $("#cfg-llm-key").value.trim();
+    if (newKey) {
+      payload.llm_api_key = newKey;
+    } else if (state.clearKeyFlag) {
+      payload.clear_llm_api_key = true;
+    }
+    try {
+      const res = await apiFetch("/api/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      populateSettingsForms(res.settings);
+      showToast("伺服器預設大模型設定已加密保存並生效");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 // === 使用者管理 ===
 async function loadUsers() {
-  const q = $("#user-search-input").value.trim();
-  const res = await apiFetch(`/api/admin/users?search=${encodeURIComponent(q)}`);
-  state.users = res.users || [];
-  renderUsersTable();
+  const tbody = $("#users-tbody");
+  try {
+    const q = $("#user-search-input").value.trim();
+    const res = await apiFetch(`/api/admin/users?search=${encodeURIComponent(q)}`);
+    state.users = res.users || [];
+    renderUsersTable();
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">${escapeHtml(err.message || "無法載入帳號列表")}</td></tr>`;
+    }
+  }
 }
 
 function renderUsersTable() {
@@ -831,29 +873,31 @@ $("#nu-cancel-btn").addEventListener("click", () => {
 
 $("#add-user-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const maxMbRaw = $("#nu-max-mb").value.trim();
-  try {
-    await apiFetch("/api/admin/users", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        username: $("#nu-username").value.trim(),
-        password: $("#nu-password").value,
-        email: $("#nu-email").value.trim(),
-        can_use_preset_llm: $("#nu-preset-llm").checked,
-        custom_max_file_size_mb: maxMbRaw ? Number(maxMbRaw) : null,
-        note: $("#nu-note").value.trim(),
-      }),
-    });
-    $("#add-user-form").reset();
-    $("#nu-preset-llm").checked = true;
-    $("#add-user-form").classList.add("hidden");
-    showToast("已建立會員帳號");
-    await loadUsers();
-    await loadOverview();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    const maxMbRaw = $("#nu-max-mb").value.trim();
+    try {
+      await apiFetch("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: $("#nu-username").value.trim(),
+          password: $("#nu-password").value,
+          email: $("#nu-email").value.trim(),
+          can_use_preset_llm: $("#nu-preset-llm").checked,
+          custom_max_file_size_mb: maxMbRaw ? Number(maxMbRaw) : null,
+          note: $("#nu-note").value.trim(),
+        }),
+      });
+      $("#add-user-form").reset();
+      $("#nu-preset-llm").checked = true;
+      $("#add-user-form").classList.add("hidden");
+      showToast("已建立會員帳號");
+      await loadUsers();
+      await loadOverview();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 $("#users-tbody").addEventListener("click", async (e) => {
@@ -946,49 +990,54 @@ function closeEditUserModal() {
 }
 $("#edit-user-close").addEventListener("click", closeEditUserModal);
 $("#eu-cancel").addEventListener("click", closeEditUserModal);
+$("#edit-user-overlay").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closeEditUserModal();
+});
 
 $("#edit-user-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const uid = Number($("#eu-id").value);
-  const emailVal = $("#eu-email").value.trim();
-  const maxMbVal = $("#eu-max-mb").value.trim();
-  const jobsVal = $("#eu-daily-jobs").value.trim();
-  const llmJobsVal = $("#eu-llm-jobs").value.trim();
-  const llmPagesVal = $("#eu-llm-pages").value.trim();
+  await withSubmitLock(e.currentTarget, async () => {
+    const uid = Number($("#eu-id").value);
+    const emailVal = $("#eu-email").value.trim();
+    const maxMbVal = $("#eu-max-mb").value.trim();
+    const jobsVal = $("#eu-daily-jobs").value.trim();
+    const llmJobsVal = $("#eu-llm-jobs").value.trim();
+    const llmPagesVal = $("#eu-llm-pages").value.trim();
 
-  const body = {
-    note: $("#eu-note").value.trim(),
-  };
-  if (!$("#eu-active").disabled) body.is_active = $("#eu-active").checked;
-  if (!$("#eu-preset-llm").disabled) body.can_use_preset_llm = $("#eu-preset-llm").checked;
+    const body = {
+      note: $("#eu-note").value.trim(),
+    };
+    if (!$("#eu-active").disabled) body.is_active = $("#eu-active").checked;
+    if (!$("#eu-preset-llm").disabled) body.can_use_preset_llm = $("#eu-preset-llm").checked;
 
-  if (emailVal) body.email = emailVal;
-  else body.clear_email = true;
+    if (emailVal) body.email = emailVal;
+    else body.clear_email = true;
 
-  if (maxMbVal !== "") body.custom_max_file_size_mb = Number(maxMbVal);
-  else body.clear_custom_max_file_size_mb = true;
+    if (maxMbVal !== "") body.custom_max_file_size_mb = Number(maxMbVal);
+    else body.clear_custom_max_file_size_mb = true;
 
-  if (jobsVal !== "") body.custom_daily_jobs_limit = Number(jobsVal);
-  else body.clear_custom_daily_jobs_limit = true;
+    if (jobsVal !== "") body.custom_daily_jobs_limit = Number(jobsVal);
+    else body.clear_custom_daily_jobs_limit = true;
 
-  if (llmJobsVal !== "") body.custom_daily_llm_limit = Number(llmJobsVal);
-  else body.clear_custom_daily_llm_limit = true;
+    if (llmJobsVal !== "") body.custom_daily_llm_limit = Number(llmJobsVal);
+    else body.clear_custom_daily_llm_limit = true;
 
-  if (llmPagesVal !== "") body.custom_daily_llm_pages_limit = Number(llmPagesVal);
-  else body.clear_custom_daily_llm_pages_limit = true;
+    if (llmPagesVal !== "") body.custom_daily_llm_pages_limit = Number(llmPagesVal);
+    else body.clear_custom_daily_llm_pages_limit = true;
 
-  try {
-    await apiFetch(`/api/admin/users/${uid}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    closeEditUserModal();
-    showToast("會員設定已更新");
-    await loadUsers();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+    try {
+      await apiFetch(`/api/admin/users/${uid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      closeEditUserModal();
+      showToast("會員設定已更新");
+      await loadUsers();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 function closeResetPwModal() {
@@ -996,28 +1045,45 @@ function closeResetPwModal() {
 }
 $("#rpw-close").addEventListener("click", closeResetPwModal);
 $("#rpw-cancel").addEventListener("click", closeResetPwModal);
+$("#reset-pw-overlay").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closeResetPwModal();
+});
 
 $("#reset-pw-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const uid = Number($("#rpw-id").value);
-  try {
-    await apiFetch(`/api/admin/users/${uid}/reset-password`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ new_password: $("#rpw-pass").value }),
-    });
-    closeResetPwModal();
-    showToast("已重設密碼（該帳號先前登入已自動失效）");
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    const uid = Number($("#rpw-id").value);
+    try {
+      await apiFetch(`/api/admin/users/${uid}/reset-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_password: $("#rpw-pass").value }),
+      });
+      closeResetPwModal();
+      const isSelf = state.adminUser && Number(state.adminUser.id) === uid;
+      showToast(
+        isSelf
+          ? "已更新管理員密碼（目前連線已自動續期，其他裝置已登出）"
+          : "已重設密碼（該帳號先前登入已自動失效）"
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 // === 邀請碼管理 ===
 async function loadInvites() {
-  const res = await apiFetch("/api/admin/invites");
-  state.invites = res.invites || [];
-  renderInvitesTable();
+  const tbody = $("#invites-tbody");
+  try {
+    const res = await apiFetch("/api/admin/invites");
+    state.invites = res.invites || [];
+    renderInvitesTable();
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">${escapeHtml(err.message || "無法載入邀請碼列表")}</td></tr>`;
+    }
+  }
 }
 
 function renderInvitesTable() {
@@ -1062,25 +1128,27 @@ function renderInvitesTable() {
 
 $("#create-invite-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const daysRaw = $("#inv-days").value.trim();
-  try {
-    const res = await apiFetch("/api/admin/invites", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        code: $("#inv-code").value.trim(),
-        max_uses: Number($("#inv-max-uses").value),
-        expires_days: daysRaw ? Number(daysRaw) : null,
-        note: $("#inv-note").value.trim(),
-      }),
-    });
-    $("#create-invite-form").reset();
-    $("#inv-max-uses").value = "1";
-    showToast(`已產生邀請碼：${res.invite.code}`);
-    await loadInvites();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  await withSubmitLock(e.currentTarget, async () => {
+    const daysRaw = $("#inv-days").value.trim();
+    try {
+      const res = await apiFetch("/api/admin/invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: $("#inv-code").value.trim(),
+          max_uses: Number($("#inv-max-uses").value),
+          expires_days: daysRaw ? Number(daysRaw) : null,
+          note: $("#inv-note").value.trim(),
+        }),
+      });
+      $("#create-invite-form").reset();
+      $("#inv-max-uses").value = "1";
+      showToast(`已產生邀請碼：${res.invite.code}`);
+      await loadInvites();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 $("#invites-tbody").addEventListener("click", async (e) => {
@@ -1201,10 +1269,9 @@ $("#audit-refresh-btn")?.addEventListener("click", async () => {
   showToast("已更新安全與操作日誌");
 });
 $("#audit-action-filter")?.addEventListener("change", loadAuditLogs);
-let auditSearchTimer = null;
 $("#audit-search-input")?.addEventListener("input", () => {
-  clearTimeout(auditSearchTimer);
-  auditSearchTimer = setTimeout(loadAuditLogs, 220);
+  clearTimeout(state.auditSearchTimer);
+  state.auditSearchTimer = setTimeout(loadAuditLogs, 220);
 });
 
 // === 啟動流程 ===
@@ -1238,6 +1305,11 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("pagehide", stopQueuePolling);
 window.addEventListener("offline", stopQueuePolling);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.adminUser && state.tab === "overview") {
+    refreshAdminQueueOnly();
+  }
+});
 window.addEventListener("online", () => {
   if (state.adminUser) {
     stopQueuePolling();

@@ -2123,3 +2123,14 @@
      - `_tool_sign_stamp()` 補齊 `MAX_PDF_IMAGE_PIXELS`（8,000 萬像素）上限與 `DecompressionBombError` 防護，並與 `_tool_images_to_pdf()` 同步以 `finally:` 關閉所有中繼 PIL 影像。
   4. **防 `NaN`/`inf` 數值安全轉換與全後端 AST 守護（`app/converters/pdf_tools.py`, `tests/test_stage136_pdf_tools_range_and_1c1g_guards.py`）**：新增 `_safe_int()`／`_safe_float()` 套用於 `process_pdf_tool()` 與子工具；於測試加入全體 `app/**/*.py` AST 未定義名稱永久守護。
 - **驗證結果**：18/18 測試通過（1.15s）。
+
+## Stage 137 — 全體前端語法／ESM／DOM ID 永久守護與管理後台防連點／例外隔離／生命週期強化
+- **備份分支**：`backup/stage-137-frontend-integrity-and-admin-ux`
+- **目標**：建立覆蓋全部 10 支前端 JS 的自動化語法、ESM 匯入匯出一致度與零懸空 DOM ID 永久守護測試，並補強站長後台表單防連點送出、例外處理與分頁前景即時刷新。
+- **核心改動**：
+  1. **站長後台防連點與例外保護（`static/admin.js?v=13`, `static/admin.html`）**：
+     - 新增 `withSubmitLock(formEl, fn)` 套用於全部 7 張後台表單（系統設定、訪客／會員規則、預設大模型、建立／編輯帳號、重設密碼、建立邀請碼），杜絕高延遲環境下連點送出重複寫入；
+     - 為 `loadUsers()`、`loadInvites()`、`#admin-refresh-btn` 與 `#admin-logout-btn` 補上完整 `try/catch` 與行內錯誤提示，消除工作階段逾時或斷網時的未處理 Promise 拒絕；
+     - 同步管理員自改密碼提示文案（「目前連線已自動續期，其他裝置已登出」）、補上編輯／改密彈窗遮罩點擊關閉、將 `auditSearchTimer` 納入 `state` 並於 `stopQueuePolling()`／`pagehide` 釋放，以及切回前景（`visibilitychange`）立即更新佇列狀態。
+  2. **全體前端永久靜態防線（`tests/test_stage137_frontend_integrity_and_admin_ux.py`）**：以 macOS JSC 驗證全部 10 支 `static/*.js` 語法正確、驗證全部具名 ESM 匯入與目標匯出 100% 匹配，並驗證 `app.js`/`toolbox.js`/`admin.js` 零懸空 DOM `#id` 查詢。
+- **驗證結果**：18/18 測試通過（1.73s）。
