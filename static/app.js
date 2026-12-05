@@ -7,6 +7,7 @@ import {
   createVideoGifLocally,
   createVideoStoryboardLocally,
   detectClientCapabilities,
+  extractOfficeMediaToZipLocally,
   getLocalSavings,
   parseClientTimecodeSec,
   probeMediaInBrowser,
@@ -15,7 +16,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=26";
+} from "./local-engines.js?v=27";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -124,7 +125,7 @@ function saveLLMToStorage(cfg) {
 
 const state = {
   mode: "all",
-  clientCaps: { canvasWebp: true, canvasAvif: false, webAudio: true, videoRecorderMime: "" },
+  clientCaps: { canvasWebp: true, canvasAvif: false, webAudio: true, videoRecorderMime: "", decompressionStream: false },
   auth: null, // /api/auth/status
   info: null, // /api/info
   sharedQueue: null, // /api/queue 即時共用排隊快照
@@ -334,6 +335,14 @@ function canRunInBrowser(item) {
     const tgt = item.action === "compress" ? item.normExt : item.target;
     if (item.normExt === "html" && tgt === "txt") return true;
     if (item.normExt === "csv" && tgt === "txt") return true;
+    if (
+      item.action === "convert" &&
+      (item.normExt === "docx" || item.normExt === "pptx") &&
+      tgt === "txt" &&
+      Boolean(state.clientCaps.decompressionStream)
+    ) {
+      return true;
+    }
     if ((item.normExt === "txt" || item.normExt === "csv" || item.normExt === "html") && tgt === "docx" && item.file.size <= 4 * 1024 * 1024) {
       return true;
     }
@@ -1157,7 +1166,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=47");
+        const mod = await import("./toolbox.js?v=48");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -3097,6 +3106,58 @@ $("#pt-run-btn")?.addEventListener("click", async () => {
       runBtn.disabled = state.pdfFiles.length === 0;
     }
     return;
+  }
+
+  // 若為 DOCX / PPTX 原圖提取且檔案 ≤ 40 MB 且瀏覽器支援 DecompressionStream，直接於本機無損抽離並打包 ZIP（0% VPS！）
+  const canLocalOfficeMedia =
+    tool === "extract_office_media" &&
+    $("#opt-local-image")?.checked &&
+    Boolean(state.clientCaps.decompressionStream) &&
+    state.pdfFiles.length === 1 &&
+    state.pdfFiles[0].size <= 40 * 1024 * 1024;
+
+  if (canLocalOfficeMedia) {
+    const srcFile = state.pdfFiles[0];
+    try {
+      const res = await extractOfficeMediaToZipLocally(srcFile);
+      const blobUrl = URL.createObjectURL(res.blob);
+      const stem = srcFile.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}_office_media.zip`;
+      recordLocalSavings(srcFile.size);
+      updateLocalSavingsBadge();
+      pushLocalJob({
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "document",
+        action: "pdf_tool",
+        original_filename: srcFile.name,
+        source_ext: getExt(srcFile.name),
+        target_ext: "zip",
+        original_size: srcFile.size,
+        output_filename: outName,
+        output_size: res.blob.size,
+        delta_pct: srcFile.size > 0 ? Number((((res.blob.size - srcFile.size) / srcFile.size) * 100).toFixed(1)) : 0,
+        engine_used: "瀏覽器純 JS OOXML 原圖提取引擎（本地零上傳）",
+        note: `已無損提取 ${res.extractedCount} 張原始嵌入媒體並打包 ZIP · 零上傳不扣額度`,
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: res.blob,
+      });
+      state.pdfFiles = [];
+      renderPdfToolFiles();
+      renderJobs();
+      showToast(`已於本機無損提取 ${res.extractedCount} 張 Office 原圖，可於下方工作匣下載`);
+      runBtn.disabled = state.pdfFiles.length === 0;
+      return;
+    } catch (err) {
+      // 若檔案確實不含媒體直接告知使用者，不浪費伺服器上傳；其餘結構異常自動退回伺服器處理
+      if (String(err?.message || "").includes("沒有包含任何嵌入圖片")) {
+        showToast(err.message, true);
+        runBtn.disabled = state.pdfFiles.length === 0;
+        return;
+      }
+    }
   }
 
   // 送往 /api/pdf-tools 透過 1C1G 單工排隊處理

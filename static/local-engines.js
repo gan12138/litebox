@@ -128,6 +128,7 @@ export function detectClientCapabilities() {
       videoRecorderMime,
       webCrypto: Boolean(window.crypto && window.crypto.subtle),
       compressionStream: typeof CompressionStream !== "undefined",
+      decompressionStream: typeof DecompressionStream !== "undefined",
     };
   })();
   return _capsPromise;
@@ -2844,9 +2845,237 @@ export function normalizeTextDocument(rawText) {
   return out.length ? `${out.join("\n")}\n` : "";
 }
 
+export function decodeXmlEntitiesBasic(str) {
+  return String(str || "")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function _extractWordParagraphText(pXml) {
+  let out = "";
+  const tokenRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:(tab|br|cr)\b[^>]*\/>/g;
+  let m;
+  while ((m = tokenRe.exec(pXml)) !== null) {
+    if (m[1] !== undefined) {
+      out += decodeXmlEntitiesBasic(m[1]);
+    } else if (m[2] === "tab") {
+      out += "\t";
+    } else {
+      out += "\n";
+    }
+  }
+  return out.replace(/[ \t]+\n/g, "\n").trim();
+}
+
+/** 純 JS 自 DOCX word/document.xml 擷取純文字（保留段落與表格欄位，略過追蹤修訂刪除文字）。 */
+export function extractPlainTextFromDocxXml(xmlText) {
+  const cleaned = String(xmlText || "")
+    .replace(/<w:del\b[\s\S]*?<\/w:del>/g, "")
+    .replace(/<w:delText\b[\s\S]*?<\/w:delText>/g, "");
+  const bodyMatch = cleaned.match(/<w:body\b[^>]*>([\s\S]*?)<\/w:body>/);
+  const body = bodyMatch ? bodyMatch[1] : cleaned;
+
+  const lines = [];
+  const blockRe = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+  let bm;
+  while ((bm = blockRe.exec(body)) !== null) {
+    const chunk = bm[0];
+    if (chunk.startsWith("<w:tbl")) {
+      const rowRe = /<w:tr\b[\s\S]*?<\/w:tr>/g;
+      let rm;
+      while ((rm = rowRe.exec(chunk)) !== null) {
+        const cells = [];
+        const cellRe = /<w:tc\b[\s\S]*?<\/w:tc>/g;
+        let cm;
+        while ((cm = cellRe.exec(rm[0])) !== null) {
+          const cellParts = [];
+          const pRe = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+          let pm;
+          while ((pm = pRe.exec(cm[0])) !== null) {
+            const t = _extractWordParagraphText(pm[0]);
+            if (t) cellParts.push(t.replace(/\n+/g, " "));
+          }
+          cells.push(cellParts.join(" ").trim());
+        }
+        if (cells.some(Boolean)) lines.push(cells.join("\t"));
+      }
+    } else {
+      const t = _extractWordParagraphText(chunk);
+      if (t) lines.push(t);
+    }
+  }
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+/** 純 JS 自 PPTX 單張投影片 XML（ppt/slides/slideN.xml）擷取純文字。 */
+export function extractPlainTextFromPptxSlideXml(xmlText) {
+  const lines = [];
+  const pRe = /<a:p(?:\s[^>]*)?>([\s\S]*?)<\/a:p>/g;
+  let pm;
+  while ((pm = pRe.exec(String(xmlText || ""))) !== null) {
+    let out = "";
+    const tokRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>|<a:(tab|br)\b[^>]*\/>/g;
+    let tm;
+    while ((tm = tokRe.exec(pm[1])) !== null) {
+      if (tm[1] !== undefined) out += decodeXmlEntitiesBasic(tm[1]);
+      else if (tm[2] === "tab") out += "\t";
+      else out += "\n";
+    }
+    const clean = out.replace(/[ \t]+\n/g, "\n").trim();
+    if (clean) lines.push(clean);
+  }
+  return lines.join("\n");
+}
+
+/** 自本機 DOCX / PPTX 位元組陣列直接解析並抽出純文字（0% VPS 算力）。 */
+export async function extractTextFromOfficeArchiveBytes(zipBytes, ext, zipMod = null) {
+  const zm = zipMod || (await import("./zip-reader.js?v=2"));
+  const info = zm.inspectZipArchive(zipBytes);
+  const normExt = String(ext || "").toLowerCase();
+  const MAX_XML_BUDGET = 30 * 1024 * 1024;
+  let usedXml = 0;
+
+  if (normExt === "docx") {
+    const docEntry = info.entries.find(
+      (e) => !e.isDir && e.name.replace(/\\/g, "/").toLowerCase() === "word/document.xml"
+    );
+    if (!docEntry || docEntry.encrypted || docEntry.suspicious || docEntry.uncompSize > MAX_XML_BUDGET) {
+      throw new Error("DOCX 內部結構受保護或體積過大，無法於瀏覽器直接提取。");
+    }
+    const raw = await zm.extractZipEntryBytes(zipBytes, docEntry);
+    return extractPlainTextFromDocxXml(decodeTextBytesSmart(raw));
+  }
+
+  if (normExt === "pptx") {
+    const slideEntries = info.entries
+      .filter((e) => !e.isDir && !e.encrypted && !e.suspicious)
+      .map((e) => {
+        const norm = e.name.replace(/\\/g, "/");
+        const m = norm.match(/^ppt\/slides\/slide(\d+)\.xml$/i);
+        return m ? { entry: e, num: parseInt(m[1], 10) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.num - b.num);
+    if (!slideEntries.length) {
+      throw new Error("PPTX 內找不到有效的投影片文字結構。");
+    }
+    const blocks = [];
+    for (const s of slideEntries) {
+      usedXml += s.entry.uncompSize;
+      if (usedXml > MAX_XML_BUDGET) break;
+      const raw = await zm.extractZipEntryBytes(zipBytes, s.entry);
+      const slideText = extractPlainTextFromPptxSlideXml(decodeTextBytesSmart(raw));
+      if (slideText) {
+        blocks.push(`--- 投影片 ${s.num} ---\n${slideText}`);
+      }
+    }
+    return blocks.length ? `${blocks.join("\n\n")}\n` : "";
+  }
+
+  throw new Error(`不支援的 Office 本地提取格式：${normExt}`);
+}
+
+/** 瀏覽器端無損提取 DOCX / PPTX 內嵌原圖並免壓縮打包成 ZIP（0% VPS 算力與零上傳流量）。 */
+export async function extractOfficeMediaToZipLocally(file, zipMod = null) {
+  const zm = zipMod || (await import("./zip-reader.js?v=2"));
+  const ab = await file.arrayBuffer();
+  const info = zm.inspectZipArchive(ab);
+  const mediaEntries = info.entries.filter((e) => {
+    if (e.isDir || e.encrypted || e.suspicious) return false;
+    const norm = e.name.replace(/\\/g, "/").toLowerCase();
+    return norm.startsWith("word/media/") || norm.startsWith("ppt/media/");
+  });
+  if (!mediaEntries.length) {
+    throw new Error("此 Word / PowerPoint 檔案中沒有包含任何嵌入圖片或媒體。");
+  }
+
+  const MAX_FILES = 120;
+  const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
+  const outFiles = [];
+  const usedNames = new Set();
+  let totalMediaBytes = 0;
+
+  for (const entry of mediaEntries) {
+    if (outFiles.length >= MAX_FILES) break;
+    if (entry.uncompSize > 25 * 1024 * 1024 || totalMediaBytes + entry.uncompSize > MAX_TOTAL_BYTES) {
+      continue;
+    }
+    const bytes = await zm.extractZipEntryBytes(ab, entry);
+    if (totalMediaBytes + bytes.byteLength > MAX_TOTAL_BYTES) continue;
+
+    const base = zm.safeZipEntryBasename(entry.name);
+    let name = base;
+    let dup = 2;
+    while (usedNames.has(name.toLowerCase())) {
+      const dot = base.lastIndexOf(".");
+      name = dot > 0 ? `${base.slice(0, dot)}_${dup}${base.slice(dot)}` : `${base}_${dup}`;
+      dup += 1;
+    }
+    usedNames.add(name.toLowerCase());
+    outFiles.push({ name, bytes });
+    totalMediaBytes += bytes.byteLength;
+  }
+
+  if (!outFiles.length) {
+    throw new Error("未能提取有效媒體檔案（檔案可能受保護或超過瀏覽器安全上限）。");
+  }
+  const blob = await buildZipStoredBlob(outFiles);
+  return { blob, extractedCount: outFiles.length, totalMediaBytes };
+}
+
 export async function processTextDocumentLocally(item) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const rawBytes = new Uint8Array(await item.file.arrayBuffer());
+
+  // 優先處理純瀏覽器 DOCX / PPTX → TXT 提取（0% VPS 算力，失敗自動退回伺服器）
+  if (item.action === "convert" && (item.normExt === "docx" || item.normExt === "pptx") && targetExt === "txt") {
+    try {
+      const extracted = await extractTextFromOfficeArchiveBytes(rawBytes, item.normExt);
+      const outBlob = new Blob([extracted || "（此檔案未包含可讀取的純文字內容）\n"], {
+        type: "text/plain;charset=utf-8",
+      });
+      const stem = item.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}.txt`;
+      const blobUrl = URL.createObjectURL(outBlob);
+      const deltaPct =
+        item.file.size > 0 ? Number((((outBlob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      recordLocalSavings(item.file.size);
+      return {
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "document",
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: "txt",
+        original_size: item.file.size,
+        output_filename: outName,
+        output_size: outBlob.size,
+        delta_pct: deltaPct,
+        engine_used: `瀏覽器純 JS ${item.normExt.toUpperCase()} 純文字提取引擎（本地零上傳）`,
+        note: "已於瀏覽器直接解析 OOXML 抽出純文字 · 零上傳不扣額度",
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: outBlob,
+        previewType: null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   const raw = decodeTextBytesSmart(rawBytes);
   let outBlob = null;
   let engineLabel = "瀏覽器純文字精簡引擎（本地零上傳）";

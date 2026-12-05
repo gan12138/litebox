@@ -1787,3 +1787,19 @@
      - 動態計算各分類膠囊數量、補齊 `#tb-search-empty` / `#tb-search-reset` 空白搜尋引導、`ArrowLeft`/`ArrowRight`/`Home`/`End` 鍵盤切換可見分頁與 `#tb-copy-deeplink` 一鍵複製工具直達連結。
   4. **快取版本與測試（`static/sw.js`, `tests/test_stage108_deeplink_search_and_a11y.py`）**：升級至 `litebox-shell-v78`（`app.js?v=74`, `toolbox.js?v=47`, `text-tools.js?v=26`），於 JSC 驗證深層連結防注入解析與組裝，並同步通過 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：17/17 測試通過（0.68s）。
+
+## Stage 109 — 客戶端極限算力下放再突破：純瀏覽器零 VPS 算力 DOCX／PPTX → TXT 純文字提取 ＋ Office 內嵌原圖無損提取打包 ZIP
+- **備份分支**：`backup/stage-109-client-office-offload`
+- **目標**：進一步消除 1C1G VPS 的 Office 檔案上傳流量與 `python-docx`/`python-pptx` 記憶體消耗，將高頻的 `DOCX → TXT`、`PPTX → TXT` 與 `extract_office_media`（提取 Word/PPT 原始嵌入圖片打包 ZIP）全面下放至瀏覽器本機執行。
+- **核心改動**：
+  1. **瀏覽器純 JS OOXML 純文字與媒體提取引擎（`static/local-engines.js`）**：
+     - `detectClientCapabilities()` 新增 `decompressionStream` 偵測。
+     - 實作純 JS `decodeXmlEntitiesBasic()`、`extractPlainTextFromDocxXml()`（保留段落換行與表格 Tab 欄位，且自動濾除 `<w:del>`/`<w:delText>` 追蹤修訂刪除內容以防機密外洩）、`extractPlainTextFromPptxSlideXml()`（依投影片數字序 `1 → 2 → 10` 輸出）與 `extractTextFromOfficeArchiveBytes()`（複用 `zip-reader.js?v=2` 延遲動態載入，維持頂層零依賴與 JSC 完整可測）。
+     - 實作 `extractOfficeMediaToZipLocally()`，於本機無損抽離 `word/media/*` 與 `ppt/media/*` 原圖、淨化去重檔名並打包成免壓縮 ZIP（上限 120 檔／80 MB，與後端一致）。
+     - 測試中即時捕獲 `buildZipStoredBlob()` 漏寫 `await` 的真實缺陷並立刻修正。
+  2. **主工作臺與 PDF 工具箱自動零上傳分流（`static/app.js`）**：
+     - `canRunInBrowser()` 開放 `DOCX → TXT` 與 `PPTX → TXT`（≤ 15 MB）直接走本地零上傳；`#pt-run-btn` 針對 `extract_office_media`（≤ 40 MB）自動在瀏覽器本機完成提取，異常時平滑退回伺服器。
+  3. **快取同步與自動化驗證（`static/toolbox.js`, `static/index.html`, `static/sw.js`, `tests/test_stage109_client_office_offload.py`）**：
+     - 升級至 `litebox-shell-v79`（`app.js?v=75`, `local-engines.js?v=27`, `toolbox.js?v=48`）。
+     - 以真實組裝的 DOCX（含表格、XML 實體、追蹤修訂刪除文字、同名圖片）與亂序 PPTX（slide10/slide2/slide1）於 JSC 完整驗證，同步通過 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：17/17 測試通過（0.71s）。
