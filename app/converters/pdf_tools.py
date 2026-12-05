@@ -83,6 +83,51 @@ MAX_EXTRACT_TOTAL_BYTES = 80 * 1024 * 1024
 MAX_PAGE_SPEC_TOKENS = 200
 MAX_PAGE_SPEC_OUTPUT = 1000
 MAX_PDF_IMAGE_PIXELS = 80_000_000
+MAX_RENDER_LONG_EDGE_PX = 3200
+MAX_GRAYSCALE_LONG_EDGE_PX = 2600
+
+
+def _safe_int(val: Any, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    try:
+        if val is None or val == "":
+            num = float(default)
+        else:
+            num = float(val)
+        if not math.isfinite(num):
+            out = default
+        else:
+            out = int(num)
+    except (TypeError, ValueError, OverflowError):
+        out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_float(val: Any, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    try:
+        if val is None or val == "":
+            num = float(default)
+        else:
+            num = float(val)
+        out = num if math.isfinite(num) else default
+    except (TypeError, ValueError, OverflowError):
+        out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_page_matrix(page_rect: fitz.Rect, target_dpi: int, max_long_edge_px: int = MAX_RENDER_LONG_EDGE_PX) -> fitz.Matrix:
+    """依頁面實際尺寸計算安全縮放矩陣，避免巨幅工程圖／海報 PDF 渲染出 GB 級 Pixmap 撐爆 1C1G 記憶體。"""
+    longest_pt = max(1.0, float(page_rect.width or 0), float(page_rect.height or 0))
+    zoom = min(target_dpi / 72.0, max_long_edge_px / longest_pt)
+    zoom = max(0.15, zoom)
+    return fitz.Matrix(zoom, zoom)
 
 
 def _paper_label(w_pt: float, h_pt: float) -> str:
@@ -342,7 +387,7 @@ def _tool_watermark(
     clean_text = (text or "").strip()[:80]
     if not clean_text:
         raise ValueError("請輸入要加蓋的浮水印文字。")
-    alpha = max(0.06, min(0.75, float(opacity or 0.22)))
+    alpha = _safe_float(opacity, 0.22, 0.06, 0.75)
 
     doc = _open_pdf_unlocked(src_path, password)
     try:
@@ -552,55 +597,59 @@ def _tool_to_image(
             raise ValueError(
                 f"為保護 1C1G 記憶體，PDF 轉長圖單次上限為 {MAX_STITCH_PAGES} 頁（目前選定 {len(indices)} 頁），請指定頁碼範圍如 1-10。"
             )
-        # 依選定頁數動態微調 DPI，確保總像素高度不爆表
+        # 依選定頁數動態微調 DPI，並逐頁夾緊長邊像素確保大尺寸海報不爆記憶體
         if len(indices) >= 8 and eff_dpi > 130:
             eff_dpi = 130
-        zoom = eff_dpi / 72.0
-        matrix = fitz.Matrix(zoom, zoom)
 
         rendered: list[Image.Image] = []
         total_h = 0
         max_w = 0
         gap = 12 if len(indices) > 1 else 0
-
-        for idx, pno in enumerate(indices):
-            if job.is_cancelled():
-                raise JobCancelledError("任務已手動中止。")
-            pix = doc[pno].get_pixmap(matrix=matrix, alpha=False)
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            pix = None
-            rendered.append(img)
-            max_w = max(max_w, img.width)
-            total_h += img.height + (gap if idx > 0 else 0)
-            job.progress_pct = min(85, max(5, int(((idx + 1) / len(indices)) * 85)))
-
-        if total_h > MAX_STITCH_HEIGHT_PX:
-            scale = MAX_STITCH_HEIGHT_PX / total_h
-            resized: list[Image.Image] = []
-            max_w = 0
-            total_h = 0
-            for idx, im in enumerate(rendered):
-                nw = max(1, int(im.width * scale))
-                nh = max(1, int(im.height * scale))
-                nim = im.resize((nw, nh), Image.Resampling.LANCZOS)
-                im.close()
-                resized.append(nim)
-                max_w = max(max_w, nw)
-                total_h += nh + (gap if idx > 0 else 0)
-            rendered = resized
-
-        if len(rendered) == 1:
-            canvas = rendered[0]
-        else:
-            canvas = Image.new("RGB", (max_w, total_h), (236, 240, 245))
-            y = 0
-            for im in rendered:
-                x = (max_w - im.width) // 2
-                canvas.paste(im, (x, y))
-                y += im.height + gap
-                im.close()
+        canvas: Image.Image | None = None
 
         try:
+            for idx, pno in enumerate(indices):
+                if job.is_cancelled():
+                    raise JobCancelledError("任務已手動中止。")
+                page = doc[pno]
+                pix = page.get_pixmap(matrix=_safe_page_matrix(page.rect, eff_dpi, MAX_RENDER_LONG_EDGE_PX), alpha=False)
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                pix = None
+                rendered.append(img)
+                max_w = max(max_w, img.width)
+                total_h += img.height + (gap if idx > 0 else 0)
+                job.progress_pct = min(85, max(5, int(((idx + 1) / len(indices)) * 85)))
+
+            if total_h > MAX_STITCH_HEIGHT_PX:
+                scale = MAX_STITCH_HEIGHT_PX / total_h
+                resized: list[Image.Image] = []
+                max_w = 0
+                total_h = 0
+                for idx, im in enumerate(rendered):
+                    nw = max(1, int(im.width * scale))
+                    nh = max(1, int(im.height * scale))
+                    nim = im.resize((nw, nh), Image.Resampling.LANCZOS)
+                    im.close()
+                    resized.append(nim)
+                    max_w = max(max_w, nw)
+                    total_h += nh + (gap if idx > 0 else 0)
+                rendered = resized
+
+            if len(rendered) == 1:
+                canvas = rendered.pop()
+            else:
+                canvas = Image.new("RGB", (max_w, total_h), (236, 240, 245))
+                y = 0
+                while rendered:
+                    im = rendered.pop(0)
+                    try:
+                        x = (max_w - im.width) // 2
+                        canvas.paste(im, (x, y))
+                        y += im.height + gap
+                    finally:
+                        im.close()
+
+            out_w, out_h = canvas.size
             if fmt == "jpg":
                 canvas.save(output_path, format="JPEG", quality=86, optimize=True, progressive=True)
             elif fmt == "webp":
@@ -608,10 +657,19 @@ def _tool_to_image(
             else:
                 canvas.save(output_path, format="PNG", optimize=True, compress_level=9)
         finally:
-            canvas.close()
+            for im in rendered:
+                try:
+                    im.close()
+                except Exception:
+                    pass
+            if canvas is not None:
+                try:
+                    canvas.close()
+                except Exception:
+                    pass
 
         note = (
-            f"已將 {len(indices)} 頁垂直拼接為 {canvas.width}×{canvas.height} 長圖（{eff_dpi} DPI）"
+            f"已將 {len(indices)} 頁垂直拼接為 {out_w}×{out_h} 長圖（{eff_dpi} DPI）"
             if len(indices) > 1
             else f"已匯出第 {indices[0] + 1} 頁高清晰影像（{eff_dpi} DPI）"
         )
@@ -706,14 +764,12 @@ def _tool_to_images_zip(
             raise ValueError(
                 f"為保護 1C1G 伺服器效能，PDF 逐頁轉圖單次上限為 {MAX_ZIP_PAGES} 頁（目前選定 {len(indices)} 頁），請指定頁碼範圍。"
             )
-        zoom = eff_dpi / 72.0
-        matrix = fitz.Matrix(zoom, zoom)
-
         with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zf:
             for idx, pno in enumerate(indices):
                 if job.is_cancelled():
                     raise JobCancelledError("任務已手動中止。")
-                pix = doc[pno].get_pixmap(matrix=matrix, alpha=False)
+                page = doc[pno]
+                pix = page.get_pixmap(matrix=_safe_page_matrix(page.rect, eff_dpi, MAX_RENDER_LONG_EDGE_PX), alpha=False)
                 img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 pix = None
                 buf = io.BytesIO()
@@ -925,20 +981,37 @@ def _tool_sign_stamp(
     """純 PyMuPDF 向量 PDF 電子簽名／透明圖章蓋印：自動裁切透明邊、保留 Alpha 透明通道與原 PDF 向量清晰度。"""
     try:
         with Image.open(stamp_path) as raw_im:
-            rgba = ImageOps.exif_transpose(raw_im).convert("RGBA")
-            # 自動裁切簽名／印章四周多餘透明留白，確保定位精準；若全透明（bbox=None）直接拒絕避免誤蓋空白圖
-            bbox = rgba.getbbox()
-            if not bbox:
-                raise ValueError("簽名或圖章圖片為完全透明的空白畫布，請先書寫簽名或上傳有效圖檔。")
-            rgba = rgba.crop(bbox)
-            if max(rgba.size) > 1000:
-                rgba.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
-            sw, sh = rgba.size
-            if sw < 2 or sh < 2:
-                raise ValueError("簽名或圖章圖片為空，請先在簽名板書寫或上傳有效圖檔。")
-            png_buf = io.BytesIO()
-            rgba.save(png_buf, format="PNG", optimize=True)
-            stamp_bytes = png_buf.getvalue()
+            if raw_im.width * raw_im.height > MAX_PDF_IMAGE_PIXELS:
+                raise ValueError("簽名或圖章圖片像素量過大（超過 8,000 萬像素安全上限），已中止以保護 1C1G 記憶體。")
+            created_imgs: list[Image.Image] = []
+            try:
+                transposed = ImageOps.exif_transpose(raw_im)
+                if transposed is not raw_im:
+                    created_imgs.append(transposed)
+                rgba = transposed.convert("RGBA")
+                created_imgs.append(rgba)
+                # 自動裁切簽名／印章四周多餘透明留白，確保定位精準；若全透明（bbox=None）直接拒絕避免誤蓋空白圖
+                bbox = rgba.getbbox()
+                if not bbox:
+                    raise ValueError("簽名或圖章圖片為完全透明的空白畫布，請先書寫簽名或上傳有效圖檔。")
+                cropped = rgba.crop(bbox)
+                created_imgs.append(cropped)
+                if max(cropped.size) > 1000:
+                    cropped.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
+                sw, sh = cropped.size
+                if sw < 2 or sh < 2:
+                    raise ValueError("簽名或圖章圖片為空，請先在簽名板書寫或上傳有效圖檔。")
+                png_buf = io.BytesIO()
+                cropped.save(png_buf, format="PNG", optimize=True)
+                stamp_bytes = png_buf.getvalue()
+            finally:
+                for cimg in created_imgs:
+                    try:
+                        cimg.close()
+                    except Exception:
+                        pass
+    except Image.DecompressionBombError:
+        raise ValueError("簽名或圖章圖片像素尺寸過大（疑似解壓炸彈），已中止以保護伺服器記憶體。")
     except ValueError:
         raise
     except OSError:
@@ -947,7 +1020,7 @@ def _tool_sign_stamp(
     pos = (stamp_position or "bottom-right").lower().strip()
     if pos not in ("bottom-right", "bottom-left", "bottom-center", "top-right", "top-left", "center"):
         pos = "bottom-right"
-    scale_ratio = max(0.08, min(0.55, float(stamp_scale or 0.24)))
+    scale_ratio = _safe_float(stamp_scale, 0.24, 0.08, 0.55)
 
     doc = _open_pdf_unlocked(pdf_path, password)
     try:
@@ -1967,7 +2040,7 @@ def _tool_extract_tables_csv(
         total = len(doc)
         if total == 0:
             raise ValueError("PDF 沒有任何頁面可供抽取表格。")
-        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        indices = parse_page_spec(page_range, total) if page_range.strip() else list(range(total))
         if len(indices) > 120:
             raise ValueError("單次抽取表格上限 120 頁，請使用頁碼範圍（例：1-50）分批處理以維持 1C1G 低延遲。")
 
@@ -2040,7 +2113,7 @@ def _tool_invert_dark_mode(
         if total == 0:
             raise ValueError("PDF 沒有任何頁面可供轉換深色模式。")
         all_pages = not page_range.strip()
-        indices = list(range(total)) if all_pages else parse_page_range(page_range, total)
+        indices = list(range(total)) if all_pages else parse_page_spec(page_range, total)
         if len(indices) > 100:
             raise ValueError("護眼深色模式單次上限 100 頁，請使用頁碼範圍（例：1-50）分批處理以保護 1C1G 記憶體。")
 
@@ -2121,7 +2194,7 @@ def _tool_search_text(
         total = len(doc)
         if total == 0:
             raise ValueError("PDF 沒有任何頁面可供搜尋。")
-        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        indices = parse_page_spec(page_range, total) if page_range.strip() else list(range(total))
         if len(indices) > 500:
             raise ValueError("全文關鍵字搜尋單次上限 500 頁，請先縮小頁碼範圍。")
 
@@ -2211,7 +2284,7 @@ def _tool_contact_sheet(
         total = len(src_doc)
         if total == 0:
             raise ValueError("PDF 沒有任何頁面可供產生縮圖總覽。")
-        indices = parse_page_range(page_range, total) if page_range.strip() else list(range(total))
+        indices = parse_page_spec(page_range, total) if page_range.strip() else list(range(total))
         if len(indices) > 400:
             raise ValueError("縮圖總覽單次上限 400 頁，請縮小頁碼範圍後分批處理。")
 
@@ -2504,15 +2577,16 @@ def _tool_grayscale(
             raise ValueError(
                 f"為保護 1C1G 伺服器效能，PDF 灰階化單次上限為 {MAX_GRAYSCALE_PAGES} 頁（目前 {len(indices)} 頁），請指定頁碼範圍。"
             )
-        zoom = eff_dpi / 72.0
-        matrix = fitz.Matrix(zoom, zoom)
-
         for idx, pno in enumerate(indices):
             if job.is_cancelled():
                 raise JobCancelledError("任務已手動中止。")
             src_page = src[pno]
             rect = src_page.rect
-            pix = src_page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+            pix = src_page.get_pixmap(
+                matrix=_safe_page_matrix(rect, eff_dpi, MAX_GRAYSCALE_LONG_EDGE_PX),
+                colorspace=fitz.csGRAY,
+                alpha=False,
+            )
             im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
             pix = None
             buf = io.BytesIO()
@@ -2547,22 +2621,38 @@ def _tool_images_to_pdf(input_paths: list[Path], output_path: Path, job: JobReco
                         raise ValueError(
                             f"第 {idx + 1} 張圖片像素量過大（{src_img.width}×{src_img.height}，超過 8,000 萬像素安全上限），已中止以保護 1C1G 記憶體。"
                         )
-                    im = ImageOps.exif_transpose(src_img)
-                    has_alpha = im.mode in ("RGBA", "LA", "PA") or (
-                        im.mode == "P" and "transparency" in im.info
-                    )
-                    if has_alpha:
-                        rgba = im.convert("RGBA")
-                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-                        bg.paste(rgba, mask=rgba.split()[3])
-                        im = bg
-                    elif im.mode != "RGB":
-                        im = im.convert("RGB")
-                    if max(im.size) > 2200:
-                        im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-                    buf = io.BytesIO()
-                    im.save(buf, format="JPEG", quality=86, optimize=True)
-                    w, h = im.size
+                    created_imgs: list[Image.Image] = []
+                    try:
+                        im = ImageOps.exif_transpose(src_img)
+                        if im is not src_img:
+                            created_imgs.append(im)
+                        has_alpha = im.mode in ("RGBA", "LA", "PA") or (
+                            im.mode == "P" and "transparency" in im.info
+                        )
+                        if has_alpha:
+                            rgba = im.convert("RGBA")
+                            created_imgs.append(rgba)
+                            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                            created_imgs.append(bg)
+                            bg.paste(rgba, mask=rgba.split()[3])
+                            im = bg
+                        elif im.mode != "RGB":
+                            im = im.convert("RGB")
+                            created_imgs.append(im)
+                        if max(im.size) > 2200:
+                            if im is src_img:
+                                im = im.copy()
+                                created_imgs.append(im)
+                            im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=86, optimize=True)
+                        w, h = im.size
+                    finally:
+                        for cimg in created_imgs:
+                            try:
+                                cimg.close()
+                            except Exception:
+                                pass
             except Image.DecompressionBombError:
                 raise ValueError(f"第 {idx + 1} 張圖片像素尺寸過大（疑似解壓炸彈），已中止以保護伺服器記憶體。")
             except ValueError:
@@ -2666,14 +2756,14 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         eng, note = _tool_split(job.input_path, output_path, page_range, password, job)
     elif tool == "rotate":
         eng, note = _tool_rotate(
-            job.input_path, output_path, int(opts.get("rotate_angle") or 90), page_range, password, job
+            job.input_path, output_path, _safe_int(opts.get("rotate_angle"), 90), page_range, password, job
         )
     elif tool == "watermark":
         eng, note = _tool_watermark(
             job.input_path,
             output_path,
             str(opts.get("watermark_text") or ""),
-            float(opts.get("watermark_opacity") or 0.22),
+            _safe_float(opts.get("watermark_opacity"), 0.22, 0.06, 0.75),
             page_range,
             password,
             job,
@@ -2685,7 +2775,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             page_range,
             str(opts.get("page_num_pos") or "bottom-center"),
             str(opts.get("page_num_format") or "slash"),
-            int(opts.get("page_num_start") or 1),
+            _safe_int(opts.get("page_num_start"), 1, 1, 999999),
             password,
             job,
         )
@@ -2709,7 +2799,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job.input_path,
             output_path,
             page_range,
-            int(opts.get("image_dpi") or 144),
+            _safe_int(opts.get("image_dpi"), 144, 72, 220),
             password,
             job,
         )
@@ -2737,7 +2827,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             output_path,
             page_range,
             str(opts.get("stamp_position") or "bottom-right"),
-            float(opts.get("stamp_scale") or 0.24),
+            _safe_float(opts.get("stamp_scale"), 0.24, 0.08, 0.55),
             password,
             job,
         )
@@ -2789,7 +2879,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
         eng, note = _tool_split_chunks(
             job.input_path,
             output_path,
-            int(opts.get("chunk_size") or 1),
+            _safe_int(opts.get("chunk_size"), 1, 1, 500),
             stem,
             password,
             job,
@@ -2838,8 +2928,8 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job.input_path,
             output_path,
             str(opts.get("bates_prefix") or "EXH-"),
-            int(opts.get("bates_start") or 1),
-            int(opts.get("bates_digits") or 4),
+            _safe_int(opts.get("bates_start"), 1, 1, 9999999),
+            _safe_int(opts.get("bates_digits"), 4, 2, 8),
             str(opts.get("bates_position") or "bottom-right"),
             page_range,
             password,
@@ -2887,7 +2977,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             output_path,
             out_ext,
             page_range,
-            int(opts.get("image_dpi") or 144),
+            _safe_int(opts.get("image_dpi"), 144, 72, 220),
             password,
             job,
         )
@@ -2897,7 +2987,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             output_path,
             str(opts.get("image_format") or "jpg"),
             page_range,
-            int(opts.get("image_dpi") or 144),
+            _safe_int(opts.get("image_dpi"), 144, 72, 220),
             password,
             job,
         )

@@ -2111,3 +2111,15 @@
   3. **PDF → Word 安全頁數與內嵌大圖上限（`app/converters/pdf_word.py`）**：新增 `MAX_PDF_TO_DOCX_PAGES = 250`、`MAX_PDF_TO_DOCX_LAYOUT_PAGES = 120` 與 `MAX_NATIVE_EMBED_IMAGE_BYTES = 8 MB`，並於頁質預掃描迴圈支援即時取消中止。
   4. **自動化回歸測試（`tests/test_stage135_doc_xml10_and_1c1g_bounds.py`）**：實測 TXT/CSV/HTML 含非法 XML 1.0 字元轉 Word、4 種文字來源轉 PDF 上限與取消、PDF→Word 頁數上限與取消、以及 OOXML／PyMuPDF 像素防護。
 - **驗證結果**：31/31 測試通過（2.58s）。
+
+## Stage 136 — 修復 PDF 瑞士刀 4 項工具頁碼範圍 `NameError`、巨幅海報防 OOM、數值防呆與全後端 AST 守護
+- **備份分支**：`backup/stage-136-pdf-tools-range-and-1c1g-guards`
+- **目標**：徹底修復 4 項 PDF 進階工具在填入指定頁碼範圍時引發 `NameError` 的高嚴重度缺陷、防禦 200 英吋級巨幅工程圖／海報 PDF 渲染 OOM、消除 PIL 影像洩漏與 `NaN`/`inf` 數值崩潰，並建立全後端永久 AST 未定義名稱防線。
+- **核心改動**：
+  1. **修復 4 處真實 `NameError`（`app/converters/pdf_tools.py`）**：將 `_tool_extract_tables_csv`、`_tool_invert_dark_mode`、`_tool_search_text` 與 `_tool_contact_sheet` 中不存在的 `parse_page_range(...)` 全面更正為 `parse_page_spec(...)`。
+  2. **巨幅海報 PDF 動態縮放夾緊防 OOM（`app/converters/pdf_tools.py`）**：新增 `_safe_page_matrix()` 並導入 `_tool_to_image`（3200 px）、`_tool_to_images_zip`（3200 px）與 `_tool_grayscale`（2600 px），即使上傳 14,400×14,400 pt 巨幅海報亦不會配置 GB 級 Pixmap 撐爆 1C1G RAM。
+  3. **PIL 影像資源清理與像素炸彈防禦（`app/converters/pdf_tools.py`）**：
+     - `_tool_to_image()` 提前擷取 `out_w, out_h` 再關閉 `canvas`，並在 `finally:` 確保中止或例外時關閉所有已渲染 `rendered` 影像；
+     - `_tool_sign_stamp()` 補齊 `MAX_PDF_IMAGE_PIXELS`（8,000 萬像素）上限與 `DecompressionBombError` 防護，並與 `_tool_images_to_pdf()` 同步以 `finally:` 關閉所有中繼 PIL 影像。
+  4. **防 `NaN`/`inf` 數值安全轉換與全後端 AST 守護（`app/converters/pdf_tools.py`, `tests/test_stage136_pdf_tools_range_and_1c1g_guards.py`）**：新增 `_safe_int()`／`_safe_float()` 套用於 `process_pdf_tool()` 與子工具；於測試加入全體 `app/**/*.py` AST 未定義名稱永久守護。
+- **驗證結果**：18/18 測試通過（1.15s）。
