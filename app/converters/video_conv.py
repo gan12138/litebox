@@ -17,7 +17,9 @@ import select
 import shutil
 import signal
 import subprocess
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -402,6 +404,21 @@ def _run_ffmpeg_video(
     if job is not None:
         job.register_process(proc)
 
+    # 獨立背景執行緒即時抽排 stderr 至 60 行有界環形緩衝區，徹底杜絕 64 KB POSIX 管線滿載死鎖與記憶體膨脹
+    stderr_tail: deque[str] = deque(maxlen=60)
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for ln in proc.stderr:
+                stderr_tail.append(ln.rstrip("\r\n")[:400])
+        except Exception:
+            pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, name="ffmpeg-vid-stderr", daemon=True)
+    stderr_thread.start()
+
     deadline = time.monotonic() + limit
     last_speed = ""
 
@@ -470,12 +487,13 @@ def _run_ffmpeg_video(
             raise JobCancelledError("任務已手動中止。")
 
         remaining = max(1.0, deadline - time.monotonic())
-        _, stderr_text = proc.communicate(timeout=remaining)
-        return proc.returncode, stderr_text or ""
+        proc.wait(timeout=remaining)
+        stderr_thread.join(timeout=2.0)
+        return proc.returncode, "\n".join(stderr_tail)
     except subprocess.TimeoutExpired:
         _kill_proc_group(proc)
         try:
-            proc.communicate(timeout=5)
+            proc.wait(timeout=5)
         except Exception:
             pass
         raise TimeoutError(
@@ -489,6 +507,13 @@ def _run_ffmpeg_video(
             pass
         raise
     finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        stderr_thread.join(timeout=1.0)
         if job is not None:
             job.unregister_process(proc)
 
@@ -721,11 +746,13 @@ def build_video_ffmpeg_cmd(
     if crop_filter:
         vf_parts.append(crop_filter)
     if eff_max_h > 0:
-        # 等比例縮放至目標高度以內且長寬均為 2 的倍數（libx264 硬性要求）
-        vf_parts.append(f"scale=-2:'min({eff_max_h},ih)'")
-        vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        # 雙向限縮（防止 4096×600 超寬全景片於 1C1G 撐爆 x264 記憶體）並強制偶數像素
+        eff_max_w = max(1920, eff_max_h * 2) if eff_max_h >= 1080 else 1920
+        vf_parts.append(
+            f"scale='min({eff_max_w},iw)':'min({eff_max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        )
     else:
-        vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        vf_parts.append("scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2")
 
     eff_fps = video_fps if video_fps > 0 else (24 if preset_key == "tiny" else 0)
     if eff_fps > 0:

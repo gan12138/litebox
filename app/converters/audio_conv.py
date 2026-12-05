@@ -7,7 +7,9 @@ import select
 import shutil
 import signal
 import subprocess
+import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -347,8 +349,22 @@ def _run_ffmpeg_with_progress(
     if job is not None:
         job.register_process(proc)
 
+    # 背景執行緒即時抽排 stderr 至 60 行有界環形緩衝區，杜絕 64 KB POSIX 管線滿載死鎖
+    stderr_tail: deque[str] = deque(maxlen=60)
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for ln in proc.stderr:
+                stderr_tail.append(ln.rstrip("\r\n")[:400])
+        except Exception:
+            pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, name="ffmpeg-aud-stderr", daemon=True)
+    stderr_thread.start()
+
     deadline = time.monotonic() + limit
-    stderr_text = ""
 
     try:
         assert proc.stdout is not None
@@ -415,12 +431,13 @@ def _run_ffmpeg_with_progress(
             raise JobCancelledError("任務已手動中止。")
 
         remaining = max(1.0, deadline - time.monotonic())
-        _, stderr_text = proc.communicate(timeout=remaining)
-        return proc.returncode, stderr_text or ""
+        proc.wait(timeout=remaining)
+        stderr_thread.join(timeout=2.0)
+        return proc.returncode, "\n".join(stderr_tail)
     except subprocess.TimeoutExpired:
         _kill_proc_group(proc)
         try:
-            proc.communicate(timeout=5)
+            proc.wait(timeout=5)
         except Exception:
             pass
         raise TimeoutError(
@@ -434,6 +451,13 @@ def _run_ffmpeg_with_progress(
             pass
         raise
     finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        stderr_thread.join(timeout=1.0)
         if job is not None:
             job.unregister_process(proc)
 

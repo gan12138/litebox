@@ -1914,3 +1914,13 @@
   2. **管理控制台離線停表與無障礙導覽（`static/admin.js`, `static/admin.html`）**：`refreshAdminQueueOnly()` 新增 `navigator.onLine === false` 檢查，掛載 `offline` 立即停表與 `online` 自動恢復，切回總覽分頁即刻刷新佇列，並為 6 顆管理導覽分頁加上 `ArrowLeft`/`ArrowRight`/`Home`/`End` 鍵盤切換。
   3. **快取同步與驗證（`static/index.html`, `static/sw.js`, `tests/test_stage118_engine_transparency_and_admin_a11y.py`）**：升級至 `litebox-shell-v85`（`app.js?v=80`、`admin.js?v=12` 嚴格排除於 SW 快取外），通過全套守衛測試。
 - **驗證結果**：21/21 測試通過（0.71s）。
+
+## Stage 119 — 根治 FFmpeg 影音子行程 64 KB `stderr` 管線死鎖漏洞與超寬全景影片雙向縮放上限
+- **備份分支**：`backup/stage-119-ffmpeg-pipe-deadlock-fix`
+- **目標**：消除實戰手機 VFR／損毀影格影片在 Linux 1C1G VPS 觸發大量 FFmpeg `stderr` 警告時填滿 64 KB 系統管線緩衝、導致任務永久卡死至 600 秒逾時的潛在生產地雷，並限制超寬全景影片記憶體消耗。
+- **核心改動**：
+  1. **影音雙引擎有界背景抽排 `stderr`（`app/converters/video_conv.py`, `app/converters/audio_conv.py`）**：
+     - `_run_ffmpeg_video()` 與 `_run_ffmpeg_with_progress()` 啟動後立即以輕量 daemon 執行緒即時抽排 `proc.stderr` 至 `collections.deque(maxlen=60)`（每行截斷 400 字、常駐上限 < 24 KB），徹底消除 64 KB POSIX pipe 阻塞死鎖與大量警告造成的 RAM 膨脹，並於 `finally` 完整關閉 `stdout`/`stderr` 與回收執行緒。
+  2. **超寬全景影片雙向限縮（`app/converters/video_conv.py`）**：`build_video_ffmpeg_cmd()` 以 `scale='min(eff_max_w,iw)':'min(eff_max_h,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2` 取代單向高度縮放，阻擋 `4096×600` 超寬影片撐爆 1C1G x264 記憶體，同時確保長寬嚴格偶數對齊。
+  3. **自動化驗證（`tests/test_stage119_ffmpeg_pipe_deadlock_fix.py`）**：以真實子行程向 `stderr` 傾倒 250 KB（逾 3 倍系統管線緩衝）實測影音兩大執行器於秒內結束且僅保留尾端 60 行，並以真實 FFmpeg 編碼 `2400×300` 超寬影片驗證輸出 `≤ 1920` 且偶數對齊。
+- **驗證結果**：20/20 測試通過（1.31s）。
