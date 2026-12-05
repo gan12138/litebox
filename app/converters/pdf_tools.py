@@ -80,6 +80,9 @@ MAX_ZIP_PAGES = 40
 MAX_GRAYSCALE_PAGES = 60
 MAX_EXTRACT_IMAGES = 120
 MAX_EXTRACT_TOTAL_BYTES = 80 * 1024 * 1024
+MAX_PAGE_SPEC_TOKENS = 200
+MAX_PAGE_SPEC_OUTPUT = 1000
+MAX_PDF_IMAGE_PIXELS = 80_000_000
 
 
 def _paper_label(w_pt: float, h_pt: float) -> str:
@@ -183,6 +186,8 @@ def parse_page_spec(spec: str, total_pages: int) -> list[int]:
     tokens = [t.strip() for t in raw.replace("，", ",").replace(" ", ",").split(",") if t.strip()]
     if not tokens:
         return list(range(total_pages))
+    if len(tokens) > MAX_PAGE_SPEC_TOKENS:
+        raise ValueError(f"頁碼表達式項目過多（上限 {MAX_PAGE_SPEC_TOKENS} 段），請簡化後重試。")
 
     exclude_mode = all(t.startswith("!") for t in tokens)
     if exclude_mode:
@@ -199,9 +204,13 @@ def parse_page_spec(spec: str, total_pages: int) -> list[int]:
     if any(t.startswith("!") for t in tokens):
         raise ValueError("不可混用一般頁碼與「!」排除語法，請全數使用擷取頁碼或全數使用「!頁碼」刪除。")
 
+    max_allowed = max(MAX_PAGE_SPEC_OUTPUT, total_pages)
     selected: list[int] = []
     for tok in tokens:
-        selected.extend(_parse_single_range(tok, total_pages))
+        chunk = _parse_single_range(tok, total_pages)
+        if len(selected) + len(chunk) > max_allowed:
+            raise ValueError(f"選取總頁數過多（上限 {max_allowed} 頁），為保護 1C1G 記憶體已中止。")
+        selected.extend(chunk)
     if not selected:
         raise ValueError("未指定有效頁碼。")
     return selected
@@ -212,8 +221,11 @@ def _parse_single_range(tok: str, total_pages: int) -> list[int]:
         left, _, right = tok.partition("-")
         left = left.strip()
         right = right.strip()
-        start = int(left) if left else 1
-        end = int(right) if right else total_pages
+        try:
+            start = int(left) if left else 1
+            end = int(right) if right else total_pages
+        except ValueError:
+            raise ValueError(f"無法辨識頁碼範圍「{tok}」，請使用如 1-3, 5 或 odd / even / reverse / !2。")
         if start < 1 or end < 1 or start > total_pages or end > total_pages:
             raise ValueError(f"頁碼範圍「{tok}」超出檔案總頁數（共 {total_pages} 頁）。")
         step = 1 if start <= end else -1
@@ -379,10 +391,13 @@ def _tool_encrypt(
     *,
     allow_print: bool = True,
     allow_copy: bool = True,
+    job: JobRecord | None = None,
 ) -> tuple[str, str]:
     pw = (password or "").strip()
     if len(pw) < 3 or len(pw) > 64:
         raise ValueError("PDF 加密密碼長度須介於 3 至 64 個字元。")
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
     doc = _open_pdf_unlocked(src_path)
     try:
         perms = int(fitz.PDF_PERM_ACCESSIBILITY)
@@ -483,7 +498,9 @@ def _tool_compare_diff(
         doc_b.close()
 
 
-def _tool_decrypt(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+def _tool_decrypt(src_path: Path, output_path: Path, password: str, job: JobRecord | None = None) -> tuple[str, str]:
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
     doc = _safe_open_pdf(src_path)
     try:
         was_encrypted = doc.needs_pass or doc.is_encrypted
@@ -497,7 +514,9 @@ def _tool_decrypt(src_path: Path, output_path: Path, password: str) -> tuple[str
         doc.close()
 
 
-def _tool_strip_meta(src_path: Path, output_path: Path, password: str) -> tuple[str, str]:
+def _tool_strip_meta(src_path: Path, output_path: Path, password: str, job: JobRecord | None = None) -> tuple[str, str]:
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
     doc = _open_pdf_unlocked(src_path, password)
     try:
         doc.set_metadata({})
@@ -773,59 +792,69 @@ def _tool_extract_office_media(src_path: Path, output_path: Path, job: JobRecord
     extracted = 0
     total_bytes = 0
     used_names: set[str] = set()
-    with zipfile.ZipFile(src_path, "r") as zin:
-        entries = zin.infolist()
-        if len(entries) > 5000:
-            raise ValueError("檔案結構異常（內部項目過多），已拒絕處理以保護系統安全。")
-        media_entries = []
-        for info in entries:
-            norm = info.filename.replace("\\", "/")
-            if ".." in norm.split("/") or norm.startswith("/"):
-                raise ValueError("偵測到異常路徑結構，已阻擋提取。")
-            if norm.startswith(("word/media/", "ppt/media/")) and not info.is_dir():
-                media_entries.append(info)
+    try:
+        with zipfile.ZipFile(src_path, "r") as zin:
+            entries = zin.infolist()
+            if len(entries) > 5000:
+                raise ValueError("檔案結構異常（內部項目過多），已拒絕處理以保護系統安全。")
+            media_entries = []
+            for info in entries:
+                norm = info.filename.replace("\\", "/")
+                if ".." in norm.split("/") or norm.startswith("/"):
+                    raise ValueError("偵測到異常路徑結構，已阻擋提取。")
+                if norm.startswith(("word/media/", "ppt/media/")) and not info.is_dir():
+                    media_entries.append((info, norm))
 
-        if not media_entries:
-            raise ValueError("此 Word / PowerPoint 檔案中沒有包含任何嵌入圖片或媒體。")
+            if not media_entries:
+                raise ValueError("此 Word / PowerPoint 檔案中沒有包含任何嵌入圖片或媒體。")
 
-        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zout:
-            for idx, info in enumerate(media_entries):
-                if job.is_cancelled():
-                    raise JobCancelledError("任務已手動中止。")
-                if extracted >= MAX_EXTRACT_IMAGES:
-                    break
-                per_entry_limit = min(25 * 1024 * 1024, MAX_EXTRACT_TOTAL_BYTES - total_bytes)
-                if info.file_size > per_entry_limit or per_entry_limit <= 0:
-                    continue
-                # 64 KB 分塊串流讀取，即時阻斷偽造 file_size 標頭的 Office ZIP 炸彈 OOM
-                chunks: list[bytes] = []
-                got_len = 0
-                oversized = False
-                with zin.open(info, "r") as mfp:
-                    while True:
-                        buf = mfp.read(65536)
-                        if not buf:
-                            break
-                        got_len += len(buf)
-                        if got_len > per_entry_limit:
-                            oversized = True
-                            break
-                        chunks.append(buf)
-                if oversized:
-                    continue
-                data = b"".join(chunks)
-                base_name = Path(info.filename).name or f"media_{idx + 1}.bin"
-                name = base_name
-                dup = 2
-                while name in used_names:
-                    stem, suf = Path(base_name).stem, Path(base_name).suffix
-                    name = f"{stem}_{dup}{suf}"
-                    dup += 1
-                used_names.add(name)
-                zout.writestr(name, data)
-                extracted += 1
-                total_bytes += len(data)
-                job.progress_pct = min(95, max(5, int(((idx + 1) / len(media_entries)) * 95)))
+            with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zout:
+                for idx, (info, norm) in enumerate(media_entries):
+                    if job.is_cancelled():
+                        raise JobCancelledError("任務已手動中止。")
+                    if extracted >= MAX_EXTRACT_IMAGES:
+                        break
+                    per_entry_limit = min(25 * 1024 * 1024, MAX_EXTRACT_TOTAL_BYTES - total_bytes)
+                    if info.file_size > per_entry_limit or per_entry_limit <= 0:
+                        continue
+                    # 64 KB 分塊串流讀取，即時阻斷偽造 file_size 標頭的 Office ZIP 炸彈 OOM
+                    chunks: list[bytes] = []
+                    got_len = 0
+                    oversized = False
+                    with zin.open(info, "r") as mfp:
+                        while True:
+                            buf = mfp.read(65536)
+                            if not buf:
+                                break
+                            got_len += len(buf)
+                            if got_len > per_entry_limit:
+                                oversized = True
+                                break
+                            chunks.append(buf)
+                    if oversized:
+                        continue
+                    data = b"".join(chunks)
+                    base_name = Path(norm).name or f"media_{idx + 1}.bin"
+                    name = base_name
+                    dup = 2
+                    while name in used_names:
+                        stem, suf = Path(base_name).stem, Path(base_name).suffix
+                        name = f"{stem}_{dup}{suf}"
+                        dup += 1
+                    used_names.add(name)
+                    zout.writestr(name, data)
+                    extracted += 1
+                    total_bytes += len(data)
+                    job.progress_pct = min(95, max(5, int(((idx + 1) / len(media_entries)) * 95)))
+    except zipfile.BadZipFile:
+        output_path.unlink(missing_ok=True)
+        raise ValueError("檔案封裝已損毀，不是有效的 DOCX / PPTX 格式。")
+    except RuntimeError:
+        output_path.unlink(missing_ok=True)
+        raise ValueError("此檔案內部封裝受密碼保護或格式異常，無法提取嵌入媒體。")
+    except Exception:
+        output_path.unlink(missing_ok=True)
+        raise
 
     if extracted == 0:
         output_path.unlink(missing_ok=True)
@@ -1066,8 +1095,11 @@ def _tool_edit_meta(
     output_path: Path,
     meta_fields: dict[str, str],
     password: str,
+    job: JobRecord | None = None,
 ) -> tuple[str, str]:
     """無損更新 PDF 書目中繼資料（標題／作者／主題／關鍵字），不重編碼頁面內容。"""
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
     doc = _open_pdf_unlocked(src_path, password)
     try:
         current = dict(doc.metadata or {})
@@ -1098,8 +1130,11 @@ def _tool_repair_clean(
     src_path: Path,
     output_path: Path,
     password: str,
+    job: JobRecord | None = None,
 ) -> tuple[str, str]:
     """純 PyMuPDF 無損 PDF 結構修復與垃圾清理：重建 XRef 索引、去除重複字型與歷史孤兒物件，圖片零重壓縮。"""
+    if job is not None and job.is_cancelled():
+        raise JobCancelledError("任務已手動中止。")
     orig_size = src_path.stat().st_size if src_path.is_file() else 0
     doc = _open_pdf_unlocked(src_path, password)
     try:
@@ -2504,20 +2539,36 @@ def _tool_images_to_pdf(input_paths: list[Path], output_path: Path, job: JobReco
         for idx, img_path in enumerate(input_paths):
             if job.is_cancelled():
                 raise JobCancelledError("任務已手動中止。")
-            with Image.open(img_path) as src_img:
-                im = ImageOps.exif_transpose(src_img)
-                if im.mode in ("RGBA", "LA", "PA"):
-                    bg = Image.new("RGB", im.size, (255, 255, 255))
-                    rgba = im.convert("RGBA")
-                    bg.paste(rgba, mask=rgba.split()[3])
-                    im = bg
-                elif im.mode != "RGB":
-                    im = im.convert("RGB")
-                if max(im.size) > 2200:
-                    im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=86, optimize=True)
-                w, h = im.size
+            try:
+                with Image.open(img_path) as src_img:
+                    if src_img.width <= 0 or src_img.height <= 0:
+                        raise ValueError(f"第 {idx + 1} 張圖片尺寸無效。")
+                    if src_img.width * src_img.height > MAX_PDF_IMAGE_PIXELS:
+                        raise ValueError(
+                            f"第 {idx + 1} 張圖片像素量過大（{src_img.width}×{src_img.height}，超過 8,000 萬像素安全上限），已中止以保護 1C1G 記憶體。"
+                        )
+                    im = ImageOps.exif_transpose(src_img)
+                    has_alpha = im.mode in ("RGBA", "LA", "PA") or (
+                        im.mode == "P" and "transparency" in im.info
+                    )
+                    if has_alpha:
+                        rgba = im.convert("RGBA")
+                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                        bg.paste(rgba, mask=rgba.split()[3])
+                        im = bg
+                    elif im.mode != "RGB":
+                        im = im.convert("RGB")
+                    if max(im.size) > 2200:
+                        im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=86, optimize=True)
+                    w, h = im.size
+            except Image.DecompressionBombError:
+                raise ValueError(f"第 {idx + 1} 張圖片像素尺寸過大（疑似解壓炸彈），已中止以保護伺服器記憶體。")
+            except ValueError:
+                raise
+            except Exception:
+                raise ValueError(f"第 {idx + 1} 張圖片解碼失敗或檔案已損毀，請確認圖片格式是否完整。")
 
             landscape = w > h * 1.1
             page_w, page_h = (841.89, 595.28) if landscape else (595.28, 841.89)
@@ -2673,9 +2724,10 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             password,
             allow_print=bool(opts.get("allow_print", True)),
             allow_copy=bool(opts.get("allow_copy", True)),
+            job=job,
         )
     elif tool == "decrypt":
-        eng, note = _tool_decrypt(job.input_path, output_path, password)
+        eng, note = _tool_decrypt(job.input_path, output_path, password, job=job)
     elif tool == "sign_stamp":
         if len(all_inputs) < 2:
             raise ValueError("PDF 電子簽名／蓋章需要上傳 1 份 PDF 與 1 張簽名／印章圖片。")
@@ -2700,7 +2752,7 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
             job,
         )
     elif tool == "strip_meta":
-        eng, note = _tool_strip_meta(job.input_path, output_path, password)
+        eng, note = _tool_strip_meta(job.input_path, output_path, password, job=job)
     elif tool == "edit_meta":
         eng, note = _tool_edit_meta(
             job.input_path,
@@ -2712,9 +2764,10 @@ def process_pdf_tool(job: JobRecord) -> dict[str, Any]:
                 "keywords": str(opts.get("meta_keywords") or ""),
             },
             password,
+            job=job,
         )
     elif tool == "repair_clean":
-        eng, note = _tool_repair_clean(job.input_path, output_path, password)
+        eng, note = _tool_repair_clean(job.input_path, output_path, password, job=job)
     elif tool == "interleave":
         eng, note = _tool_interleave(
             all_inputs,

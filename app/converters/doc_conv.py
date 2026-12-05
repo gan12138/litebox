@@ -33,6 +33,7 @@ from app.runtime_config import runtime_config
 
 MAX_OOXML_ENTRIES = 5000
 MAX_OOXML_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB 解壓上限，杜絕 ZIP 炸彈癱瘓 1C1G 記憶體
+MAX_OOXML_IMAGE_PIXELS = 40_000_000  # 40 MP 內嵌媒體像素上限，防止小檔 PNG 炸彈於壓縮 DOCX/PPTX 時撐爆 RAM
 MAX_PDF_TO_PPTX_PAGES = 120
 MAX_PDF_TO_PPTX_LONG_EDGE_PX = 2048
 MAX_TXT_TO_DOCX_LINES = 20_000
@@ -335,72 +336,92 @@ def _compress_ooxml(
     total_uncompressed = 0
     already_compressed_exts = {"jpg", "jpeg", "png", "webp", "gif", "mp3", "m4a", "mp4"}
 
-    with zipfile.ZipFile(src, "r") as zin:
-        infos = zin.infolist()
-        if len(infos) > MAX_OOXML_ENTRIES:
-            raise ValueError(f"檔案內部結構項目過多（超過 {MAX_OOXML_ENTRIES} 個），為保護伺服器安全已拒絕處理。")
+    try:
+        with zipfile.ZipFile(src, "r") as zin:
+            infos = zin.infolist()
+            if len(infos) > MAX_OOXML_ENTRIES:
+                raise ValueError(f"檔案內部結構項目過多（超過 {MAX_OOXML_ENTRIES} 個），為保護伺服器安全已拒絕處理。")
 
-        total_items = max(1, len(infos))
-        with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
-            for idx, item in enumerate(infos):
-                if job and job.is_cancelled():
-                    raise JobCancelledError("任務已手動中止。")
-                norm_member = item.filename.replace("\\", "/")
-                if norm_member.startswith("/") or ".." in norm_member.split("/"):
-                    raise ValueError("檔案封裝內含非法路徑（路徑穿越），已攔截處理。")
-                if item.file_size > MAX_OOXML_UNCOMPRESSED_BYTES or (total_uncompressed + item.file_size) > MAX_OOXML_UNCOMPRESSED_BYTES:
-                    raise ValueError("檔案解壓後體積過大（疑似壓縮炸彈），為保護 1C1G 記憶體已中止處理。")
+            total_items = max(1, len(infos))
+            with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+                for idx, item in enumerate(infos):
+                    if job and job.is_cancelled():
+                        raise JobCancelledError("任務已手動中止。")
+                    norm_member = item.filename.replace("\\", "/")
+                    if norm_member.startswith("/") or ".." in norm_member.split("/"):
+                        raise ValueError("檔案封裝內含非法路徑（路徑穿越），已攔截處理。")
+                    if item.file_size > MAX_OOXML_UNCOMPRESSED_BYTES or (total_uncompressed + item.file_size) > MAX_OOXML_UNCOMPRESSED_BYTES:
+                        raise ValueError("檔案解壓後體積過大（疑似壓縮炸彈），為保護 1C1G 記憶體已中止處理。")
 
-                remaining_budget = MAX_OOXML_UNCOMPRESSED_BYTES - total_uncompressed
-                data = _read_zip_member_bounded(zin, item, remaining_budget)
-                total_uncompressed += len(data)
+                    remaining_budget = MAX_OOXML_UNCOMPRESSED_BYTES - total_uncompressed
+                    data = _read_zip_member_bounded(zin, item, remaining_budget)
+                    total_uncompressed += len(data)
 
-                lower_name = norm_member.lower()
-                is_media = lower_name.startswith(("word/media/", "ppt/media/"))
-                ext = Path(lower_name).suffix.lstrip(".")
-                if is_media and ext in ("jpg", "jpeg", "png", "webp", "bmp") and len(data) > 16 * 1024:
-                    try:
-                        with Image.open(io.BytesIO(data)) as img:
-                            out_buf = io.BytesIO()
-                            work = img.copy()
-                            if max(work.size) > max_dim:
-                                work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-                            if ext in ("jpg", "jpeg"):
-                                if work.mode != "RGB":
-                                    work = work.convert("RGB")
-                                work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
-                            elif ext == "png":
-                                if work.mode in ("RGB", "RGBA") and preset_key != "high":
-                                    colors = 128 if preset_key == "small" else 256
-                                    method = (
-                                        Image.Quantize.FASTOCTREE
-                                        if work.mode == "RGBA"
-                                        else Image.Quantize.MEDIANCUT
+                    lower_name = norm_member.lower()
+                    is_media = lower_name.startswith(("word/media/", "ppt/media/"))
+                    ext = Path(lower_name).suffix.lstrip(".")
+                    if is_media and ext in ("jpg", "jpeg", "png", "webp", "bmp") and len(data) > 16 * 1024:
+                        try:
+                            with Image.open(io.BytesIO(data)) as img:
+                                if img.width * img.height > MAX_OOXML_IMAGE_PIXELS:
+                                    raise ValueError("skip_huge_embedded_image")
+                                out_buf = io.BytesIO()
+                                work = img.copy()
+                                if max(work.size) > max_dim:
+                                    work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                                if ext in ("jpg", "jpeg"):
+                                    has_alpha = work.mode in ("RGBA", "LA", "PA") or (
+                                        work.mode == "P" and "transparency" in work.info
                                     )
-                                    work = work.quantize(colors=colors, method=method)
-                                work.save(out_buf, format="PNG", optimize=True, compress_level=9)
-                            elif ext == "webp":
-                                work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
-                            elif ext == "bmp":
-                                work.save(out_buf, format="BMP")
-                            candidate = out_buf.getvalue()
-                            if 0 < len(candidate) < len(data):
-                                data = candidate
-                                media_compressed += 1
-                    except Exception:
-                        pass
+                                    if has_alpha:
+                                        rgba = work.convert("RGBA")
+                                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                                        bg.paste(rgba, mask=rgba.split()[3])
+                                        work = bg
+                                    elif work.mode != "RGB":
+                                        work = work.convert("RGB")
+                                    work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
+                                elif ext == "png":
+                                    if work.mode in ("RGB", "RGBA") and preset_key != "high":
+                                        colors = 128 if preset_key == "small" else 256
+                                        method = (
+                                            Image.Quantize.FASTOCTREE
+                                            if work.mode == "RGBA"
+                                            else Image.Quantize.MEDIANCUT
+                                        )
+                                        work = work.quantize(colors=colors, method=method)
+                                    work.save(out_buf, format="PNG", optimize=True, compress_level=9)
+                                elif ext == "webp":
+                                    work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
+                                elif ext == "bmp":
+                                    work.save(out_buf, format="BMP")
+                                candidate = out_buf.getvalue()
+                                if 0 < len(candidate) < len(data):
+                                    data = candidate
+                                    media_compressed += 1
+                        except Exception:
+                            pass
 
-                # 已壓縮影像直接 ZIP_STORED 省去 1C1G 無效 CPU；XML／文字則走最高壓縮等級 9
-                zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
-                zi.compress_type = (
-                    zipfile.ZIP_STORED
-                    if (is_media and ext in already_compressed_exts)
-                    else zipfile.ZIP_DEFLATED
-                )
-                zout.writestr(zi, data)
-                if job is not None and (idx % 5 == 0 or idx == total_items - 1):
-                    job.progress_pct = min(95, max(5, int(((idx + 1) / total_items) * 95)))
-                    job.progress_detail = f"已處理封裝元件 {idx + 1} / {total_items}"
+                    # 已壓縮影像直接 ZIP_STORED 省去 1C1G 無效 CPU；XML／文字則走最高壓縮等級 9
+                    zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                    zi.compress_type = (
+                        zipfile.ZIP_STORED
+                        if (is_media and ext in already_compressed_exts)
+                        else zipfile.ZIP_DEFLATED
+                    )
+                    zout.writestr(zi, data)
+                    if job is not None and (idx % 5 == 0 or idx == total_items - 1):
+                        job.progress_pct = min(95, max(5, int(((idx + 1) / total_items) * 95)))
+                        job.progress_detail = f"已處理封裝元件 {idx + 1} / {total_items}"
+    except zipfile.BadZipFile:
+        dst.unlink(missing_ok=True)
+        raise ValueError("檔案封裝已損毀，不是有效的 DOCX / PPTX 格式。")
+    except RuntimeError:
+        dst.unlink(missing_ok=True)
+        raise ValueError("此 Office 檔案已加密或封裝異常，無法進行壓縮處理。")
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
 
     if dst.stat().st_size >= src.stat().st_size:
         shutil.copy2(src, dst)

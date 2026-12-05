@@ -1762,3 +1762,15 @@
   5. **PDF 工具初始 `target_ext` 修正與多檔 `UploadFile` 句柄回收（`app/main.py`）**：補齊 `extract_tables_csv`（`csv`）、`extract_toc_links`（`txt`）與 `search_text`（`txt`）入隊時 `JobRecord.target_ext` 一致性；為 `create_job`、`inspect_pdf_endpoint`、`create_pdf_tool_job` 加上 `finally` 強制關閉所有上傳檔案句柄，並限制 `/api/admin/settings/import` 單次最多 100 欄。
   6. **自動化驗證（`tests/test_stage106_security_fuzz_and_hardening.py`）**：驗證 1 MB 超長密碼毫秒級拒絕、BiDi RLO 標頭過濾、`NaN/Inf` 表單安全入隊、3 項 PDF 工具初始 `target_ext`、`.zip`/`.md`/0-byte/BOM-PHP 攔截與多檔失敗零孤兒暫存目錄。
 - **驗證結果**：10/10 測試通過（0.87s）。
+
+## Stage 107 — PDF 瑞士刀（全 40 項）與 Office 壓縮引擎邊界強化：防頁碼放大炸彈、防內嵌圖解壓炸彈、調色盤透明白底與全工具取消稽核
+- **備份分支**：`backup/stage-107-pdf-and-doc-edge-hardening`
+- **目標**：補齊 40 項 PDF 工具與 OOXML 壓縮引擎的惡意輸入與記憶體炸彈邊界，確保 1C1G VPS 不受重複頁碼放大或內嵌圖解壓炸彈影響。
+- **核心改動**：
+  1. **防頁碼表達式放大炸彈與友善錯誤（`app/converters/pdf_tools.py`）**：為 `parse_page_spec()` 增設最多 200 段（`MAX_PAGE_SPEC_TOKENS`）與輸出頁數上限（`max(1000, total_pages)`），阻斷 `1-100,1-100,...` 重複放大 OOM；修正 `_parse_single_range()` 遇到非數字範圍（如 `abc-def`）時改拋繁中 `ValueError`。
+  2. **多圖轉 PDF 與 OOXML 壓縮防圖片解壓炸彈＋調色盤透明白底（`app/converters/pdf_tools.py`, `app/converters/doc_conv.py`）**：
+     - `_tool_images_to_pdf()` 新增 80 MP 像素上限（`MAX_PDF_IMAGE_PIXELS`）、攔截 `Image.DecompressionBombError` 與損毀圖檔，並對 `P` 調色盤透明 PNG 以純白背景合成（不再出現黑底）。
+     - `_compress_ooxml()` 於 `img.copy()` 前檢查 `MAX_OOXML_IMAGE_PIXELS`（40 MP）杜絕 DOCX/PPTX 內嵌小檔 PNG 炸彈 OOM，並統一攔截 `BadZipFile` / 加密封裝且清除殘留輸出檔。
+  3. **Office 原圖提取異常清理與全 40 項 PDF 工具取消覆蓋（`app/converters/pdf_tools.py`）**：強化 `_tool_extract_office_media()` 的損毀／加密封裝錯誤與路徑正規化；為 `_tool_encrypt`、`_tool_decrypt`、`_tool_strip_meta`、`_tool_edit_meta`、`_tool_repair_clean` 補齊 `job.is_cancelled()` 檢查（達成全 40 項 100% 覆蓋）。
+  4. **自動化驗證（`tests/test_stage107_pdf_and_doc_edge_hardening.py`）**：驗證頁碼炸彈攔截、透明調色盤 PNG 實算像素為純白、損毀 Office ZIP 零殘留與 AST 靜態稽核全 40 項工具 100% 具取消檢查與 `finally` 釋放。
+- **驗證結果**：15/15 測試通過（1.20s）。
