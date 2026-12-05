@@ -27,7 +27,7 @@ import {
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=26";
+} from "./text-tools.js?v=27";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1168,7 +1168,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=50");
+        const mod = await import("./toolbox.js?v=51");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1322,7 +1322,7 @@ function addFilesToStaging(files) {
     if (!category) {
       const localRoute = resolveLocalDropRoute(ext);
       if (localRoute) {
-        if (!localRouteHit) localRouteHit = localRoute;
+        if (!localRouteHit) localRouteHit = { ...localRoute, file };
         continue;
       }
       showToast(`不支援的檔案格式：${file.name}`, true);
@@ -1408,7 +1408,28 @@ function addFilesToStaging(files) {
   renderStaging();
   if (localRouteHit && addedCount === 0) {
     showToast(localRouteHit.note);
-    jumpToToolboxTool(localRouteHit.tool);
+    jumpToToolboxTool(localRouteHit.tool).then(async () => {
+      if (!localRouteHit.fillId || !localRouteHit.file || localRouteHit.file.size > 2 * 1024 * 1024) return;
+      try {
+        const text = await localRouteHit.file.text();
+        if (localRouteHit.presetSelectId && localRouteHit.presetSelectVal) {
+          const sel = document.getElementById(localRouteHit.presetSelectId);
+          if (sel) {
+            sel.value = localRouteHit.presetSelectVal;
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+        const field = document.getElementById(localRouteHit.fillId);
+        if (field) {
+          field.value = text;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          recordLocalSavings(localRouteHit.file.size);
+          updateLocalSavingsBadge();
+        }
+      } catch {
+        // 忽略本機讀取失敗
+      }
+    });
   } else if (localRouteHit) {
     showToast(`${localRouteHit.note}（已先保留其餘待轉檔清單）`);
   }

@@ -1855,3 +1855,18 @@
   3. **非有限 CSS 數值防溢位（`app/converters/html_docx.py`）**：`_parse_css_pt()` 與 `_parse_css_pct()` 加入 `math.isfinite()` 與 `abs(val) <= 10000` 守衛，杜絕超大 CSS 長度引發 `OverflowError`。
   4. **自動化驗證（`tests/test_stage113_ocr_math_and_html_docx_hardening.py`）**：驗證 3 公尺藍圖 OCR 像素不超標、`ocr_worker` 延遲匯入不變量、OOM `-9` 友善訊息與路徑遮蔽、畸形 CSS／超大 `colspan`/`rowspan`／45 層巢狀 LaTeX 皆可產出合法 `.docx`。
 - **驗證結果**：16/16 測試通過（1.87s）。
+
+## Stage 114 — 智慧拖放自動預填與全類型一鍵零 VPS 情境快捷大擴充（18 種格式拖放即用＋Office/純文字/影片零算力情境）
+- **備份分支**：`backup/stage-114-smart-drop-and-scenarios`
+- **目標**：將近期新增的瀏覽器零 VPS 算力能力（DOCX/PPTX 本機瘦身、Office 抽純文字、HTML/CSV/TXT 轉 Word、本機 WebM 壓縮、3×3 分鏡與 60 項百寶箱）無縫接上主工作臺的一鍵情境與拖放體驗。
+- **核心改動**：
+  1. **18 種智慧拖放零算力路由與自動預填編輯區（`static/text-tools.js`, `static/app.js`）**：
+     - 擴充 `LOCAL_DROP_ROUTES` 新增 `.tsv`（→ `csv-pivot`）、`.sql`/`.xml`/`.css`（→ `code-fmt` 並自動切換語言選單）、`.log`（→ `pii-mask`）與 `.ics`/`.vcf`（→ `card-ics`）。
+     - 拖放純文字類檔案（≤ 2 MB）至主工作臺時，除自動切換至對應零算力工具外，直接於本機 `file.text()` 預填編輯區並即時觸發運算結果，同時計入本地節省流量。
+  2. **補齊全類型一鍵零 VPS 實戰情境（`static/text-tools.js`）**：
+     - 補齊 `document_office`（`.docx`/`.pptx`：本機瘦身 0% VPS / 轉正式 PDF / 本機抽純文字 0% VPS）與 `document_text`（`.txt`/`.csv`/`.html`：本機轉 Word 0% VPS / 排版轉 PDF / 本機精簡瘦身 0% VPS）。
+     - 影片新增「本機 0% VPS 壓 WebM（≤ 8 MB）」與「本機 3×3 分鏡圖」快捷；語音 `aud-wav-local` 預設啟用本地響度峰值正規化。
+  3. **快取同步與自動化驗證（`static/toolbox.js`, `static/index.html`, `static/sw.js`, `tests/test_stage114_smart_drop_and_scenarios.py`）**：
+     - 升級至 `litebox-shell-v82`（`app.js?v=78`, `toolbox.js?v=51`, `text-tools.js?v=27`）。
+     - 驗證全部 18 種智慧拖放路由的工具 ID、預填輸入框 ID 與語言下拉 ID 100% 對應真實 `toolbox.js` DOM，並驗證全部新情境參數與 Stage 43/47/65/78 全站守衛。
+- **驗證結果**：17/17 測試通過（0.72s）。

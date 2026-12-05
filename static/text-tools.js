@@ -1315,7 +1315,7 @@ export function convertConfigFormat(rawText, fromFmt, toFmt, opts = {}) {
   return { output, count: finalKeys.length };
 }
 
-/** 偵測主工作台不需上傳 VPS 的本地專屬格式（ZIP / Markdown / .lbxenc / 字幕 / 設定檔），智慧導流至零算力百寶箱。 */
+/** 偵測主工作台不需上傳 VPS 的本地專屬格式（ZIP / Markdown / .lbxenc / 字幕 / 設定檔 / TSV / SQL / XML / CSS / LOG），智慧導流至零算力百寶箱並可自動預填文字。 */
 const LOCAL_DROP_ROUTES = {
   zip: {
     tool: "zip-lab",
@@ -1323,11 +1323,13 @@ const LOCAL_DROP_ROUTES = {
   },
   md: {
     tool: "md-viewer",
-    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」零算力工具",
+    fillId: "tb-md-input",
+    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」並自動載入內容",
   },
   markdown: {
     tool: "md-viewer",
-    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」零算力工具",
+    fillId: "tb-md-input",
+    note: "Markdown 免上傳！已為你開啟本地「Markdown 預覽匯出」並自動載入內容",
   },
   lbxenc: {
     tool: "file-vault",
@@ -1335,31 +1337,85 @@ const LOCAL_DROP_ROUTES = {
   },
   srt: {
     tool: "subtitle",
-    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+    fillId: "tb-sub-text",
+    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」並自動載入內容",
   },
   vtt: {
     tool: "subtitle",
-    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+    fillId: "tb-sub-text",
+    note: "字幕檔免上傳！已開啟本地「字幕轉檔與調軸」並自動載入內容",
   },
   lrc: {
     tool: "subtitle",
-    note: "歌詞字幕免上傳！已開啟本地「字幕轉檔與調軸」零算力工具",
+    fillId: "tb-sub-text",
+    note: "歌詞字幕免上傳！已開啟本地「字幕轉檔與調軸」並自動載入內容",
   },
   json: {
     tool: "config-conv",
-    note: "JSON 免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+    fillId: "tb-cfg-in",
+    presetSelectId: "tb-cfg-from",
+    presetSelectVal: "json",
+    note: "JSON 免上傳！已開啟本地「ENV / JSON / YAML 互轉」並自動載入內容",
   },
   env: {
     tool: "config-conv",
-    note: "機密設定檔絕不離機！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+    fillId: "tb-cfg-in",
+    presetSelectId: "tb-cfg-from",
+    presetSelectVal: "env",
+    note: "機密設定檔絕不離機！已開啟本地「ENV / JSON / YAML 互轉」並自動載入內容",
   },
   yaml: {
     tool: "config-conv",
-    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+    fillId: "tb-cfg-in",
+    presetSelectId: "tb-cfg-from",
+    presetSelectVal: "yaml-env",
+    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」並自動載入內容",
   },
   yml: {
     tool: "config-conv",
-    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」零算力工具",
+    fillId: "tb-cfg-in",
+    presetSelectId: "tb-cfg-from",
+    presetSelectVal: "yaml-env",
+    note: "設定檔免上傳！已開啟本地「ENV / JSON / YAML 互轉」並自動載入內容",
+  },
+  tsv: {
+    tool: "csv-pivot",
+    fillId: "tb-piv-in",
+    note: "Excel TSV 免上傳！已開啟本地「CSV／Excel 樞紐分組彙總」並自動載入資料",
+  },
+  sql: {
+    tool: "code-fmt",
+    fillId: "tb-cf-in",
+    presetSelectId: "tb-cf-lang",
+    presetSelectVal: "sql",
+    note: "SQL 查詢檔免上傳！已開啟本地「SQL / XML / CSS 格式化」並自動載入內容",
+  },
+  xml: {
+    tool: "code-fmt",
+    fillId: "tb-cf-in",
+    presetSelectId: "tb-cf-lang",
+    presetSelectVal: "xml",
+    note: "XML 檔免上傳！已開啟本地「SQL / XML / CSS 格式化」並自動載入內容",
+  },
+  css: {
+    tool: "code-fmt",
+    fillId: "tb-cf-in",
+    presetSelectId: "tb-cf-lang",
+    presetSelectVal: "css",
+    note: "CSS 樣式表免上傳！已開啟本地「SQL / XML / CSS 格式化」並自動載入內容",
+  },
+  log: {
+    tool: "pii-mask",
+    fillId: "tb-pii-in",
+    note: "系統日誌免上傳！已開啟本地「文字個資脫敏器」並自動載入內容",
+  },
+  ics: {
+    tool: "card-ics",
+    note: "行事曆檔免上傳！已開啟本地「電子名片 VCF・行事曆 ICS」零算力工具",
+  },
+  vcf: {
+    tool: "card-ics",
+    note: "名片檔免上傳！已開啟本地「電子名片 VCF・行事曆 ICS」零算力工具",
   },
 };
 
@@ -1378,9 +1434,11 @@ const SCENARIO_PRESETS = {
   ],
   video: [
     { id: "vid-line-10mb", label: "LINE/Discord ≤10MB" },
+    { id: "vid-local-webm", label: "本機 0% VPS 壓 WebM" },
     { id: "vid-reels-916", label: "9:16 社群直片" },
     { id: "vid-mp3-audio", label: "純抽 MP3" },
     { id: "vid-gif-clip", label: "轉動圖 GIF" },
+    { id: "vid-storyboard-jpg", label: "本機 3×3 分鏡圖" },
   ],
   audio: [
     { id: "aud-voice-tiny", label: "會議語音極小" },
@@ -1392,11 +1450,25 @@ const SCENARIO_PRESETS = {
     { id: "doc-pdf-word", label: "轉可編輯 Word" },
     { id: "doc-pdf-txt", label: "抽純文字 TXT" },
   ],
+  document_office: [
+    { id: "doc-office-compress", label: "本機瘦身 (0% VPS)" },
+    { id: "doc-office-pdf", label: "轉正式 PDF" },
+    { id: "doc-office-txt", label: "本機抽純文字 (0% VPS)" },
+  ],
+  document_text: [
+    { id: "doc-text-docx", label: "本機轉 Word (0% VPS)" },
+    { id: "doc-text-pdf", label: "排版轉 PDF" },
+    { id: "doc-text-minify", label: "本機精簡瘦身 (0% VPS)" },
+  ],
 };
 
 export function getQuickScenarioPresets(category, normExt = "") {
   if (category === "document") {
-    return String(normExt || "").toLowerCase() === "pdf" ? SCENARIO_PRESETS.document_pdf : [];
+    const ext = String(normExt || "").toLowerCase();
+    if (ext === "pdf") return SCENARIO_PRESETS.document_pdf;
+    if (ext === "docx" || ext === "pptx") return SCENARIO_PRESETS.document_office;
+    if (ext === "txt" || ext === "csv" || ext === "html") return SCENARIO_PRESETS.document_text;
+    return [];
   }
   return SCENARIO_PRESETS[category] || [];
 }
@@ -1447,6 +1519,15 @@ export function applyQuickScenarioPreset(item, presetId) {
       item.videoAspect = "";
       item.localVideoWebm = false;
       return "LINE / Discord ≤10MB";
+    case "vid-local-webm":
+      item.action = "convert";
+      item.target = "webm";
+      item.preset = "balanced";
+      item.maxHeight = 480;
+      item.targetSizeMb = 8;
+      item.muteVideo = false;
+      item.localVideoWebm = true;
+      return "瀏覽器 0% VPS 壓縮 WebM（≤8MB）";
     case "vid-reels-916":
       item.action = "convert";
       item.target = "mp4";
@@ -1471,6 +1552,13 @@ export function applyQuickScenarioPreset(item, presetId) {
       item.targetSizeMb = 0;
       item.localVideoWebm = false;
       return "轉動圖 GIF";
+    case "vid-storyboard-jpg":
+      item.action = "convert";
+      item.target = "jpg";
+      item.preset = "balanced";
+      item.targetSizeMb = 0;
+      item.localVideoWebm = false;
+      return "本機 3×3 分鏡縮圖海報";
     case "aud-voice-tiny":
       item.action = "convert";
       item.target = "m4a";
@@ -1487,7 +1575,7 @@ export function applyQuickScenarioPreset(item, presetId) {
       item.action = "convert";
       item.target = "wav";
       item.preset = "balanced";
-      item.audioNormalize = false;
+      item.audioNormalize = true;
       item.audioSpeed = 1;
       item.audioFade = 0;
       item.audioGainDb = 0;
@@ -1510,6 +1598,36 @@ export function applyQuickScenarioPreset(item, presetId) {
       item.target = "txt";
       item.preset = "balanced";
       return "抽純文字 TXT";
+    case "doc-office-compress":
+      item.action = "compress";
+      item.target = item.normExt || "docx";
+      item.preset = "balanced";
+      return "瀏覽器本機 Office 媒體瘦身";
+    case "doc-office-pdf":
+      item.action = "convert";
+      item.target = "pdf";
+      item.preset = "high";
+      return "轉正式 PDF";
+    case "doc-office-txt":
+      item.action = "convert";
+      item.target = "txt";
+      item.preset = "balanced";
+      return "瀏覽器本機抽純文字";
+    case "doc-text-docx":
+      item.action = "convert";
+      item.target = "docx";
+      item.preset = "balanced";
+      return "瀏覽器本機轉 Word (.DOCX)";
+    case "doc-text-pdf":
+      item.action = "convert";
+      item.target = "pdf";
+      item.preset = "high";
+      return "排版轉 PDF";
+    case "doc-text-minify":
+      item.action = "compress";
+      item.target = item.normExt || "txt";
+      item.preset = "balanced";
+      return "瀏覽器本機精簡瘦身";
     default:
       return null;
   }
