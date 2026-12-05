@@ -145,6 +145,12 @@ def _run_cmd(
         _kill_proc_group(proc)
         raise
     finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
         if job is not None:
             job.unregister_process(proc)
 

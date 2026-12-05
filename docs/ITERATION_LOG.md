@@ -1924,3 +1924,14 @@
   2. **超寬全景影片雙向限縮（`app/converters/video_conv.py`）**：`build_video_ffmpeg_cmd()` 以 `scale='min(eff_max_w,iw)':'min(eff_max_h,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2` 取代單向高度縮放，阻擋 `4096×600` 超寬影片撐爆 1C1G x264 記憶體，同時確保長寬嚴格偶數對齊。
   3. **自動化驗證（`tests/test_stage119_ffmpeg_pipe_deadlock_fix.py`）**：以真實子行程向 `stderr` 傾倒 250 KB（逾 3 倍系統管線緩衝）實測影音兩大執行器於秒內結束且僅保留尾端 60 行，並以真實 FFmpeg 編碼 `2400×300` 超寬影片驗證輸出 `≤ 1920` 且偶數對齊。
 - **驗證結果**：20/20 測試通過（1.31s）。
+
+## Stage 120 — 全後端 `subprocess` 管線 FD 清理守衛與生產部署範本防火牆／反代安全強化
+- **備份分支**：`backup/stage-120-deploy-and-subprocess-fd-hardening`
+- **目標**：完成全專案所有子行程管線句柄防洩漏閉環，並修補 Docker/Nginx 反代部署常見的防火牆暴露與非標準埠 CSRF 問題。
+- **核心改動**：
+  1. **全後端 `subprocess.Popen` 管線關閉閉環（`app/converters/doc_conv.py`, `app/converters/pdf_word.py`）**：為 LibreOffice/Ghostscript（`_run_cmd`）與隔離 OCR（`_run_ocr_subprocess`）的 `finally` 補齊 `stdout`/`stderr` 關閉，與 Stage 119 影音引擎達成全站 4 處子行程 100% 零 FD 洩漏。
+  2. **Docker 防火牆本機綁定與 Nginx 反代強化（`docker-compose.yml`, `.env.example`, `deploy/nginx.conf.example`, `.dockerignore`）**：
+     - `docker-compose.yml` 支援 `${BIND_HOST:-0.0.0.0}:${PORT:-8000}:8000`，VPS 前置 Caddy/Nginx 時可設 `BIND_HOST=127.0.0.1` 避免 Docker 繞過 UFW 直接暴露 8000 埠。
+     - `deploy/nginx.conf.example` 升級 `Host $http_host` 與 `X-Forwarded-Host $http_host`，確保非標準埠反代與 CSRF Origin 檢驗完全相容；`.dockerignore` 額外排除 `docs/` 與 `deploy/` 進一步縮減建置上下文。
+  3. **自動化驗證（`tests/test_stage120_deploy_and_subprocess_fd_hardening.py`）**：靜態稽核全後端 4 處子行程管線清理、實測 `_run_cmd()` 0.25 秒內取消中止不殘留，並驗證 Docker/Nginx/`.dockerignore` 安全規則。
+- **驗證結果**：15/15 測試通過（1.13s）。

@@ -5,7 +5,8 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${PORT:-8000}:8000"
+      # 前置 Caddy/Nginx 反代時，建議在 .env 設 BIND_HOST=127.0.0.1 避免 Docker 繞過 UFW 暴露 8000 埠
+      - "${BIND_HOST:-0.0.0.0}:${PORT:-8000}:8000"
     env_file:
       - .env
     environment:

@@ -337,6 +337,12 @@ def _run_ocr_subprocess(
         out_json.unlink(missing_ok=True)
         raise
     finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
         if job is not None:
             job.unregister_process(proc)
 
