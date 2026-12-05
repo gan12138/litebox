@@ -2063,3 +2063,13 @@
   2. **離線匯出獨立 HTML 內嵌 CSP 標頭（`static/text-tools.js?v=30`）**：為 `buildStandaloneMarkdownHtml()` 與 `buildInvoiceHtml()` 加上 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />`，即使使用者於本機 `file://` 開啟亦具備縱深腳本阻擋防護。
   3. **快取同步與自動化驗證（`static/app.js?v=85`, `static/toolbox.js?v=57`, `static/index.html`, `static/sw.js` → `litebox-shell-v91`, `tests/test_stage131_markdown_url_and_html_export_csp.py`）**：以 JSC 實測查詢網址、`//evil.com`、`javascript:`/`data:`、NUL 碰撞、段落接 `---` 與離線 HTML CSP。
 - **驗證結果**：20/20 測試通過（1.03s）。
+
+## Stage 132 — 檔案保險箱檔名／MIME 安全淨化、瀏覽器 OOXML Word XML 1.0 合規強化與 HTML 壓縮防碰撞
+- **備份分支**：`backup/stage-132-vault-and-ooxml-xml10-hardening`
+- **目標**：補齊 `.lbxenc` 解密後中繼檔名與危險腳本 MIME 的安全淨化、消除孤立 UTF-16 代理字元造成 Word／`python-docx` 無法開啟 `.docx` 的隱藏缺陷，並讓 `minifyHtmlSafe()` 免疫佔位符碰撞。
+- **核心改動**：
+  1. **AES-256-GCM 保險箱解封淨化（`static/local-engines.js?v=33`）**：`unpackVaultPayload()` 新增 `_sanitizeVaultFilename()`（剝除 `../`、斜線、控制字元與 BiDi RTLO 副檔名偽裝）與 `_sanitizeVaultMime()`（將 `text/html`/`image/svg+xml`/`javascript` 等可執行型 MIME 安全降級為 `application/octet-stream`），並攔截損毀 JSON 回報友善繁中錯誤。
+  2. **OOXML Word 產生器 XML 1.0 嚴格合規（`static/local-engines.js?v=33`）**：`_xmlEscapeClean()` 新增 O(n) `_stripLoneSurrogates()` 剝除未配對 UTF-16 代理碼位與 `\uFFFE`/`\uFFFF`（同時完整保留合法四位元組 Emoji 與罕用中文字），確保瀏覽器生成之 `.docx` 100% 通過 `zipfile.testzip()` 與 `python-docx` 嚴格解析。
+  3. **HTML 壓縮器動態防碰撞哨兵（`static/local-engines.js?v=33`）**：`minifyHtmlSafe()` 動態避讓原文內容，杜絕私用區或字面哨兵字串被誤替換。
+  4. **快取同步與跨引擎驗證（`static/app.js?v=86`, `static/toolbox.js?v=58`, `static/index.html`, `static/sw.js` → `litebox-shell-v92`, `tests/test_stage132_vault_and_ooxml_xml10_hardening.py`）**：以 JSC 搭配 Python `python-docx` 與 `zipfile` 交叉驗證。
+- **驗證結果**：21/21 測試通過（1.12s）。

@@ -2790,11 +2790,13 @@ export function decodeTextBytesSmart(input) {
 
 export function minifyHtmlSafe(htmlText) {
   const raw = String(htmlText || "");
+  let sentinel = "__LBX_PRE_SLOT__";
+  while (raw.includes(sentinel)) sentinel += "_";
   const saved = [];
   let s = raw.replace(/<(pre|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => {
     const idx = saved.length;
     saved.push(m);
-    return `\uE000PRE${idx}\uE001`;
+    return `${sentinel}${idx}${sentinel}`;
   });
   s = s
     .replace(/<!--(?!\[if)[\s\S]*?-->/g, "")
@@ -2803,12 +2805,32 @@ export function minifyHtmlSafe(htmlText) {
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\n{2,}/g, "\n")
     .trim();
-  return s.replace(/\uE000PRE(\d+)\uE001/g, (_, idx) => saved[Number(idx)] ?? "");
+  const slotRe = new RegExp(`${sentinel}(\\d+)${sentinel}`, "g");
+  return s.replace(slotRe, (_, idx) => saved[Number(idx)] ?? "");
+}
+
+function _stripLoneSurrogates(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // 捨棄無配對的低位代理碼位，避免 Word / lxml 拒絕解析 XML 1.0
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
 }
 
 function _xmlEscapeClean(text) {
-  return String(text ?? "")
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+  return _stripLoneSurrogates(String(text ?? ""))
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -4265,6 +4287,35 @@ export function packVaultPayload(fileName, mimeType, fileBytes) {
   return out;
 }
 
+function _sanitizeVaultFilename(rawName) {
+  const cleaned = String(rawName || "")
+    .replace(/\\/g, "/")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  const parts = cleaned.split("/").filter((p) => p && p !== "." && p !== "..");
+  let base = (parts[parts.length - 1] || "")
+    .replace(/[:*?"<>|]/g, "_")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  if (!base || /^\.+$/.test(base)) return "decrypted_file";
+  return base.slice(0, 180);
+}
+
+function _sanitizeVaultMime(rawMime) {
+  const clean = String(rawMime || "").split(";")[0].trim().toLowerCase();
+  if (
+    !clean ||
+    !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(clean) ||
+    clean === "text/html" ||
+    clean === "application/xhtml+xml" ||
+    clean === "image/svg+xml" ||
+    clean.includes("javascript") ||
+    clean.includes("ecmascript")
+  ) {
+    return "application/octet-stream";
+  }
+  return clean;
+}
+
 export function unpackVaultPayload(payloadBytes) {
   const u8 = payloadBytes instanceof Uint8Array ? payloadBytes : new Uint8Array(payloadBytes);
   if (u8.length < 6) throw new Error("解密後的檔案結構損毀或長度異常。");
@@ -4273,10 +4324,15 @@ export function unpackVaultPayload(payloadBytes) {
   if (metaLen < 2 || metaLen > 4096 || 4 + metaLen > u8.length) {
     throw new Error("解密後的中繼資料長度異常，檔案可能已損毀。");
   }
-  const meta = JSON.parse(_utf8Decode(u8.subarray(4, 4 + metaLen)));
+  let meta;
+  try {
+    meta = JSON.parse(_utf8Decode(u8.subarray(4, 4 + metaLen)));
+  } catch {
+    throw new Error("解密後的中繼資料格式損毀，無法還原檔案資訊。");
+  }
   return {
-    filename: String(meta?.name || "decrypted_file"),
-    mimeType: String(meta?.type || "application/octet-stream"),
+    filename: _sanitizeVaultFilename(meta?.name),
+    mimeType: _sanitizeVaultMime(meta?.type),
     bytes: u8.subarray(4 + metaLen),
   };
 }
