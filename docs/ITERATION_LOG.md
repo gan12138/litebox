@@ -2243,3 +2243,10 @@
      - `litebox check` 同步套用 `try/except OSError` 安全讀取主庫與 WAL 檔案大小。
   2. **獨立冷啟動診斷驗證（`tests/test_stage147_admin_diagnostics_telemetry.py`）**：驗證管理員登入取得診斷 JSON 時 `heavy_modules_loaded == []`、絕不外洩 API Key 或密碼、且回報 `app_version == "3.5.0"` 與 100 項工具摘要。
 - **驗證結果**：`.venv/bin/pytest -q tests/` **415 / 415 全部通過（55.03s）**。
+
+## Stage 148 — CLI JSON 監控契約驗收與 8 小時自主迭代最終收尾（`v3.5.0`）
+- **備份分支**：`backup/stage-148-cli-json-final-signoff`（同步更新 `backup/stage-final-v3.5.0`）
+- **目標**：驗證 `litebox check --json`、`litebox doctor --json` 與 `litebox stats --json` 三大監控自動化輸出契約，並完成全倉庫 416 項測試最終綠燈收尾（抵達 10:00 HKT 時限）。
+- **核心改動**：
+  1. **CLI JSON 契約測試（`tests/test_stage148_cli_json_outputs_and_final_audit.py`）**：驗證三大 `--json` 指令皆回傳合法 JSON、`version == "3.5.0"`、`healthy/ok == True`、`fail_count == 0` 與 `ocr_isolated == True`。
+- **驗證結果**：`.venv/bin/pytest -q tests/` **416 / 416 全部通過（57.09s）**。
