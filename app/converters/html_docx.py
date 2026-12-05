@@ -65,7 +65,7 @@ class _Node:
     children: list[_Node] = field(default_factory=list)
 
 
-_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 _MAX_DOM_DEPTH = 48
 _MAX_TABLE_COLS = 24
 _MAX_TABLE_ROWS = 200

@@ -37,7 +37,9 @@ MAX_OOXML_IMAGE_PIXELS = 40_000_000  # 40 MP 內嵌媒體像素上限，防止�
 MAX_PDF_TO_PPTX_PAGES = 120
 MAX_PDF_TO_PPTX_LONG_EDGE_PX = 2048
 MAX_TXT_TO_DOCX_LINES = 20_000
-_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MAX_TXT_TO_PDF_LINES = 15_000
+MAX_RENDER_PDF_PAGES = 200
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 
 
 def _read_zip_member_bounded(zin: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
@@ -266,16 +268,25 @@ def _compress_pdf_pymupdf(
                         continue
                     with Image.open(io.BytesIO(raw_bytes)) as pil_img:
                         w, h = pil_img.size
+                        if w * h > MAX_OOXML_IMAGE_PIXELS:
+                            continue
                         if pil_img.mode in ("RGBA", "LA", "PA"):
                             continue
                         rgb = pil_img.convert("RGB") if pil_img.mode != "RGB" else pil_img
-                        if max(w, h) > max_px:
-                            rgb.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
-                        buf = io.BytesIO()
-                        rgb.save(buf, format="JPEG", quality=jpeg_q, optimize=True)
-                        new_bytes = buf.getvalue()
-                        if len(new_bytes) < int(len(raw_bytes) * 0.92):
-                            page.replace_image(xref, stream=new_bytes)
+                        try:
+                            if max(w, h) > max_px:
+                                rgb.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+                            buf = io.BytesIO()
+                            rgb.save(buf, format="JPEG", quality=jpeg_q, optimize=True)
+                            new_bytes = buf.getvalue()
+                            if len(new_bytes) < int(len(raw_bytes) * 0.92):
+                                page.replace_image(xref, stream=new_bytes)
+                        finally:
+                            if rgb is not pil_img:
+                                try:
+                                    rgb.close()
+                                except Exception:
+                                    pass
                 except Exception:
                     continue
             if job is not None:
@@ -372,35 +383,48 @@ def _compress_ooxml(
                                 if img.width * img.height > MAX_OOXML_IMAGE_PIXELS:
                                     raise ValueError("skip_huge_embedded_image")
                                 out_buf = io.BytesIO()
-                                work = img.copy()
-                                if max(work.size) > max_dim:
-                                    work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-                                if ext in ("jpg", "jpeg"):
-                                    has_alpha = work.mode in ("RGBA", "LA", "PA") or (
-                                        work.mode == "P" and "transparency" in work.info
-                                    )
-                                    if has_alpha:
-                                        rgba = work.convert("RGBA")
-                                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-                                        bg.paste(rgba, mask=rgba.split()[3])
-                                        work = bg
-                                    elif work.mode != "RGB":
-                                        work = work.convert("RGB")
-                                    work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
-                                elif ext == "png":
-                                    if work.mode in ("RGB", "RGBA") and preset_key != "high":
-                                        colors = 128 if preset_key == "small" else 256
-                                        method = (
-                                            Image.Quantize.FASTOCTREE
-                                            if work.mode == "RGBA"
-                                            else Image.Quantize.MEDIANCUT
+                                created_imgs: list[Image.Image] = []
+                                try:
+                                    work = img.copy()
+                                    created_imgs.append(work)
+                                    if max(work.size) > max_dim:
+                                        work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                                    if ext in ("jpg", "jpeg"):
+                                        has_alpha = work.mode in ("RGBA", "LA", "PA") or (
+                                            work.mode == "P" and "transparency" in work.info
                                         )
-                                        work = work.quantize(colors=colors, method=method)
-                                    work.save(out_buf, format="PNG", optimize=True, compress_level=9)
-                                elif ext == "webp":
-                                    work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
-                                elif ext == "bmp":
-                                    work.save(out_buf, format="BMP")
+                                        if has_alpha:
+                                            rgba = work.convert("RGBA")
+                                            created_imgs.append(rgba)
+                                            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                                            created_imgs.append(bg)
+                                            bg.paste(rgba, mask=rgba.split()[3])
+                                            work = bg
+                                        elif work.mode != "RGB":
+                                            work = work.convert("RGB")
+                                            created_imgs.append(work)
+                                        work.save(out_buf, format="JPEG", quality=jpeg_q, optimize=True)
+                                    elif ext == "png":
+                                        if work.mode in ("RGB", "RGBA") and preset_key != "high":
+                                            colors = 128 if preset_key == "small" else 256
+                                            method = (
+                                                Image.Quantize.FASTOCTREE
+                                                if work.mode == "RGBA"
+                                                else Image.Quantize.MEDIANCUT
+                                            )
+                                            work = work.quantize(colors=colors, method=method)
+                                            created_imgs.append(work)
+                                        work.save(out_buf, format="PNG", optimize=True, compress_level=9)
+                                    elif ext == "webp":
+                                        work.save(out_buf, format="WEBP", quality=jpeg_q, method=4)
+                                    elif ext == "bmp":
+                                        work.save(out_buf, format="BMP")
+                                finally:
+                                    for cimg in created_imgs:
+                                        try:
+                                            cimg.close()
+                                        except Exception:
+                                            pass
                                 candidate = out_buf.getvalue()
                                 if 0 < len(candidate) < len(data):
                                     data = candidate
@@ -588,11 +612,13 @@ td {{ border: 0.5pt solid #94a3b8; padding: 5pt 6pt; }}
                 writer = fitz.DocumentWriter(str(dst))
                 try:
                     more = 1
-                    while more:
+                    rendered_pages = 0
+                    while more and rendered_pages < MAX_RENDER_PDF_PAGES:
                         dev = writer.begin_page(mediabox)
                         more, _ = story.place(where)
                         story.draw(dev)
                         writer.end_page()
+                        rendered_pages += 1
                 finally:
                     writer.close()
                 return "PyMuPDF 輕量引擎（備援模式）", "本機未裝 LibreOffice，已改用輕量備援模式轉出（部署 Docker 後將自動切換 LibreOffice 完整排版）"
@@ -624,12 +650,18 @@ td {{ border: 0.5pt solid #94a3b8; padding: 5pt 6pt; }}
         y = 54.0
         margin_x = 50.0
         max_w = 595.0 - margin_x * 2
+        hit_page_cap = False
         for txt, fsize in lines:
+            if hit_page_cap:
+                break
             est_chars = max(16, int(max_w / (fsize * 0.95)))
             wrapped = [txt[i : i + est_chars] for i in range(0, len(txt), est_chars)] or [txt]
             line_h = fsize * 1.6
             for seg in wrapped:
                 if y + line_h > 790:
+                    if len(out_pdf) >= MAX_RENDER_PDF_PAGES:
+                        hit_page_cap = True
+                        break
                     page = out_pdf.new_page(width=595, height=842)
                     y = 54.0
                 page.insert_text((margin_x, y), seg, fontsize=fsize, **font_kwargs)
@@ -887,14 +919,19 @@ class _HtmlBlockParser(HTMLParser):
         return self.blocks
 
 
-def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
-    """將繁中／多語系 HTML 依標題階層、清單、引用區塊、分隔線與原生表格格線排版為 A4 PDF。"""
+def _render_structured_html_to_pdf(
+    sanitized_html: str,
+    dst: Path,
+    *,
+    job: JobRecord | None = None,
+) -> bool:
+    """將繁中／多語系 HTML 依標題階層、清單、引用區塊、分隔線與原生表格格線排版為 A4 PDF（具頁數上限防 OOM）。"""
     parser = _HtmlBlockParser()
     parser.feed(sanitized_html)
     blocks = parser.finish()
     if not blocks:
-        _render_lines_to_pdf([("(空白網頁文件)", 11.0)], dst)
-        return
+        _render_lines_to_pdf([("(空白網頁文件)", 11.0)], dst, job=job)
+        return False
 
     cjk_font = _detect_cjk_font_file()
     font_kwargs: dict[str, Any] = {"fontname": "china-t"}
@@ -905,24 +942,34 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
     margin_x = 46.0
     max_w = page_w - margin_x * 2
     out_pdf = fitz.open()
+    truncated = False
     try:
         page = out_pdf.new_page(width=page_w, height=page_h)
         y = 52.0
 
-        def _ensure_space(need_h: float) -> None:
-            nonlocal page, y
+        def _ensure_space(need_h: float) -> bool:
+            nonlocal page, y, truncated
             if y + need_h > page_h - 48.0:
+                if len(out_pdf) >= MAX_RENDER_PDF_PAGES:
+                    truncated = True
+                    return False
                 page = out_pdf.new_page(width=page_w, height=page_h)
                 y = 52.0
+            return True
 
         def _wrap_text(txt: str, fsize: float, avail_w: float) -> list[str]:
             est = max(12, int(avail_w / (fsize * 0.92)))
             return [txt[i : i + est] for i in range(0, len(txt), est)] or [txt]
 
-        for blk in blocks:
+        for b_idx, blk in enumerate(blocks):
+            if truncated:
+                break
+            if job is not None and b_idx % 25 == 0 and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             kind = blk["kind"]
             if kind == "hr":
-                _ensure_space(16.0)
+                if not _ensure_space(16.0):
+                    break
                 page.draw_line((margin_x, y), (page_w - margin_x, y), color=(0.78, 0.82, 0.88), width=0.8)
                 y += 14.0
                 continue
@@ -936,7 +983,8 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
                 max_ch = max(5, int((col_w - 8) / (fsize * 0.78)))
                 y += 4.0
                 for r_i, (is_hdr, cells) in enumerate(trows):
-                    _ensure_space(row_h + 2.0)
+                    if not _ensure_space(row_h + 2.0):
+                        break
                     fill = (0.91, 0.94, 0.99) if (is_hdr or r_i == 0) else ((0.975, 0.985, 0.995) if r_i % 2 == 1 else (1.0, 1.0, 1.0))
                     page.draw_rect(fitz.Rect(margin_x, y, margin_x + max_w, y + row_h), color=(0.8, 0.84, 0.9), fill=fill, width=0.5)
                     for c in range(ncols):
@@ -958,7 +1006,8 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
                 y += 6.0 if y > 56.0 else 0.0
                 segs = _wrap_text(txt, fsize, max_w)
                 line_h = fsize * 1.45
-                _ensure_space(line_h * len(segs) + 10.0)
+                if not _ensure_space(line_h * len(segs) + 10.0):
+                    break
                 for seg in segs:
                     page.insert_text((margin_x, y + fsize), seg, fontsize=fsize, color=(0.06, 0.12, 0.28), **font_kwargs)
                     y += line_h
@@ -972,7 +1021,8 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
                 segs = _wrap_text(txt, fsize, max_w - 22.0)
                 line_h = fsize * 1.5
                 box_h = len(segs) * line_h + 10.0
-                _ensure_space(box_h + 6.0)
+                if not _ensure_space(box_h + 6.0):
+                    break
                 page.draw_rect(fitz.Rect(margin_x, y, margin_x + max_w, y + box_h), fill=(0.95, 0.97, 0.995), width=0)
                 page.draw_rect(fitz.Rect(margin_x, y, margin_x + 3.2, y + box_h), fill=(0.11, 0.31, 0.85), width=0)
                 ty = y + 5.0
@@ -985,7 +1035,8 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
                 segs = _wrap_text(f"•  {txt}", fsize, max_w - 14.0)
                 line_h = fsize * 1.5
                 for seg in segs:
-                    _ensure_space(line_h)
+                    if not _ensure_space(line_h):
+                        break
                     page.insert_text((margin_x + 12.0, y + fsize), seg, fontsize=fsize, color=(0.12, 0.16, 0.22), **font_kwargs)
                     y += line_h
                 y += 3.0
@@ -994,18 +1045,26 @@ def _render_structured_html_to_pdf(sanitized_html: str, dst: Path) -> None:
                 segs = _wrap_text(txt, fsize, max_w)
                 line_h = fsize * 1.52
                 for seg in segs:
-                    _ensure_space(line_h)
+                    if not _ensure_space(line_h):
+                        break
                     page.insert_text((margin_x, y + fsize), seg, fontsize=fsize, color=(0.12, 0.16, 0.22), **font_kwargs)
                     y += line_h
                 y += 5.0
 
         out_pdf.save(str(dst), deflate=True)
+        return truncated
     finally:
         out_pdf.close()
 
 
-def _render_lines_to_pdf(lines: list[tuple[str, float]], dst: Path) -> None:
+def _render_lines_to_pdf(
+    lines: list[tuple[str, float]],
+    dst: Path,
+    *,
+    job: JobRecord | None = None,
+) -> bool:
     out_pdf = fitz.open()
+    truncated = False
     try:
         cjk_font = _detect_cjk_font_file()
         font_kwargs: dict[str, Any] = {"fontname": "china-t"}
@@ -1017,27 +1076,40 @@ def _render_lines_to_pdf(lines: list[tuple[str, float]], dst: Path) -> None:
         y = 54.0
         margin_x = 48.0
         max_w = 595.0 - margin_x * 2
-        for txt, fsize in lines:
+        for l_idx, (txt, fsize) in enumerate(lines):
+            if truncated:
+                break
+            if job is not None and l_idx % 80 == 0 and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             est_chars = max(18, int(max_w / (fsize * 0.92)))
             wrapped = [txt[i : i + est_chars] for i in range(0, len(txt), est_chars)] or [txt]
             line_h = fsize * 1.55
             for seg in wrapped:
                 if y + line_h > 792:
+                    if len(out_pdf) >= MAX_RENDER_PDF_PAGES:
+                        truncated = True
+                        break
                     page = out_pdf.new_page(width=595, height=842)
                     y = 54.0
                 page.insert_text((margin_x, y), seg, fontsize=fsize, **font_kwargs)
                 y += line_h
             y += fsize * 0.35
         out_pdf.save(str(dst), deflate=True)
+        return truncated
     finally:
         out_pdf.close()
 
 
-def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
-    """將 CSV 渲染為帶表頭底色、每頁重複表頭與斑馬紋的精準格線 A4 PDF（超過 5 欄自動切換橫向）。"""
+def _render_csv_table_to_pdf(
+    rows: list[list[str]],
+    dst: Path,
+    *,
+    job: JobRecord | None = None,
+) -> bool:
+    """將 CSV 渲染為帶表頭底色、每頁重複表頭與斑馬紋的精準格線 A4 PDF（超過 5 欄自動切換橫向，具頁數上限）。"""
     if not rows:
-        _render_lines_to_pdf([("(空白 CSV)", 11.0)], dst)
-        return
+        _render_lines_to_pdf([("(空白 CSV)", 11.0)], dst, job=job)
+        return False
 
     num_cols = max(1, min(14, max(len(r) for r in rows)))
     landscape = num_cols > 5
@@ -1060,6 +1132,7 @@ def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
     body = rows[1:]
 
     out_pdf = fitz.open()
+    truncated = False
     try:
         def _draw_row(page: fitz.Page, y_top: float, cells: list[str], *, is_header: bool, stripe: bool) -> None:
             fill = (0.91, 0.94, 0.99) if is_header else ((0.97, 0.98, 0.995) if stripe else (1.0, 1.0, 1.0))
@@ -1087,7 +1160,12 @@ def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
         y += row_h
 
         for r_idx, row in enumerate(body):
+            if job is not None and r_idx % 100 == 0 and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             if y + row_h > page_h - margin_bottom:
+                if len(out_pdf) >= MAX_RENDER_PDF_PAGES:
+                    truncated = True
+                    break
                 page = out_pdf.new_page(width=page_w, height=page_h)
                 y = margin_top
                 _draw_row(page, y, header, is_header=True, stripe=False)
@@ -1096,6 +1174,7 @@ def _render_csv_table_to_pdf(rows: list[list[str]], dst: Path) -> None:
             y += row_h
 
         out_pdf.save(str(dst), deflate=True)
+        return truncated
     finally:
         out_pdf.close()
 
@@ -1188,10 +1267,8 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
         doc.save(str(dst))
         return "HTML → Word 排版引擎", "已安全濾除腳本並轉換為可編輯 Word 文件"
 
-    xml_ctrl_re = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
     if src_ext == "csv":
-        raw_csv = xml_ctrl_re.sub("", _read_text_smart(src))
+        raw_csv = _XML_CTRL_RE.sub("", _read_text_smart(src))
         rows = list(csv.reader(io.StringIO(raw_csv)))[:3000]
         if not rows:
             doc.add_paragraph("(空白 CSV)")
@@ -1228,7 +1305,13 @@ def _text_source_to_docx(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
     return "純文字 → Word 引擎", note
 
 
-def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
+def _text_source_to_pdf(
+    src: Path,
+    src_ext: str,
+    dst: Path,
+    *,
+    job: JobRecord | None = None,
+) -> tuple[str, str]:
     if src_ext == "html":
         sanitized = _SCRIPT_STYLE_RE.sub("", _read_text_smart(src))
         has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in sanitized)
@@ -1237,29 +1320,55 @@ def _text_source_to_pdf(src: Path, src_ext: str, dst: Path) -> tuple[str, str]:
             mediabox = fitz.paper_rect("a4")
             where = mediabox + (48, 48, -48, -48)
             writer = fitz.DocumentWriter(str(dst))
+            truncated = False
             try:
                 more = 1
+                rendered_pages = 0
                 while more:
+                    if job is not None and job.is_cancelled():
+                        raise JobCancelledError("任務已手動中止。")
+                    if rendered_pages >= MAX_RENDER_PDF_PAGES:
+                        truncated = True
+                        break
                     dev = writer.begin_page(mediabox)
                     more, _ = story.place(where)
                     story.draw(dev)
                     writer.end_page()
+                    rendered_pages += 1
             finally:
                 writer.close()
-            return "PyMuPDF HTML Story 引擎", "已安全濾除腳本並排版為 A4 PDF"
-        _render_structured_html_to_pdf(sanitized, dst)
-        return "PyMuPDF 繁中結構化 HTML → PDF 引擎", "已保留標題、清單、引用與表格格線並排版為 A4 PDF"
+            note = (
+                f"已安全濾除腳本並排版為 A4 PDF（已達單次安全上限 {MAX_RENDER_PDF_PAGES} 頁）"
+                if truncated
+                else "已安全濾除腳本並排版為 A4 PDF"
+            )
+            return "PyMuPDF HTML Story 引擎", note
+        truncated = _render_structured_html_to_pdf(sanitized, dst, job=job)
+        note = (
+            f"已保留結構排版為 A4 PDF（已達單次安全上限 {MAX_RENDER_PDF_PAGES} 頁）"
+            if truncated
+            else "已保留標題、清單、引用與表格格線並排版為 A4 PDF"
+        )
+        return "PyMuPDF 繁中結構化 HTML → PDF 引擎", note
 
     if src_ext == "csv":
         raw_csv = _read_text_smart(src)
         rows = [r for r in csv.reader(io.StringIO(raw_csv)) if any(c.strip() for c in r)][:3000]
-        _render_csv_table_to_pdf(rows, dst)
-        return "PyMuPDF CSV 表格 → PDF 引擎", f"已將 {len(rows)} 列 CSV 排版為含表頭格線之 A4 PDF"
+        truncated = _render_csv_table_to_pdf(rows, dst, job=job)
+        extra = f"（已達單次安全上限 {MAX_RENDER_PDF_PAGES} 頁）" if truncated else ""
+        return "PyMuPDF CSV 表格 → PDF 引擎", f"已將 {len(rows)} 列 CSV 排版為含表頭格線之 A4 PDF{extra}"
 
     raw_txt = _read_text_smart(src)
-    lines = [(ln, 11.0) for ln in raw_txt.splitlines() if ln.strip()]
-    _render_lines_to_pdf(lines, dst)
-    return "PyMuPDF 純文字 → PDF 引擎", "已將純文字排版為繁體中文相容 A4 PDF"
+    non_empty = [ln for ln in raw_txt.splitlines() if ln.strip()]
+    line_truncated = len(non_empty) > MAX_TXT_TO_PDF_LINES
+    lines = [(ln, 11.0) for ln in non_empty[:MAX_TXT_TO_PDF_LINES]]
+    page_truncated = _render_lines_to_pdf(lines, dst, job=job)
+    note = (
+        f"已將純文字排版為 A4 PDF（為保護記憶體已節錄至安全上限 {MAX_RENDER_PDF_PAGES} 頁）"
+        if (line_truncated or page_truncated)
+        else "已將純文字排版為繁體中文相容 A4 PDF"
+    )
+    return "PyMuPDF 純文字 → PDF 引擎", note
 
 
 def process_document(job: JobRecord) -> dict[str, Any]:
@@ -1304,7 +1413,7 @@ def process_document(job: JobRecord) -> dict[str, Any]:
                     note = "已清理多餘空白並轉為精簡 UTF-8"
                 engine_used = "輕量文字精簡引擎"
             elif target_ext == "pdf":
-                engine_used, note = _text_source_to_pdf(job.input_path, src_ext, output_path)
+                engine_used, note = _text_source_to_pdf(job.input_path, src_ext, output_path, job=job)
             elif target_ext == "docx":
                 engine_used, note = _text_source_to_docx(job.input_path, src_ext, output_path)
             elif target_ext == "doc":

@@ -2099,3 +2099,15 @@
      - 移除 `trimStart`／`trimEnd` `change` 監聽器提早 `return;`，使編輯完時間碼後立刻刷新本地卸載勾選、零上傳標籤與 `#staging-split-pill`。
   3. **JSC 交叉驗證與靜態守護（`tests/test_stage134_video_clip_offload_and_staging_sync.py`）**：以 macOS JSC 跑完 12 組邊界矩陣並與 `computeLocalVideoEncodePlan()` 逐一驗證口徑 100% 一致，同時守護 `targetSizeMb` 選單與快速情境完全對齊。
 - **驗證結果**：29/29 測試通過（1.26s）。
+
+## Stage 135 — 文件與 PDF→Word 引擎 XML 1.0 非法字元淨化、1C1G 頁數／像素炸彈上限與 PIL 記憶體釋放
+- **備份分支**：`backup/stage-135-doc-xml10-and-1c1g-bounds`
+- **目標**：杜絕含 `\ufffe`/`\uffff`/孤立代理字元的 TXT／CSV／HTML／PDF 在生成 Word 時觸發 `python-docx`/`lxml` 崩潰，補齊 1C1G VPS 記憶體保護上限（PDF 轉 Word 頁數上限、純文字／HTML／CSV 轉 PDF 頁數上限、PDF 內嵌影像像素炸彈防護）與中繼 PIL 影像釋放。
+- **核心改動**：
+  1. **XML 1.0 嚴格字元淨化（`app/converters/doc_conv.py`, `app/converters/html_docx.py`, `app/converters/pdf_word.py`）**：將三處 XML 過濾正規式全面升級為 `[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]`，清除控制字元、孤立 UTF-16 代理碼位與 `U+FFFE`/`U+FFFF` 非字元，同時完整保留合法 4 位元組 Emoji 與繁體中文。
+  2. **1C1G 渲染頁數上限與取消檢查（`app/converters/doc_conv.py`）**：
+     - 新增 `MAX_RENDER_PDF_PAGES = 200` 與 `MAX_TXT_TO_PDF_LINES = 15_000`，套用於 `fitz.Story`（非 CJK HTML 與備援 DOCX→PDF）、繁中結構化 HTML→PDF、CSV 表格→PDF 與純文字→PDF，並加入週期性 `job.is_cancelled()` 立即中止檢查。
+     - `_compress_pdf_pymupdf()` 補上 `MAX_OOXML_IMAGE_PIXELS` 像素炸彈檢查與中繼 `rgb.close()`；`_compress_ooxml()` 以 `finally:` 關閉所有中繼 PIL 影像（`work`／`rgba`／`bg`／`quantize`）消除多圖簡報記憶體峰值。
+  3. **PDF → Word 安全頁數與內嵌大圖上限（`app/converters/pdf_word.py`）**：新增 `MAX_PDF_TO_DOCX_PAGES = 250`、`MAX_PDF_TO_DOCX_LAYOUT_PAGES = 120` 與 `MAX_NATIVE_EMBED_IMAGE_BYTES = 8 MB`，並於頁質預掃描迴圈支援即時取消中止。
+  4. **自動化回歸測試（`tests/test_stage135_doc_xml10_and_1c1g_bounds.py`）**：實測 TXT/CSV/HTML 含非法 XML 1.0 字元轉 Word、4 種文字來源轉 PDF 上限與取消、PDF→Word 頁數上限與取消、以及 OOXML／PyMuPDF 像素防護。
+- **驗證結果**：31/31 測試通過（2.58s）。

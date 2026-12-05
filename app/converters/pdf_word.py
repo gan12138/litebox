@@ -20,7 +20,10 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 _CID_RE = re.compile(r"\(cid:\d+\)")
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+MAX_PDF_TO_DOCX_PAGES = 250
+MAX_PDF_TO_DOCX_LAYOUT_PAGES = 120
+MAX_NATIVE_EMBED_IMAGE_BYTES = 8 * 1024 * 1024
 _MOJIBAKE_LATIN_SET = set("ÃÂ¤¦§¨¬¯¸ÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ")
 _SENTENCE_END = set("。！？；：.!?;:")
 _TEX_EX_FONT_RE = re.compile(r"(?:^|[+\-])(?:cmex|lmex|euex|fmx|txex|pxex)", re.IGNORECASE)
@@ -860,8 +863,9 @@ def _append_native_page_to_docx(doc: DocxDocument, page: pymupdf.Page, body_font
                 continue
             seen_xrefs.add(xref)
             extracted = page.parent.extract_image(xref)
-            if extracted and extracted.get("image"):
-                block_elements.append({"kind": "image", "bbox": ib, "bytes": extracted["image"], "width_pt": iw})
+            raw_img = extracted.get("image") if extracted else None
+            if raw_img and len(raw_img) <= MAX_NATIVE_EMBED_IMAGE_BYTES:
+                block_elements.append({"kind": "image", "bbox": ib, "bytes": raw_img, "width_pt": iw})
     except Exception:
         pass
 
@@ -1150,9 +1154,23 @@ def convert_pdf_to_docx(
         total_pages = len(pdf_doc)
         if total_pages == 0:
             raise ValueError("PDF 檔案沒有任何頁面。")
+        if total_pages > MAX_PDF_TO_DOCX_PAGES:
+            raise ValueError(
+                f"PDF 共 {total_pages} 頁，超過單次轉 Word 安全上限（{MAX_PDF_TO_DOCX_PAGES} 頁），"
+                "為保護 1C1G 記憶體請先至「PDF 工具箱 → 每 N 頁拆檔」分批處理。"
+            )
+        if mode == "layout" and total_pages > MAX_PDF_TO_DOCX_LAYOUT_PAGES:
+            raise ValueError(
+                f"版面保留模式單次上限為 {MAX_PDF_TO_DOCX_LAYOUT_PAGES} 頁（此檔共 {total_pages} 頁），"
+                "請改用「自動（推薦）」模式或先將 PDF 拆檔後再轉換。"
+            )
+
+        from app.queue_manager import JobCancelledError
 
         page_statuses: list[tuple[int, str, str]] = []
         for i in range(total_pages):
+            if job is not None and i % 10 == 0 and job.is_cancelled():
+                raise JobCancelledError("任務已手動中止。")
             if mode == "ocr":
                 page_statuses.append((i, "ocr_forced", "強制 OCR"))
             else:
