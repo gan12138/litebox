@@ -1719,6 +1719,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 8px;
   margin-bottom: 12px;
+  max-height: 276px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 4px 4px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-crisp) transparent;
 }
 
 .pdf-tool-btn {
@@ -1765,8 +1771,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
-  padding-bottom: 10px;
+  padding: 2px 4px 10px 2px;
   border-bottom: 1px solid var(--border-crisp);
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-crisp) transparent;
+}
+
+.tb-tab:focus-visible,
+.pdf-tool-btn:focus-visible,
+.chip-btn:focus-visible,
+.mode-tab:focus-visible {
+  outline: 2px solid var(--accent-cobalt);
+  outline-offset: 2px;
 }
 
 .tb-tab {
@@ -2070,6 +2089,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: repeating-conic-gradient(#d1d5db 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px;
 }
 
+:root[data-theme="dark"] .tb-checkerboard-canvas {
+  background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 16px 16px;
+}
+
 /* === 響應式支援（手機 / iPhone Safari）=== */
 @media (max-width: 720px) {
   .toast-container {
@@ -2090,6 +2113,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
   .tb-subtabs {
     gap: 5px;
+    max-height: 168px;
   }
   .topbar-inner,
   .workbench {
@@ -2101,6 +2125,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
   .pdf-tool-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 224px;
   }
   .tb-controls-row .btn,
   .tb-pane .btn,
@@ -2332,7 +2357,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .toast,
   .site-footer,
   .btn,
-  .scenario-row {
+  .scenario-row,
+  .offline-banner,
+  #tb-recent-bar {
     display: none !important;
   }
   .panel {

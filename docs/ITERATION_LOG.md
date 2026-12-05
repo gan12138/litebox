@@ -1870,3 +1870,12 @@
      - 升級至 `litebox-shell-v82`（`app.js?v=78`, `toolbox.js?v=51`, `text-tools.js?v=27`）。
      - 驗證全部 18 種智慧拖放路由的工具 ID、預填輸入框 ID 與語言下拉 ID 100% 對應真實 `toolbox.js` DOM，並驗證全部新情境參數與 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：17/17 測試通過（0.72s）。
+
+## Stage 115 — 百項工具響應式人因排版強化、暗色棋盤格、無障礙焦點外框與全站 `?v=N` 快取自動同步守衛
+- **備份分支**：`backup/stage-115-css-ergonomics-and-cache-sync`
+- **目標**：解決 40 項 PDF 卡片與 60 項本地百寶箱按鈕在手機／窄螢幕展開過高導致操作面板被推離可視區的問題，並固化全站靜態資源版本同步檢驗。
+- **核心改動**：
+  1. **百項工具限高捲動托盤（`static/styles.css`）**：為 `.pdf-tool-grid`（桌面 `276px`／手機 `224px`）與 `.tb-subtabs`（桌面 `210px`／手機 `168px`）加上 `overflow-y: auto`、`overscroll-behavior: contain` 與細捲軸，使手機端垂直捲動距離從 1,100–1,400px 銳減逾 80%，點選任意工具後下方操作介面即刻可見。
+  2. **暗色主題透明棋盤格、無障礙焦點外框與列印淨化（`static/styles.css`）**：新增 `:root[data-theme="dark"] .tb-checkerboard-canvas` 柔和深色棋盤格；補齊 `.tb-tab` / `.pdf-tool-btn` / `.chip-btn` / `.mode-tab` 之 `:focus-visible` 高對比外框；`@media print` 自動隱藏離線橫幅與最近使用列。
+  3. **全站快取版本同步與自動化守衛（`static/index.html`, `static/admin.html`, `static/sw.js`, `tests/test_stage115_css_ergonomics_and_cache_sync.py`）**：同步升級至 `styles.css?v=18` 與 `litebox-shell-v83`，並新增自動化守衛確保 `index.html`/`admin.html`/`app.js`/`toolbox.js` 所有 `?v=N` 資源與 `sw.js` 100% 同步（且 `admin.js` 嚴禁進入 SW 快取）。
+- **驗證結果**：17/17 測試通過（0.70s）。
