@@ -31,7 +31,7 @@ import {
   resolveLocalDropRoute,
   searchCommandItems,
   summarizeStagingSplit,
-} from "./text-tools.js?v=29";
+} from "./text-tools.js?v=30";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1220,7 +1220,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=56");
+        const mod = await import("./toolbox.js?v=57");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,

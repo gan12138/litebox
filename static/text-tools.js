@@ -712,18 +712,24 @@ function _escHtmlMd(s) {
 }
 
 function _safeHref(rawUrl) {
-  const u = String(rawUrl || "").trim();
-  if (/^(https?:\/\/|mailto:|#|\/)/i.test(u)) return _escHtmlMd(u);
+  // rawUrl 可能已經過前段 _escHtmlMd 處理，先還原 &amp; 避免雙重跳脫 &amp;amp; 破壞查詢參數網址
+  const u = String(rawUrl || "")
+    .replace(/&amp;/g, "&")
+    .trim();
+  // 僅放行 http(s)://、mailto:、頁內 # 錨點與同站單斜線 /path（嚴格阻斷 //evil.com 協定相對跳轉與 javascript:/data:）
+  if (/^(?:https?:\/\/|mailto:|#|\/(?!\/))/i.test(u)) return _escHtmlMd(u);
   return "#";
 }
 
 function _renderInlineMd(text) {
-  // 先將行內程式碼抽離成佔位符，避免內容被粗斜體或連結誤解析
+  // 先清除 NUL 字元避免與內部佔位符碰撞，再將行內程式碼抽離成佔位符，避免內容被粗斜體或連結誤解析
   const codeSpans = [];
-  let s = String(text ?? "").replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codeSpans.push(`<code>${_escHtmlMd(code)}</code>`) - 1;
-    return `\u0000CODE${idx}\u0000`;
-  });
+  let s = String(text ?? "")
+    .replace(/\u0000/g, "")
+    .replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeSpans.push(`<code>${_escHtmlMd(code)}</code>`) - 1;
+      return `\u0000CODE${idx}\u0000`;
+    });
   s = _escHtmlMd(s);
   // 連結 [label](url)（支援單層括號網址，僅放行 http/https/mailto/# 協定，嚴格阻斷 javascript: / data: XSS）
   s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, url) => {
@@ -851,6 +857,7 @@ export function renderMarkdownSafeHtml(mdText) {
       !lines[i].trim().startsWith("```") &&
       !lines[i].trim().startsWith("#") &&
       !lines[i].trim().startsWith(">") &&
+      !/^(?:---+|\*\*\*+|___+)$/.test(lines[i].trim()) &&
       !/^[-*+]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {
@@ -872,6 +879,7 @@ export function buildStandaloneMarkdownHtml(mdText, title = "文件匯出") {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />
 <title>${safeTitle}</title>
 <style>
   body { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; color: #0f172a; background: #fff; line-height: 1.75; max-width: 820px; margin: 32px auto; padding: 0 22px; }
@@ -3278,6 +3286,7 @@ export function buildInvoiceHtml(docData = {}) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />
 <title>${_escInvoiceHtml(docTitle)}${docData.docNo ? ` - ${_escInvoiceHtml(docData.docNo)}` : ""}</title>
 <style>
   @page { size: A4; margin: 14mm; }

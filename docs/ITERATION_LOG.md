@@ -2052,3 +2052,14 @@
   3. **Service Worker 隱藏管理路徑隔離與離線容錯（`static/sw.js` → `litebox-shell-v90`）**：明確排除 `admin.html`/`admin.js`，將離線主殼回退限縮至根路徑 `/`（保留 `/?tab=...&tool=...` 離線秒開且絕不將自訂隱藏 `ADMIN_PATH` 導向公開首頁），並為離線快取未命中回傳乾淨 `503 Offline` 回應。
   4. **自動化驗證（`tests/test_stage130_cli_ro_restore_and_sw_isolation.py`）**：實測 `0500`＋`0400` 唯讀備份還原、獨立行程 `doctor --json` 與 `sw.js` 隔離規則。
 - **驗證結果**：14/14 測試通過（2.51s）。
+
+## Stage 131 — 全前端 XSS 稽核：修復 Markdown 查詢參數雙重跳脫、封堵協定相對跳轉與離線匯出 HTML CSP 防護
+- **備份分支**：`backup/stage-131-markdown-url-and-html-export-csp`
+- **目標**：對 `app.js`、`toolbox.js`、`admin.js` 與 `text-tools.js` 所有 `.innerHTML` 與 HTML 生成器執行系統性 XSS 稽核，修復 Markdown 連結網址雙重跳脫 Bug 並為離線匯出檔案加上瀏覽器級 CSP 防護。
+- **核心改動**：
+  1. **Markdown 安全渲染器 3 項修復（`static/text-tools.js?v=30`）**：
+     - 修復 `_safeHref()` 對已跳脫的 `&amp;` 二次跳脫成 `&amp;amp;` 導致所有含查詢參數（`?a=1&b=2`）連結損壞的 Bug，並將相對路徑嚴格限制為 `^\/(?!\/)` 封堵 `//evil.com` 協定相對外部跳轉。
+     - `_renderInlineMd()` 先剝除 `\u0000` 消除行內程式碼佔位符碰撞風險；段落掃描迴圈遇到 `---`/`***`/`___` 分隔線即時分段不再吞併。
+  2. **離線匯出獨立 HTML 內嵌 CSP 標頭（`static/text-tools.js?v=30`）**：為 `buildStandaloneMarkdownHtml()` 與 `buildInvoiceHtml()` 加上 `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />`，即使使用者於本機 `file://` 開啟亦具備縱深腳本阻擋防護。
+  3. **快取同步與自動化驗證（`static/app.js?v=85`, `static/toolbox.js?v=57`, `static/index.html`, `static/sw.js` → `litebox-shell-v91`, `tests/test_stage131_markdown_url_and_html_export_csp.py`）**：以 JSC 實測查詢網址、`//evil.com`、`javascript:`/`data:`、NUL 碰撞、段落接 `---` 與離線 HTML CSP。
+- **驗證結果**：20/20 測試通過（1.03s）。
