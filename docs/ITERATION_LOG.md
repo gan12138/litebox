@@ -1892,3 +1892,16 @@
      - `#clear-done-btn` 在離線或僅有本地任務（`state.serverJobs.length === 0`）時略過 `/api/storage/purge` 與 `refreshServerJobs()`；`runPdfQuickInspect()` 於離線時直接顯示清晰提示。
   3. **快取同步與驗證（`static/toolbox.js`, `static/index.html`, `static/sw.js`, `tests/test_stage116_vps_polling_and_batch_resilience.py`）**：升級至 `litebox-shell-v84`（`app.js?v=79`, `toolbox.js?v=52`, `text-tools.js?v=28`），驗證 8 種輪詢情境與全站守衛。
 - **驗證結果**：19/19 測試通過（0.70s）。
+
+## Stage 117 — SQLite 1C1G WAL 截斷與寫鎖優化、審計日誌控制字元淨化與 Windows BOM `.env`／埠號邊界加固
+- **備份分支**：`backup/stage-117-db-and-config-resilience`
+- **目標**：進一步壓低 SQLite 在 1C1G 低階 VPS 長期運行時的磁碟 WAL 膨脹與寫鎖爭用，並封堵審計日誌偽造與 `.env` 常見部屬陷阱。
+- **核心改動**：
+  1. **SQLite 1C1G WAL 自動截斷與連線零寫鎖（`app/db.py`）**：
+     - 將持久化 `PRAGMA journal_mode=WAL;` 移至 `init_schema()` 單次執行，消除每次讀取連線的不必要寫鎖探測；`_connect()` 補上 `PRAGMA wal_autocheckpoint=200;`（約 800 KB WAL 自動截斷）與 `PRAGMA temp_store=MEMORY;`（避免佔用 `/tmp`）。
+  2. **審計日誌控制字元與 BiDi 清洗（`app/db.py`）**：`log_audit()` 寫入前全面濾除 ASCII 控制碼（`\r\n\x00\x07`）與 Unicode BiDi 控制字元，阻斷偽造多行審計紀錄與 CSV 匯出異常。
+  3. **`.env` UTF-8 BOM 與管理路徑／埠號邊界防呆（`app/config.py`）**：
+     - `_load_dotenv()` 改採 `encoding="utf-8-sig"`，解決 Windows Notepad 編輯 `.env` 帶 BOM 導致首行環境變數靜默失效的常見部屬地雷。
+     - `_normalize_admin_path()` 額外攔截雙斜線 `//` 與保留系統路徑（`/health`, `/docs`, `/redoc`, `/openapi.json`）；`_env_int()` 支援 `maximum` 並將 `PORT` 夾限 `1–65535`。
+  4. **自動化驗證（`tests/test_stage117_db_and_config_resilience.py`）**：驗證全部 SQLite PRAGMA、審計日誌控制字元淨化、BOM `.env` 載入、管理路徑保留字保護與 `PORT` 夾限。
+- **驗證結果**：15/15 測試通過（0.90s）。

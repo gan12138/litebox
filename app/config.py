@@ -14,7 +14,7 @@ def _load_dotenv(env_path: Path) -> None:
     if not env_path.is_file():
         return
     try:
-        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -34,12 +34,13 @@ def _load_dotenv(env_path: Path) -> None:
         pass
 
 
-def _env_int(name: str, default: int, minimum: int = 1) -> int:
+def _env_int(name: str, default: int, minimum: int = 1, maximum: int | None = None) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
     try:
-        return max(minimum, int(raw))
+        val = max(minimum, int(raw))
+        return min(maximum, val) if maximum is not None else val
     except ValueError:
         return default
 
@@ -60,7 +61,8 @@ def _normalize_admin_path(raw: str) -> str:
     if not clean.startswith("/"):
         clean = "/" + clean
     clean = clean.rstrip("/") or "/admin"
-    if clean in ("/", "/api", "/static") or clean.startswith(("/api/", "/static/")):
+    reserved = {"/", "/api", "/static", "/health", "/docs", "/redoc", "/openapi.json"}
+    if clean in reserved or clean.startswith(("/api/", "/static/")) or "//" in clean:
         return "/admin"
     if not _ADMIN_PATH_RE.match(clean):
         return "/admin"
@@ -196,7 +198,7 @@ def load_settings() -> Settings:
         app_password=os.environ.get("APP_PASSWORD", "").strip(),
         app_secret_key=secret,
         host=os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0",
-        port=_env_int("PORT", 8000, minimum=1),
+        port=_env_int("PORT", 8000, minimum=1, maximum=65535),
         temp_dir=temp_path,
         file_ttl_minutes=_env_int("FILE_TTL_MINUTES", 20, minimum=1),
         cleanup_interval_seconds=_env_int("CLEANUP_INTERVAL_SECONDS", 60, minimum=5),

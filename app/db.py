@@ -208,17 +208,19 @@ class Database:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=5000;")
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA cache_size=-2000;")  # 嚴格限制 SQLite 快取約 2 MB，保護 1C1G 記憶體
+        conn.execute("PRAGMA wal_autocheckpoint=200;")  # 約 800 KB 自動 WAL 截斷，防止長跑膨脹
+        conn.execute("PRAGMA temp_store=MEMORY;")
         return conn
 
     def init_schema(self) -> None:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("PRAGMA journal_mode=WAL;")
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS users (
@@ -1212,12 +1214,19 @@ class Database:
     # ------------------------------------------------------------------
     def log_audit(self, actor: str, action: str, detail: str = "", ip: str = "", max_rows: int = 500) -> None:
         now = time.time()
+        clean_field = lambda s, lim: re.sub(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]+", " ", str(s or "")).strip()[:lim]
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     "INSERT INTO audit_logs(created_at, actor, action, detail, ip) VALUES (?, ?, ?, ?, ?)",
-                    (now, (actor or "system")[:64], (action or "event")[:64], (detail or "")[:240], (ip or "")[:64]),
+                    (
+                        now,
+                        clean_field(actor, 64) or "system",
+                        clean_field(action, 64) or "event",
+                        clean_field(detail, 240),
+                        clean_field(ip, 64),
+                    ),
                 )
                 # 嚴格限制總筆數在 max_rows 內，避免低階 VPS 磁碟無上限成長
                 conn.execute(
