@@ -15,7 +15,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-__version__ = "3.0.0"
+__version__ = "3.5.0"
 
 
 def _open_browser_when_ready(url: str, timeout: float = 12.0) -> None:

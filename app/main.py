@@ -136,7 +136,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="輕匣 LiteBox",
-    version="3.0.0",
+    version="3.5.0",
     docs_url=None,
     redoc_url=None,
     lifespan=lifespan,
@@ -638,7 +638,7 @@ async def system_info(actor: Actor = Depends(require_portal_access)) -> dict[str
 
     return {
         "app": "輕匣 LiteBox",
-        "version": "3.0.0",
+        "version": "3.5.0",
         "capabilities": caps,
         "storage": storage_manager.get_disk_stats(max_file_size_mb=policy["max_file_size_mb"]),
         "queue": job_queue.get_queue_stats(),

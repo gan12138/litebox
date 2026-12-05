@@ -2159,3 +2159,18 @@
      - `asyncio.TimeoutError` 與一般例外分支同步清空 `progress_detail = None`，避免前端卡片殘留舊百分比字串。
   3. **自動化驗證（`tests/test_stage139_auth_ratelimit_and_queue_terminals.py`）**：驗證跨視窗淘汰保留、剩餘秒數計算、逾期／刪除歸零抹密與逾時／失敗清空進度。
 - **驗證結果**：13/13 測試通過（3.63s）。
+
+## Stage 140 — `v3.5.0` 版本一致升級、中英文文件與專案 Skill 全面同步與 398 項全量回歸驗收
+- **備份分支**：`backup/stage-140-release-v3.5.0-and-full-398-verified`（同步標記 `backup/stage-final-v3.5.0`）
+- **目標**：將專案版本一致升級至 `3.5.0`，全面同步中英文 README 與 `.agents/skills/litebox-project/` 架構指南至最新的 100 項工具與 44.5 MB 零預載架構，並執行完整 CLI 體檢與 398 項全量測試驗收。
+- **核心改動**：
+  1. **版本一致升版至 `3.5.0`（`pyproject.toml`, `app/cli.py`, `app/main.py`）**：同步套件版號、CLI `--version`、FastAPI app 版號與 `GET /api/info` 回傳版號。
+  2. **文件與專案技能同步（`README.zh-TW.md`, `README.md`, `.agents/skills/litebox-project/SKILL.md`, `.agents/skills/litebox-project/references/architecture-and-pitfalls.md`）**：
+     - 完整更新為 100 項專業工具（40 項 PDF 瑞士刀＋60 項零算力瀏覽器百寶箱）、最新瀏覽器零上傳卸載引擎、44.5 MB 冷啟動待機實測數據、`litebox doctor`/`stats`/`db-backup`/`db-restore` 維運命令、`BIND_HOST` 與 Nginx `$http_host` 提醒；
+     - 於專案 Skill 避坑手冊補齊 XML 1.0 非法字元、唯讀掛載 `immutable=1`、巨幅海報 Pixmap 防護與永久 AST/ESM/DOM 守護清單。
+  3. **最終版本與冷啟動守護（`tests/test_stage140_release_v350_parity.py`, `tests/test_stage118_engine_transparency_and_admin_a11y.py`）**：新增版號一致、CLI `doctor` 與冷啟動零重型載入＋RSS 驗證測試，並將 Stage 118 的 `admin.js?v=12` 斷言升級為 `>= 12`。
+- **驗證結果**：
+  - `litebox --version` → `輕匣 LiteBox 3.5.0`
+  - `litebox check` → 主行程 RSS **43.9 MB**，OCR 隔離正常
+  - `litebox doctor` → **9 項正常 / 0 項建議 / 0 項異常**（RSS **44.8 MB**，0 重型模組預載）
+  - `.venv/bin/pytest -q tests/` → **398 / 398 全部通過（53.69s）**。

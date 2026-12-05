@@ -11,12 +11,12 @@ description: >-
   specific format, timeout, upload UX, or frontend tweak.
 ---
 
-# LiteBox（輕匣 v3.0）專案開發與維護指南
+# LiteBox（輕匣 v3.5）專案開發與維護指南
 
-**輕匣 LiteBox** 是專為 **1 vCPU / 1 GB RAM（1C1G）低階 VPS** 打造的輕量自架 PWA 全能檔案轉換、壓縮與零算力瀏覽器工具箱：
-- **核心轉檔**：文件與文字（`PDF/DOC/DOCX/PPT/PPTX/TXT/CSV/HTML`）、照片（Apple `HEIC`/`AVIF`/`WebP`/`BMP`/`ICO`、自動去白邊、掃描增強、轉 `.pdf`/`.docx`）、語音（`CAF`/`M4A`/`Opus`/`MP3`）、影片（`MP4`/`MOV`/`MKV`/`WebM`/`AVI`/`TS`/`3GP`，支援 `-c copy` 無損換殼、單核壓縮、GIF/WebP 動圖、剪輯、靜音與抽音軌）。
-- **低耗能 PDF 瑞士刀與純前端零算力百寶箱**：9 大 PyMuPDF PDF 工具（合併／拆分／旋轉／中文浮水印／AES-256 加解密／轉長圖／清中繼資料／多圖合 PDF）＋ 100% 客戶端延遲載入工具箱（純 JS QR、浮水印預覽、Web Audio 波形剪輯、影片截圖、SHA-256／EXIF GPS 掃描）。
-- **三層身分、安全強化與擁有者管理後台**：安全標頭＋CSRF 同源＋反代理偽造 IP＋BYOK SSRF 防護＋ZIP 炸彈防禦＋500 筆滾動審計日誌＋1C1G 即時系統健康度遙測＋執行中任務強制中止與非 LLM 失敗自動退額。
+**輕匣 LiteBox** 是專為 **1 vCPU / 1 GB RAM（1C1G）低階 VPS** 打造的輕量自架 PWA 全能檔案轉換、壓縮與 **100 項工具** 零算力瀏覽器工作站：
+- **核心轉檔**：文件與文字（`PDF/DOC/DOCX/PPT/PPTX/TXT/CSV/HTML`）、照片（Apple `HEIC`/`AVIF`/`WebP`/`BMP`/`ICO`/`SVG`、自動去白邊、掃描增強、轉 `.pdf`/`.docx`）、語音（`CAF`/`M4A`/`Opus`/`MP3`）、影片（`MP4`/`MOV`/`MKV`/`WebM`/`AVI`/`TS`/`3GP`，支援 `-c copy` 無損換殼、單核壓縮、GIF/WebP 動圖、3×3 分鏡、剪輯、倍速、靜音與抽音軌）。
+- **100 項專業工具（40 項 PDF 瑞士刀＋60 項純前端零算力百寶箱）**：40 項 PyMuPDF PDF 工具（合併／拆分／分檔／旋轉／浮水印／簽名蓋章／塗黑／深色模式／表格抽 CSV／貝茨編號／縮圖總覽／小冊子／加解密／差異比對等）＋ 60 項 100% 客戶端延遲載入工具（AES-256-GCM 檔案保險箱 `.lbxenc`、ZIP 免上傳瀏覽器、零上傳 PDF 快檢、OOXML ≤35MB 本地壓縮與抽圖、長片剪輯/倍速 ≤60s 本地 WebM、純 JS QR/TOTP/發票/Markdown/Diff/波形剪輯等）。
+- **三層身分、安全強化與擁有者管理後台**：安全標頭＋HSTS（含 RFC 7239 `Forwarded`）＋CSRF 同源＋反代理偽造 IP＋BYOK SSRF 防護（防十進位／十六進位／八進位／縮寫 IP 混淆）＋ZIP 炸彈與符號連結防禦＋下載可執行 MIME 降級＋500 筆滾動審計日誌＋1C1G 即時健康度遙測＋執行中任務強制中止與自動退額。
 
 > **語言規範**：所有使用者介面文案、錯誤訊息與說明文件一律使用**繁體中文（臺灣用語）**。
 
@@ -39,9 +39,9 @@ description: >-
 | 主工作台 UI（登入註冊、配額列、共用排隊列、XHR 上傳進度、瀏覽器本地轉圖） | `static/index.html`、`static/app.js`、`static/styles.css`、`static/sw.js` |
 | 擁有者專屬管理控制台 UI（5 分頁、即時佇列監控、會員與邀請碼管理） | `static/admin.html`、`static/admin.js`、`static/styles.css` |
 | 1C1G Docker 映像、持久化 Volume、VPS 腳本與 GitHub Actions CI/GHCR | `Dockerfile`、`docker-compose*.yml`、`.env.example`、`deploy/vps-setup.sh`、`.github/workflows/ci-and-docker.yml` |
-| 瀏覽器客戶端零上傳分流引擎與零算力百寶箱 | `static/local-engines.js`、`static/toolbox.js`、`static/qr.js` |
-| 1C1G 系統資源遙測與安全審計日誌 | `app/system_health.py`、`app/db.py` |
-| 完整端對端回歸、影片、PDF 工具、安全與壓力測試（共 34 項） | `tests/`（`conftest.py`、`test_suite.py`、`test_security_stability.py`、`test_video_engine.py`、`test_pdf_tools.py`、`test_stage7_extras.py`、`test_stress_and_memory.py`） |
+| 瀏覽器客戶端零上傳分流引擎、GIF89a、ZIP 讀取器與 60 項百寶箱 | `static/local-engines.js`、`static/toolbox.js`、`static/text-tools.js`、`static/gif-encoder.js`、`static/zip-reader.js`、`static/qr.js` |
+| CLI 維運指令（`check`/`doctor`/`stats`/`db-backup`/`db-restore`）與 1C1G 遙測 | `app/cli.py`、`app/system_health.py`、`app/db.py` |
+| 全量自動化回歸、JSC 純函式、AST 靜態守護與冷啟動記憶體測試（390+ 項） | `tests/`（含永久守護：`test_stage115` 快取同步、`test_stage122` 零漏 await、`test_stage136` 全後端 AST NameError、`test_stage137` 前端語法/ESM/DOM ID） |
 
 > 需要深入查閱**完整 HTTP API 契約、SQLite 資料表結構、PDF→Word 精細管線與歷史技術避坑清單**，請閱讀 [references/architecture-and-pitfalls.md](./references/architecture-and-pitfalls.md)。
 
@@ -60,7 +60,7 @@ description: >-
 
 ## 3. 修改程式碼時務必守住的核心不變量（不可退化）
 
-1. **待機低記憶體（~55 MB）**：絕不在主 FastAPI 行程 `import rapidocr` 或 `onnxruntime`；能力偵測一律用 `importlib.util.find_spec`，辨識必須以子行程呼叫 `python -m app.converters.ocr_worker`；保留 `Det.limit_type="max"`、`Det.limit_side_len=1280`、`Rec.rec_batch_num=1`、`ORT_ENABLE_BASIC`、`enable_cpu_mem_arena=False`。
+1. **待機超低記憶體（~44.5 MB，零重型預載）**：絕不在主 FastAPI 行程冷啟動、`/api/info`、`validate_llm_base_url`、被拒 `/api/pdf-tools` 或 `litebox doctor` 期間載入 `PIL`/`pillow_heif`/`pymupdf`/`fitz`/`pdf2docx`/`rapidocr`/`onnxruntime`/`numpy`/`cv2`/`docx`/`pptx`；能力偵測一律用 `importlib.util.find_spec`＋60s TTL 快取，`VALID_PDF_TOOLS` 集中定義於輕量 `app/converters/__init__.py`；OCR 辨識必須以子行程呼叫 `python -m app.converters.ocr_worker`；保留 `Det.limit_type="max"`、`Det.limit_side_len=1280`、`Rec.rec_batch_num=1`、`ORT_ENABLE_BASIC`、`enable_cpu_mem_arena=False`。
 2. **零重型外部依賴**：資料庫用內建 `sqlite3`、密碼雜湊用內建 `PBKDF2-HMAC-SHA256`（避免 scrypt/argon2 記憶體尖峰）、資料庫密鑰加密用內建 Encrypt-then-MAC、外部 LLM 直接用 `httpx`；`Dockerfile` 用系統 `ffmpeg` 與 `fonts-wqy-*`。
 3. **嚴格多使用者與同 IP 訪客隱私隔離**：
    - 每筆 `JobRecord` 必須綁定 `owner_id`（`user:<id>` 或簽章 Cookie `guest:<id>`）；`GET /api/jobs`、`/api/jobs/{id}`、`/download`、`DELETE` 僅允許擁有者或管理員存取（他人一律回 `404`）。
@@ -87,10 +87,11 @@ description: >-
 # 安裝／同步依賴（本機 macOS 使用 uv + Python 3.12）
 uv sync --extra dev --python 3.12
 
-# 執行與 GitHub Actions CI 一致的完整檢查（共 34 項測試，應全數通過）
-uv run litebox --version
-uv run litebox check
-.venv/bin/pytest -v tests/
+# 執行完整 CI 體檢與全量自動化測試（390+ 項，應 100% 通過）
+.venv/bin/litebox --version
+.venv/bin/litebox check
+.venv/bin/litebox doctor
+.venv/bin/pytest -q tests/
 
 # 本機啟動含專屬管理後台的開發伺服器（資料存於 gitignored 的 ./data/db/）
 ADMIN_ENABLED=true ADMIN_USERNAME=admin ADMIN_PASSWORD=admin123456 \

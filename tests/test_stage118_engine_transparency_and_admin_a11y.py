@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -24,4 +25,5 @@ def test_stage118_admin_offline_poll_pause_and_tab_keyboard_navigation() -> None
     assert "navigator.onLine === false" in admin_js
     assert 'addEventListener("offline", stopQueuePolling)' in admin_js
     assert '"ArrowRight"' in admin_js and '"ArrowLeft"' in admin_js
-    assert 'admin.js?v=12' in admin_html
+    m = re.search(r"admin\.js\?v=(\d+)", admin_html)
+    assert m is not None and int(m.group(1)) >= 12

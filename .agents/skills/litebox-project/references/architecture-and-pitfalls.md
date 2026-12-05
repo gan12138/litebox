@@ -1,4 +1,4 @@
-# LiteBox v2.0 進階架構、API 契約與技術避坑參考
+# LiteBox v3.5 進階架構、API 契約與技術避坑參考
 
 本文件供後續 AI 在修改特定子系統（三層認證與 SQLite、共用排隊進程、管理控制台、轉檔引擎、PDF→Word、HTML→OOXML、外部 LLM 或 1C1G 部署）時按需查閱。
 
@@ -122,3 +122,13 @@
     - `docker-compose*.yml` 使用命名 Volume `litebox_db:/app/data/db`，自動繼承 `Dockerfile` 中 `litebox` (uid 1000) 目錄權限，避免 host bind mount 產生 `root:root` 導致 SQLite 唯讀錯誤。
 12. **多 `TestClient` 跨事件迴圈測試與隔離**：
     - `tests/test_suite.py` 必須在 `import app.main` 前將 `DB_PATH` 與 `TEMP_DIR` 指向 `tempfile.mkdtemp`，避免測試汙染專案 `./data/`。
+13. **XML 1.0 非法字元與孤立代理字元陷阱（後端 `python-docx` 與前端 OOXML）**：
+    - `doc_conv.py`、`html_docx.py`、`pdf_word.py` 的控制字元過濾必須包含 `[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]`；前端 `local-engines.js` 須透過 `_stripLoneSurrogates()` 濾除未配對 UTF-16 代理碼位與 `U+FFFE`/`U+FFFF`（同時保留合法四位元組 Emoji）。
+14. **子行程 `finally` 管道安全關閉與防 Mock 相容**：
+    - 4 支後端轉換器（`audio_conv.py`、`doc_conv.py`、`pdf_word.py`、`video_conv.py`）關閉 `stdout`/`stderr` 時必須用 `for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):` 避免測試輕量 `_FakeProc` 報 `AttributeError`。
+15. **唯讀掛載備份目錄 `litebox db-restore`**：
+    - 若備份 `.db` 具備 WAL 標頭卻無同目錄 `-wal` 檔且處於唯讀掛載（`0500`/`0400`），SQLite `?mode=ro` 會嘗試建立 `-shm` 失敗；必須改以 `?mode=ro&immutable=1` 開啟唯讀快照。
+16. **40 項 PDF 瑞士刀巨幅海報防 OOM 與頁碼規格函式**：
+    - 渲染 Pixmap 必須統一經 `_safe_page_matrix()` 夾緊長邊像素（3200/2600 px），避免 14,400 pt 工程海報爆出 GB 級 Pixmap；所有頁碼解析統一呼叫 `parse_page_spec()`（由 `test_stage136` 全後端 AST 永久守護零未定義名稱）。
+17. **前後端零退化永久守護測試**：
+    - `test_stage115`（快取 `?v=N` 與 `sw.js` 排除 `admin.js`/`admin.html`）、`test_stage122`（全前端零漏 `await` 與 Canvas 釋放）、`test_stage136`（全後端 AST 零 `NameError`）、`test_stage137`（全前端 10 支 JS JSC 語法、ESM 匯入匯出一致與零懸空 DOM ID）。

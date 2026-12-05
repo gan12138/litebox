@@ -2,8 +2,8 @@
 
 [English](./README.md) | 繁體中文
 
-**專為 1 vCPU / 1 GB RAM（1C1G）低階 VPS 與個人日常打造的全能輕量檔案轉檔、壓縮與零算力瀏覽器工具箱（v3.0）。**  
-一站式處理 **文件與文字**（`PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML`）、**照片**（Apple `HEIC`/`HEIF`、`AVIF`、`WebP`、`JPG`、`PNG`、`BMP`、`ICO`、轉 `PDF`/`DOCX`）、**語音**（Apple `CAF`、`M4A`、`MP3`、`WAV`、`Opus`、`FLAC`）與 **影片**（`MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`TS`、`3GP`，支援近零 CPU 無損換殼、壓縮、剪輯、動態 `GIF`/`WebP` 與抽音軌）——內建 **低耗能 PDF 瑞士刀工具箱**、**100% 瀏覽器零算力百寶箱**、三層帳號管理後台（含 1C1G 系統資源即時健康度與安全審計日誌）及選配外部 Vision LLM 高還原轉 Word 模式。
+**專為 1 vCPU / 1 GB RAM（1C1G）低階 VPS 與個人日常打造的全能輕量檔案轉檔、壓縮與零算力瀏覽器工具箱（v3.5）。**  
+一站式處理 **文件與文字**（`PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML`）、**照片**（Apple `HEIC`/`HEIF`、`AVIF`、`WebP`、`JPG`、`PNG`、`BMP`、`ICO`、`SVG`、轉 `PDF`/`DOCX`）、**語音**（Apple `CAF`、`M4A`、`MP3`、`WAV`、`Opus`、`FLAC`）與 **影片**（`MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`TS`、`3GP`，支援近零 CPU 無損換殼、壓縮、剪輯、倍速、動態 `GIF`/`WebP`、3×3 分鏡海報與抽音軌）——內建 **100 項專業工具（40 項低耗能 PDF 瑞士刀＋60 項 100% 瀏覽器零算力百寶箱）**、三層帳號管理後台（含 1C1G 系統資源即時健康度、500 筆安全審計日誌與 SQLite 熱備份）及選配外部 Vision LLM 高還原轉 Word 模式。
 
 > 本專案為個人自用工具（未附加開源授權條款）。
 
@@ -46,7 +46,8 @@ docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compo
 git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv run litebox
 ```
 * 啟動後自動開啟 `http://127.0.0.1:8000`。
-* 執行 `uv run litebox check` 可檢查本機各轉檔引擎與上限設定。
+* 執行 `uv run litebox check`、`uv run litebox doctor`（9 項自動化 1C1G 體檢）與 `uv run litebox stats` 可快速巡檢環境與資源。
+* 內建資料庫維運命令：`uv run litebox db-backup` 與 `uv run litebox db-restore`（完整支援唯讀掛載備份目錄）。
 * **macOS 雙擊桌面應用**：執行 `./scripts/build_mac_app.sh` 即可產生 `dist/輕匣 LiteBox.app`（可拖進 `/Applications` 雙擊即用；關閉背景服務執行 `./scripts/stop_litebox.sh`）。
 
 ---
@@ -55,19 +56,20 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 | 類別 | 支援格式 | 核心功能 |
 | --- | --- | --- |
-| **文件與文字互轉** | `PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML` | 全面互轉與毫秒級純文字 `.TXT` 擷取；PDF 深度瘦身；防 ZIP 炸彈的 OOXML 內嵌圖片無損結構壓縮；CSV 轉 Word 原生表格；HTML 安全濾除腳本；PDF 轉 PPTX 附備忘稿 |
-| **PDF 瑞士刀工具箱** | `PDF` 與多張圖片 | 9 大極低耗能 PyMuPDF 工具（單次 < 1 秒）：**多份合併**、**拆分／刪頁**（`1-3, odd, even, reverse, !2`）、**指定頁旋轉**、**繁中／英文斜向浮水印**、**AES-256 加解密**、**垂直拼接長圖**、**清除隱私中繼資料**、**多圖合 PDF** |
+| **文件與文字互轉** | `PDF`、`DOC/X`、`PPT/X`、`TXT`、`CSV`、`HTML` | 全面互轉與毫秒級純文字 `.TXT` 擷取；**DOCX/PPTX 轉 TXT、≤ 35 MB OOXML 媒體壓縮與 Office 圖片抽取預設於瀏覽器零上傳完成**；PDF 深度瘦身；防 ZIP 炸彈與 XML 1.0 嚴格合規；CSV 轉 Word 原生表格；HTML 安全濾除腳本；PDF 轉 PPTX 附備忘稿 |
+| **PDF 瑞士刀（40 項）** | `PDF`、Office 與多張圖片 | **40 項極低耗能 PyMuPDF 工具（單次 < 1 秒）**：合併／拆頁／批次分檔、旋轉／反序／插入空白頁／對開頁裁切／加裝訂邊、中文斜向浮水印／貝茨編號／頁首頁尾／頁碼、電子簽名蓋章、關鍵字／個資塗黑、表格抽 CSV、護眼深色夜間模式、縮圖總覽／小冊子／多合一排版、自動書籤、AES-256 加解密、清／編中繼資料、無損修復、差異比對與 **瀏覽器零上傳 PDF 結構快檢** |
 | **PDF 轉 Word** | `PDF` → `DOCX` / `DOC` | 4 種按需模式：**智慧高精度（本地免費）**（PyMuPDF＋自動逐頁離線 `PP-OCRv6`＋LaTeX `CMEX` 符號還原）、**AI 視覺高還原（外部 LLM）**（框線、巢狀格、Word 原生 OMML 方程式）、**版面還原（`pdf2docx`）**、**強制本地 OCR** |
-| **照片轉換與壓縮** | `HEIC`、`HEIF`、`JPG`、`PNG`、`WebP`、`AVIF`、`GIF`、`BMP`、`TIFF`、`ICO` → 圖片／`.PDF`／`.DOCX` | EXIF 旋轉校正與清除、旋轉、**自動去白邊**、**文件掃描高對比增強**、全域 `Ctrl/Cmd+V` 貼上截圖；**JPG/PNG/WebP/AVIF/BMP/ICO/轉 PDF 預設於瀏覽器本地完成（零上傳、零 VPS 算力）** |
-| **語音轉換與壓縮** | `M4A`、`CAF`、`AAC`、`AIFF`、`MP3`、`WAV`、`OGG`、`Opus`、`FLAC`、`AMR`、`WMA` | 完整支援 Apple `CAF`/`M4A` 與 `64k`/`32k` 單聲道語音壓縮（瘦身 80%+）；**音訊轉 WAV 自動於瀏覽器 Web Audio 本地處理** |
-| **影片轉換與壓縮** | `MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`M4V`、`FLV`、`WMV`、`TS`、`3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/音軌 | **極速無損換殼（`-c copy` 近零 CPU）**、一鍵抽音軌、1C1G 單執行緒 H.264/VP8 壓縮（`1080p`–`360p`）、自適應調色盤 GIF/WebP、剪輯與靜音、執行中即時中止防孤兒進程 |
-| **本地零算力百寶箱** | 100% 瀏覽器本地執行（0% VPS CPU） | 延遲載入離線 PWA 工具：多圖合 PDF／長圖拼接、證件防盜浮水印即時預覽、Web Audio 波形剪輯、影片封面截圖、SHA-256／JPEG GPS 隱私掃描、純 JS 離線 QR Code（網址／Wi-Fi）＋ JSON／Base64 |
+| **照片轉換與壓縮** | `HEIC`、`HEIF`、`JPG`、`PNG`、`WebP`、`AVIF`、`GIF`、`BMP`、`TIFF`、`ICO`、`SVG` → 圖片／`.PDF`／`.DOCX` | EXIF 旋轉校正與清除、旋轉、**自動去白邊**、**文件掃描高對比增強**、全域 `Ctrl/Cmd+V` 貼上截圖；**JPG/PNG/WebP/AVIF/BMP/ICO/SVG 安全淨化／轉 PDF 預設於瀏覽器本地完成（零上傳、零 VPS 算力）**；照片轉 Word 支援三模式（AI 視覺／離線 OCR／本地純嵌圖） |
+| **語音轉換與壓縮** | `M4A`、`CAF`、`AAC`、`AIFF`、`MP3`、`WAV`、`OGG`、`Opus`、`FLAC`、`AMR`、`WMA` | 完整支援 Apple `CAF`/`M4A` 與 `64k`/`32k` 單聲道語音壓縮（瘦身 80%+）；**音訊剪輯、淡入淡出、倍速、人聲降噪與轉 WAV 自動於瀏覽器 Web Audio 本地處理** |
+| **影片轉換與壓縮** | `MP4`、`MOV`、`MKV`、`WebM`、`AVI`、`M4V`、`FLV`、`WMV`、`TS`、`3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/`JPG`/音軌 | **極速無損換殼（`-c copy` 近零 CPU）**、1C1G 單執行緒 H.264/VP8 壓縮（`1080p`–`360p`、控量 `≤8/10/15/25/50 MB`）、剪輯／旋轉／9:16 社群裁切／倍速與執行中強制中止；**長片剪輯／倍速 ≤ 60 秒 WebM、≤ 12 秒動態 GIF、3×3 分鏡海報與 ≤ 80 MB 抽 WAV 音軌可直接於瀏覽器零上傳完成** |
+| **本地零算力百寶箱（60 項）** | 100% 瀏覽器離線執行（0% VPS CPU） | 延遲載入離線 PWA 套件（支援 `⌘/Ctrl+K` 秒搜與 `/?tab=toolbox&tool=...` 離線 0ms 秒開）：**AES-256-GCM 檔案保險箱（`.lbxenc`）**、**ZIP 免上傳瀏覽器**（拖曳 `.zip`/`.lbxenc` 自動載入）、多圖合 PDF／長圖拼接／長截圖切片、證件防盜浮水印、Web Audio 波形剪輯／人聲降噪、影片封面與 GIF 合成、SHA-256／JPEG EXIF GPS 隱私清除、離線 QR Code、TOTP 驗證器、發票與報價單 HTML 產生器、Markdown 安全預覽、文字差異比對、CSV/JSON/Regex/Base64/色彩／單位等共 60 項工具 |
 
 ---
 
 ## 1C1G 低階 VPS 省資源實測設計
 
-* **待機記憶體僅 ~55 MB**：嚴格單一 Uvicorn Worker，主服務絕不載入 ONNX OCR。
+* **待機記憶體實測僅 ~44.5 MB**：嚴格單一 Uvicorn Worker，全重型套件（`PIL`/`pillow_heif`/`pymupdf`/`pdf2docx`/`rapidocr`/`onnxruntime`/`docx`/`pptx`）全面零預載（Zero-Import 能力偵測＋60 秒 TTL 快取），`/api/info`、`/api/pdf-tools` 預檢與 `litebox doctor` 均維持 **0 個重型模組常駐**。
+* **待處理零算力即時分流**：送出前即在介面顯示「本地零算力 vs 伺服器佇列」即時拆分，將照片、SVG、短片 WebM/GIF/分鏡、Web Audio、DOCX/PPTX 文字與媒體壓縮、PDF 快檢全數留在用戶瀏覽器，大幅降低 VPS 負擔。
 * **嚴格單工排隊（Concurrency = 1）**：批次多檔排隊逐一處理；FFmpeg 鎖定 `-threads 1`；LibreOffice（僅裝無介面 `writer-nogui` + `impress-nogui` 與精簡中文字型）按需喚起、轉完立即退出；離線 `PP-OCRv6` 以孤立子行程運行（峰值 ~341 MB、結束 100% 歸零）。
 * **四重防爆硬碟機制**：
   1. 轉檔完成**立即刪除原始上傳檔**（現省 50% 暫存空間）。
@@ -106,7 +108,7 @@ convert.yourdomain.com {
     reverse_proxy 127.0.0.1:8000
 }
 ```
-> 若前方改用 **Nginx**，請在 `server {}` 區塊內加上 `client_max_body_size 110m;`，以配合 100 MB 單檔上傳上限。
+> 若前方改用 **Nginx**，請在 `server {}` 區塊內加上 `client_max_body_size 110m;` 與 `proxy_set_header Host $http_host;`，以配合 100 MB 單檔上傳與非標準埠 CSRF Origin 檢驗。
 
 ---
 
@@ -120,6 +122,7 @@ convert.yourdomain.com {
 | `ADMIN_PATH` | `/admin` | 選配自訂管理後台網址路徑（如 `/console-9527`） |
 | `APP_SECRET_KEY` | 自動持久化 | Cookie 簽章與加密資料庫 API Key 用之主密鑰 |
 | `DB_PATH` | `./data/db/litebox.db` | SQLite 資料庫路徑（Docker 請掛載 `litebox_db:/app/data/db`） |
+| `BIND_HOST` | `127.0.0.1`（Docker 內預設 `0.0.0.0`） | 服務監聽位址（可改為內網介面強化安全） |
 | `PORT` | `8000` | 監聽埠號 |
 | `MAX_FILE_SIZE_MB` | `100` | 註冊會員預設單檔上限（MB，可在管理後台即時調整） |
 | `MAX_TEMP_DIR_MB` | `512` | 暫存資料夾總容量上限（MB，可在管理後台即時調整） |

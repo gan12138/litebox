@@ -2,8 +2,8 @@
 
 English | [繁體中文](./README.zh-TW.md)
 
-**Lightweight all-in-one self-hosted file converter, compressor & zero-CPU browser toolbox built for 1 vCPU / 1 GB RAM VPS.**  
-Convert and compress **Documents** (`PDF`, `DOC/X`, `PPT/X`, `TXT`, `CSV`, `HTML`), **Photos** (Apple `HEIC`/`HEIF`, `AVIF`, `WebP`, `JPG`, `PNG`, `BMP`, `ICO`, → `PDF`/`DOCX`), **Audio** (Apple `CAF`, `M4A`, `MP3`, `WAV`, `Opus`, `FLAC`), and **Video** (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `TS`, `3GP`, fast lossless remux `-c copy`, animated `GIF`/`WebP`, audio extraction & trimming) — plus a **PyMuPDF PDF Swiss-Army Toolkit**, **100% client-side zero-VPS-CPU Toolbox**, 3-tier accounts, owner admin console with 1C1G health telemetry & audit logs, and optional Vision LLM PDF/Photo → Word reconstruction.
+**Lightweight all-in-one self-hosted file converter, compressor & 100-tool zero-CPU browser suite built for 1 vCPU / 1 GB RAM VPS (v3.5).**  
+Convert and compress **Documents** (`PDF`, `DOC/X`, `PPT/X`, `TXT`, `CSV`, `HTML`), **Photos** (Apple `HEIC`/`HEIF`, `AVIF`, `WebP`, `JPG`, `PNG`, `BMP`, `ICO`, `SVG`, → `PDF`/`DOCX`), **Audio** (Apple `CAF`, `M4A`, `MP3`, `WAV`, `Opus`, `FLAC`), and **Video** (`MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `TS`, `3GP`, fast lossless remux `-c copy`, animated `GIF`/`WebP`, 3×3 storyboard, audio extraction, speed & trimming) — plus **40 PyMuPDF PDF Swiss-Army Tools**, **60 100% client-side zero-VPS-CPU Toolbox utilities**, 3-tier accounts, owner admin console with 1C1G health telemetry, audit logs & hot SQLite backup, and optional Vision LLM PDF/Photo → Word reconstruction.
 
 > Personal self-hosted project (no open-source license attached).
 
@@ -46,7 +46,8 @@ docker compose -f docker-compose.ghcr.yml pull && docker compose -f docker-compo
 git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv run litebox
 ```
 * Opens `http://127.0.0.1:8000` automatically.
-* Run `uv run litebox check` to inspect local engines and limits.
+* Run `uv run litebox check`, `uv run litebox doctor` (9 automated 1C1G checks), and `uv run litebox stats` to inspect engines & resources.
+* Built-in DB ops: `uv run litebox db-backup` and `uv run litebox db-restore` (supports read-only mounted backup volumes).
 * **macOS double-click app:** run `./scripts/build_mac_app.sh` to create `dist/輕匣 LiteBox.app` (drag to `/Applications`; stop with `./scripts/stop_litebox.sh`).
 
 ---
@@ -55,19 +56,20 @@ git clone https://github.com/gan12138/litebox.git && cd litebox && uv sync && uv
 
 | Category | Formats | Key Features |
 | --- | --- | --- |
-| **Documents & Text** | `PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`, `TXT`, `CSV`, `HTML` | Mutual conversion + ultra-fast `.TXT` extraction; PDF compression (Ghostscript / PyMuPDF); ZIP-bomb-hardened OOXML media compression; CSV → Word tables; HTML script stripping; PDF → PPTX with Speaker Notes |
-| **PDF Swiss-Army Toolkit** | `PDF` & Images | 9 ultra-low-CPU PyMuPDF tools (<1s): **Merge** (2–20 PDFs), **Split / Delete Pages** (`1-3, odd, even, reverse, !2`), **Rotate**, **CJK/EN Diagonal Watermark**, **AES-256 Encrypt / Decrypt**, **Stitched Long Image**, **Strip Metadata**, and **Images → PDF** |
+| **Documents & Text** | `PDF`, `DOC`, `DOCX`, `PPT`, `PPTX`, `TXT`, `CSV`, `HTML` | Mutual conversion + ultra-fast `.TXT` extraction; **DOCX/PPTX → TXT, ≤35 MB OOXML media compression & Office media → ZIP run zero-upload in browser**; PDF compression (Ghostscript / PyMuPDF); ZIP-bomb & XML 1.0 strict hardening; CSV → Word tables; HTML script stripping; PDF → PPTX with Speaker Notes |
+| **PDF Swiss-Army (40 Tools)** | `PDF`, Office & Images | **40 ultra-low-CPU PyMuPDF tools (<1s)**: Merge / Split / Chunk / Delete (`1-3, odd, even, reverse, !2`), Rotate / Reverse / Insert Blank / Split Spread / Add Margins, CJK/EN Watermark / Bates Stamp / Header-Footer / Page Numbers, E-Sign & Stamp, Keyword/PII Redact, Table → CSV, Dark-Mode Reader, Contact Sheet / Booklet / N-Up, Auto-Bookmarks, AES-256 Encrypt/Decrypt, Strip/Edit Metadata, Repair, Diff, plus **zero-upload client-side PDF Quick Inspector** |
 | **PDF → Word** | `PDF` → `DOCX` / `DOC` | 4 selectable modes: **Smart Local** (PyMuPDF + auto per-page offline `PP-OCRv6` for scans/garbled fonts + LaTeX `CMEX` math recovery), **External Vision LLM** (tables, nested grids, shading, native Word OMML equations), **Layout (`pdf2docx`)**, and **Force Local OCR** |
-| **Photos** | `HEIC`, `HEIF`, `JPG`, `PNG`, `WebP`, `AVIF`, `GIF`, `BMP`, `TIFF`, `ICO` → image / `.PDF` / `.DOCX` | EXIF orientation & privacy strip, rotation, **auto-trim white borders**, **document scan contrast enhance**, `Ctrl/Cmd+V` clipboard paste; **JPG/PNG/WebP/AVIF/BMP/ICO/PDF run directly in browser (0 upload, 0 VPS CPU)** |
-| **Audio / Voice** | `M4A`, `CAF`, `AAC`, `AIFF`, `MP3`, `WAV`, `OGG`, `Opus`, `FLAC`, `AMR`, `WMA` | Apple Voice Memos (`CAF`/`M4A`), `64k`/`32k` mono speech presets (80%+ smaller); **audio → WAV runs 100% locally via Web Audio API** |
-| **Video (1C1G Tuned)** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `M4V`, `FLV`, `WMV`, `TS`, `3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/`MP3`/`M4A`/`Opus`/`WAV` | **Fast Lossless Remux (`-c copy`, ~0% CPU)**, instant audio extraction, 1-thread low-priority H.264/VP8 presets (`1080p`–`360p`), palette-optimized GIF/WebP, trim & mute, active-job force-cancel with zero orphan processes |
-| **Zero-CPU Local Toolbox** | 100% Client-Side (0% VPS CPU) | Lazy-loaded offline PWA suite: Multi-Image → PDF / Long-Image Stitch, ID Card Anti-Theft Watermark live preview, Web Audio Waveform Trimmer, Video Frame Cover Capture, SHA-256/SHA-1 + JPEG EXIF/GPS Privacy Scanner, Pure-JS Offline QR Code (URL/Wi-Fi) + JSON/Base64 |
+| **Photos** | `HEIC`, `HEIF`, `JPG`, `PNG`, `WebP`, `AVIF`, `GIF`, `BMP`, `TIFF`, `ICO`, `SVG` → image / `.PDF` / `.DOCX` | EXIF orientation & privacy strip, rotation, **auto-trim white borders**, **document scan contrast enhance**, `Ctrl/Cmd+V` clipboard paste; **JPG/PNG/WebP/AVIF/BMP/ICO/SVG sanitization & → PDF run directly in browser (0 upload, 0 VPS CPU)**; Photo → Word supports 3 modes (Vision LLM / Offline OCR / Local Embed) |
+| **Audio / Voice** | `M4A`, `CAF`, `AAC`, `AIFF`, `MP3`, `WAV`, `OGG`, `Opus`, `FLAC`, `AMR`, `WMA` | Apple Voice Memos (`CAF`/`M4A`), `64k`/`32k` mono speech presets (80%+ smaller); **trim, fade, speed, voice denoise & → WAV run 100% locally via Web Audio API** |
+| **Video (1C1G Tuned)** | `MP4`, `MOV`, `MKV`, `WebM`, `AVI`, `M4V`, `FLV`, `WMV`, `TS`, `3GP` → `MP4`/`WebM`/`MOV`/`MKV`/`GIF`/`WebP`/`JPG`/Audio | **Fast Lossless Remux (`-c copy`, ~0% CPU)**, 1-thread low-priority H.264/VP8 presets (`1080p`–`360p`, target size `≤8/10/15/25/50 MB`), rotate/flip/9:16 crop/speed & active-job force-cancel; **trimmed/sped-up ≤60s WebM, ≤12s GIF, 3×3 storyboard & ≤80 MB WAV extraction run directly in browser with 0% VPS CPU** |
+| **Zero-CPU Local Toolbox (60 Tools)** | 100% Client-Side Offline PWA (0% VPS CPU) | Lazy-loaded suite (`⌘/Ctrl+K` instant search & 0ms offline deep-links `/?tab=toolbox&tool=...`): **AES-256-GCM File Vault (`.lbxenc`)**, **Zero-Upload ZIP Browser** (auto-loads dropped `.zip`/`.lbxenc`), Multi-Image → PDF / Long Stitch / Slicer, ID Watermark, Web Audio Waveform Trimmer & Denoiser, Video Cover/GIF, SHA-256 + EXIF GPS Stripper, Offline QR, TOTP 2FA, Invoice HTML Builder, Safe Markdown Preview, Text Diff, CSV/JSON/Regex/Base64/Color/Unit tools & more (60 tools total) |
 
 ---
 
 ## Built for 1C1G Low-End VPS (Real Numbers)
 
-* **Idle RAM:** `~55 MB` (single Uvicorn worker, ONNX OCR never loaded in main process).
+* **Idle RAM:** `~44.5 MB` (single Uvicorn worker; zero-import `find_spec` capability detection + 60s TTL cache ensures **0 heavy modules** — `PIL`, `pillow_heif`, `pymupdf`, `pdf2docx`, `rapidocr`, `onnxruntime`, `docx`, `pptx` — are loaded at boot, on `/api/info`, on rejected `/api/pdf-tools`, or during `litebox doctor`).
+* **Live Zero-VPS Staging Split:** Before submitting, the staging bar displays the exact local zero-VPS vs server-queue split so photos, SVGs, short WebM/GIF/storyboards, Web Audio, DOCX/PPTX text & ≤35 MB OOXML compression, and PDF Quick Inspect stay on the user's device.
 * **Serial Queue (`concurrency = 1`):** Batch uploads process one-by-one; FFmpeg pinned to `-threads 1`; LibreOffice (`writer-nogui` + `impress-nogui` only) spawns on-demand and exits immediately after each job; offline `PP-OCRv6` runs in an isolated subprocess (`~341 MB` peak, `0 MB` after exit).
 * **4-Layer Anti-Disk-Full Protection:**
   1. Original uploaded file is deleted the moment conversion finishes (50% instant space savings).
@@ -106,7 +108,7 @@ convert.yourdomain.com {
     reverse_proxy 127.0.0.1:8000
 }
 ```
-> If using **Nginx**, add `client_max_body_size 110m;` inside your `server {}` block to match the 100 MB upload limit.
+> If using **Nginx**, add `client_max_body_size 110m;` and `proxy_set_header Host $http_host;` inside your `server {}` block to match the 100 MB upload limit and preserve non-default port CSRF Origin checks.
 
 ---
 
@@ -120,6 +122,7 @@ convert.yourdomain.com {
 | `ADMIN_PATH` | `/admin` | Optional custom path for the Admin Console (e.g. `/console-9527`) |
 | `APP_SECRET_KEY` | *(auto-persisted)* | Fixed secret for signing cookies & encrypting stored LLM API keys |
 | `DB_PATH` | `./data/db/litebox.db` | SQLite database path (mount `litebox_db:/app/data/db` in Docker) |
+| `BIND_HOST` | `127.0.0.1` *(Docker default `0.0.0.0`)* | Bind address (restrict to LAN/loopback when behind a reverse proxy) |
 | `PORT` | `8000` | Listen port |
 | `MAX_FILE_SIZE_MB` | `100` | Default member max single upload size (MB, live-editable in Admin) |
 | `MAX_TEMP_DIR_MB` | `512` | Max total temp folder size (MB, live-editable in Admin) |

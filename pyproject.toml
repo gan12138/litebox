@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "litebox"
-version = "3.0.0"
+version = "3.5.0"
 description = "輕匣 LiteBox — 專為 1C1G 低階 VPS 打造的個人文件、照片（含 HEIC）、語音（含 CAF/M4A）、影片互轉壓縮、PDF 工具箱與瀏覽器零算力百寶箱"
 readme = "README.md"
 requires-python = ">=3.11"
