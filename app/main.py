@@ -283,14 +283,7 @@ async def security_and_csrf_middleware(request: Request, call_next):
     resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), display-capture=(self), geolocation=()")
     resp.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
-    is_https = (
-        request.url.scheme == "https"
-        or (
-            auth_manager.is_trusted_proxy_request(request)
-            and request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
-        )
-    )
-    if is_https:
+    if auth_manager.is_https_request(request):
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
 
@@ -1889,7 +1882,7 @@ async def admin_test_llm(
 
 @app.get("/api/admin/users")
 async def admin_list_users(
-    search: str = Query(""),
+    search: str = Query("", max_length=80),
     _: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     return {
@@ -1972,6 +1965,8 @@ async def admin_update_user(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if payload.is_active is False:
+        job_queue.purge_for_owner(f"user:{user_id}")
     db.log_audit(
         f"@{actor.user['username']}" if actor.user else "admin",
         "user_updated",
@@ -1986,6 +1981,7 @@ async def admin_reset_password(
     user_id: int,
     payload: AdminResetPasswordPayload,
     request: Request,
+    response: Response,
     actor: Actor = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
@@ -1994,6 +1990,8 @@ async def admin_reset_password(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if actor.user and int(updated["id"]) == int(actor.user["id"]):
+        auth_manager.set_user_session_cookie(response, request, updated)
     db.log_audit(
         f"@{actor.user['username']}" if actor.user else "admin",
         "user_password_reset",
@@ -2017,6 +2015,7 @@ async def admin_delete_user(
         raise HTTPException(status_code=400, detail=str(exc))
     if not deleted:
         raise HTTPException(status_code=404, detail="找不到指定的使用者帳號。")
+    job_queue.purge_for_owner(f"user:{user_id}")
     uname = target_user["username"] if target_user else f"id={user_id}"
     db.log_audit(
         f"@{actor.user['username']}",
@@ -2139,11 +2138,20 @@ async def admin_db_backup(
     request: Request,
     actor: Actor = Depends(require_admin),
 ) -> FileResponse:
-    """產出 WAL 一致性 SQLite 線上熱備份供管理員下載，傳輸完畢立刻清理暫存檔。"""
+    """產出 WAL 一致性 SQLite 線上熱備份供管理員下載，存放於受控暫存區（0600 權限）並於傳輸完畢立即清理。"""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fd, tmp_name = tempfile.mkstemp(prefix="litebox_db_backup_", suffix=".db")
+    storage_manager.ensure_dir()
+    fd, tmp_name = tempfile.mkstemp(
+        prefix="_db_backup_",
+        suffix=".db",
+        dir=str(storage_manager.temp_dir),
+    )
     os.close(fd)
     tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
     try:
         await asyncio.to_thread(db.backup_to_path, tmp_path)
     except Exception:
@@ -2282,8 +2290,8 @@ async def admin_db_optimize(
 @app.get("/api/admin/audit/export")
 async def admin_export_audit_csv(
     request: Request,
-    q: str = Query(""),
-    action: str = Query(""),
+    q: str = Query("", max_length=80),
+    action: str = Query("", max_length=64),
     actor: Actor = Depends(require_admin),
 ) -> Response:
     """匯出安全與管理操作審計日誌為 UTF-8 BOM CSV（含公式注入防護）。"""

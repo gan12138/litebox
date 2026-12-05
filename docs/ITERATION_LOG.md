@@ -2012,3 +2012,13 @@
      - 新增純函式 `summarizeStagingSplit()` 計算本地零上傳 vs 伺服器佇列檔數與容量，即時渲染 `#staging-split-pill`（如 `⚡ 全數 3 檔本機零上傳（0% VPS・不扣額度）`）並動態調整主按鈕文案（`⚡ 本機零上傳處理（3 個檔案）`）。
   3. **快取同步與自動化驗證（`static/sw.js` → `litebox-shell-v89`, `tests/test_stage126_binary_drop_and_staging_split.py`）**：驗證四種佇列分流情境、二進位路由 DOM 對應以及後端 `.zip`/`.md` HTTP 400 鐵律。
 - **驗證結果**：23/23 測試通過（1.15s）。
+
+## Stage 127 — 統一反代 HSTS、管理端帳號停用／刪除即時清暫存與受控 SQLite 熱備份隔離
+- **備份分支**：`backup/stage-127-admin-lifecycle-and-hsts`
+- **目標**：補齊管理端帳號生命週期（停用／刪除／自重設密碼）、SQLite 線上備份暫存檔歸屬與反代 HSTS 一致性，徹底消除公用 `/tmp` 孤兒備份與已停用帳號暫存殘留。
+- **核心改動**：
+  1. **統一反代 HTTPS 判定（`app/auth.py`, `app/main.py`）**：將 `AuthManager.is_https_request()` 公開供 `Strict-Transport-Security` 中介層與 Cookie `Secure` 共用，確保在 RFC 7239 `Forwarded: proto=https` 與 `X-Forwarded-Scheme: https` 反代環境下安全標頭與 Cookie 行為 100% 一致。
+  2. **管理端停用／刪除會員即時清暫存（`app/main.py`）**：於 `PATCH /api/admin/users/{user_id}`（`is_active=False`）與 `DELETE /api/admin/users/{user_id}` 立即呼叫 `job_queue.purge_for_owner(f"user:{user_id}")`，即時清空磁碟暫存目錄並抹除機密選項；同時在管理員重設自己密碼時自動續簽當前 Cookie（其餘舊工作階段依舊因 `session_version` 遞增立即失效）。
+  3. **SQLite 線上熱備份收斂至受控暫存區（`app/main.py`）**：`/api/admin/db/backup` 改寫入 `storage_manager.temp_dir` 並設權限 `0o600`（取代公用 `/tmp`），即使遭遇異常重啟亦會被啟動清空與 TTL 巡檢自動掃除；同步為 `/api/admin/users` 與 `/api/admin/audit/export` 查詢參數補上 `max_length` 上限。
+  4. **自動化驗證（`tests/test_stage127_admin_lifecycle_and_hsts.py`）**：端對端實測 RFC 7239 HSTS、停用→即時清暫存→重設密碼舊 Cookie 失效→刪除即時清暫存、受控熱備份零殘留與查詢參數超長 422 守衛。
+- **驗證結果**：13/13 測試通過（2.95s）。

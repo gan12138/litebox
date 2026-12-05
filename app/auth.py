@@ -366,7 +366,7 @@ class AuthManager:
     # ------------------------------------------------------------------
     # Cookie 寫入與清除
     # ------------------------------------------------------------------
-    def _is_https(self, request: Request) -> bool:
+    def is_https_request(self, request: Request) -> bool:
         if request.url.scheme == "https":
             return True
         if self.is_trusted_proxy_request(request):
@@ -385,6 +385,9 @@ class AuthManager:
                     if sep and k.strip().lower() == "proto" and v.strip().strip('"').lower() == "https":
                         return True
         return False
+
+    def _is_https(self, request: Request) -> bool:
+        return self.is_https_request(request)
 
     def set_user_session_cookie(self, response: Response, request: Request, user: dict[str, Any]) -> None:
         token = self.create_user_token(user)
