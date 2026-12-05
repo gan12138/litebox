@@ -1935,3 +1935,16 @@
      - `deploy/nginx.conf.example` 升級 `Host $http_host` 與 `X-Forwarded-Host $http_host`，確保非標準埠反代與 CSRF Origin 檢驗完全相容；`.dockerignore` 額外排除 `docs/` 與 `deploy/` 進一步縮減建置上下文。
   3. **自動化驗證（`tests/test_stage120_deploy_and_subprocess_fd_hardening.py`）**：靜態稽核全後端 4 處子行程管線清理、實測 `_run_cmd()` 0.25 秒內取消中止不殘留，並驗證 Docker/Nginx/`.dockerignore` 安全規則。
 - **驗證結果**：15/15 測試通過（1.13s）。
+
+## Stage 121 — 修正照片轉 Word（OCR／AI／本機嵌圖）路由劫持與 SVG 壓縮淨化安全強化
+- **備份分支**：`backup/stage-121-img-docx-routing-and-svg-security`
+- **目標**：修復一般照片選擇轉 `.DOCX`（OCR 或 AI 視覺高還原）時被瀏覽器本地嵌圖靜默劫持導致無法產出可編輯文字的嚴重缺陷，並封堵 SVG 壓縮在未縮小體積時退回未淨化原檔的 XSS 隱患。
+- **核心改動**：
+  1. **照片轉 Word 三模式精準分流（`static/local-engines.js?v=30`, `static/app.js?v=81`）**：
+     - 新增純函式 `shouldRunImageToDocxLocally()`：僅當來源為 `svg` 或使用者選用 `embed`（本機直接嵌圖進 Word・0% VPS・免登入）時於本地封裝；若選 `ocr`（PP-OCRv6）或 `llm`（AI 視覺高還原），`canRunInBrowser()` 與 `processImageLocally()` 皆明確交回伺服器辨識，不再靜默覆蓋成不可編輯圖片。
+     - 同步升級 `canRunInBrowser()`：即使取消「優先本地處理」，SVG 仍永遠強制瀏覽器沙箱本地處理，杜絕伺服器端 XXE/SSRF 風險；訪客點選照片轉 Word 則自動預設為零 VPS 的 `embed` 模式免遇 403。
+  2. **SVG 淨化器多層防繞過與永不回退原檔（`static/local-engines.js?v=30`）**：
+     - 修正 SVG 壓縮流程永遠輸出經 `optimizeSvgText()` 淨化後的 `outBlob`，杜絕因輸出體積未縮減而把未淨化的含腳本原檔直接回傳。
+     - 強化 `sanitizeSvgText()`：新增 `<!DOCTYPE>`／`<!ENTITY>` XXE 過濾、內層迭代剝除成對 `<script>`/`<foreignObject>`/`<iframe>`（防堵 `<scr<script></script>ipt>` 嵌套混淆）、`<svg/onload=...>` 斜線事件處理器正規化清除，以及 `data:image/svg+xml` 危險連結移除，同時完整保留合法 `href` 與 `#id` 漸層參考。
+  3. **快取同步與自動化驗證（`static/toolbox.js?v=53`, `static/index.html`, `static/sw.js` → `litebox-shell-v86`, `tests/test_stage121_img_docx_routing_and_svg_security.py`）**：透過 JSC 驗證路由矩陣、嵌套腳本／XXE／斜線 XSS 與原檔回退阻擋。
+- **驗證結果**：22/22 測試通過（0.79s）。

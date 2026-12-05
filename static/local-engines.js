@@ -904,15 +904,44 @@ export async function encodeCanvasToPng8(canvas, maxColors = 256) {
 
 // === 純 JS 安全 SVG 精簡與本地高解析渲染（免伺服器 XXE/SSRF 風險，0% VPS CPU） ===
 export function sanitizeSvgText(svgText) {
-  return String(svgText || "")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<(?:foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\/(?:foreignObject|iframe|object|embed)>/gi, "")
-    .replace(/<(?:iframe|object|embed)\b[^>]*\/?>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(
-      /\s(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|[^\s>]*(?:javascript|vbscript):[^\s>]*)/gi,
-      ""
-    );
+  let out = String(svgText || "")
+    .replace(/<!DOCTYPE\b[^[>]*(?:\[[\s\S]*?\])?\s*>/gi, "")
+    .replace(/<!ENTITY\b[^>]*>/gi, "");
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = out;
+    // 先迭代剝除成對危險標籤，防止 <scr<script></script>ipt> 類嵌套混淆
+    for (let nested = 0; nested < 4; nested++) {
+      const before = out;
+      out = out
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+        .replace(/<(?:foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\/(?:foreignObject|iframe|object|embed)>/gi, "");
+      if (out === before) break;
+    }
+    out = out
+      .replace(/<\/?(?:script|foreignObject|iframe|object|embed)\b[^>]*\/?>/gi, "")
+      .replace(/(<[a-zA-Z][a-zA-Z0-9:_-]*)\s*\/+(?=\s*on[a-z]+\s*=)/gi, "$1 ")
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(
+        /\s(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg\+xml))[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg\+xml))[^']*'|[^\s>]*(?:javascript|vbscript):[^\s>]*)/gi,
+        ""
+      );
+    if (out === prev) break;
+  }
+  return out;
+}
+
+/**
+ * 判斷「圖片轉 Word (.docx)」是否應交由瀏覽器本地直接嵌圖封裝（0% VPS）。
+ * - SVG 一律強制於瀏覽器沙箱本地處理（防伺服器 XXE/SSRF）。
+ * - 一般點陣照片僅於 pdfMode === "embed" 時走本地直接嵌圖；
+ *   若為 "ocr"（PP-OCRv6）或 "llm"（AI 視覺高還原），必須交由伺服器執行辨識，絕不劫持。
+ */
+export function shouldRunImageToDocxLocally(item) {
+  if (!item) return false;
+  const normExt = String(item.normExt || item.source_ext || "").toLowerCase().trim();
+  if (normExt === "svg") return true;
+  const mode = String(item.pdfMode || item.pdf_mode || "").toLowerCase().trim();
+  return mode === "embed";
 }
 
 export function optimizeSvgText(svgText) {
@@ -1098,12 +1127,12 @@ export async function processImageLocally(item, caps, helpers = {}) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const quality = QUALITY_MAP[item.preset] ?? 0.75;
 
-  // SVG 壓縮瘦身（純文字精簡，零失真、零上傳）
+  // SVG 壓縮瘦身（純文字精簡＋安全淨化，零上傳）
   if (item.normExt === "svg" && targetExt === "svg") {
     const raw = await item.file.text();
     const minified = optimizeSvgText(raw);
-    const minBlob = new Blob([minified], { type: "image/svg+xml;charset=utf-8" });
-    const outBlob = minBlob.size < item.file.size ? minBlob : item.file;
+    // 一律輸出經 sanitizeSvgText / optimizeSvgText 淨化後的結果，絕不因體積未變小而回傳含惡意腳本的原檔
+    const outBlob = new Blob([minified], { type: "image/svg+xml;charset=utf-8" });
     const stem = item.name.replace(/\.[^.]+$/, "");
     const outName = `${stem}_compressed.svg`;
     const blobUrl = URL.createObjectURL(outBlob);
@@ -1122,13 +1151,21 @@ export async function processImageLocally(item, caps, helpers = {}) {
       output_filename: outName,
       output_size: outBlob.size,
       delta_pct: deltaPct,
-      engine_used: "瀏覽器 SVG 精簡器（本地零上傳）",
-      note: "已移除註解、編輯器中繼資料與腳本 · 零上傳不扣額度",
+      engine_used: "瀏覽器 SVG 淨化精簡器（本地零上傳）",
+      note:
+        outBlob.size < item.file.size
+          ? "已移除註解、編輯器中繼資料與腳本 · 零上傳不扣額度"
+          : "已完成安全淨化（原檔已極精簡） · 零上傳不扣額度",
       created_at: Date.now() / 1000,
       blobUrl,
       blob: outBlob,
       previewType: "image",
     };
+  }
+
+  // 照片轉 Word 若選用伺服器 OCR / AI 視覺還原，絕不在此劫持為純圖片嵌入，直接交回伺服器處理
+  if (targetExt === "docx" && !shouldRunImageToDocxLocally(item)) {
+    return null;
   }
 
   const needsWhite = targetExt === "jpg" || targetExt === "bmp" || targetExt === "pdf";
@@ -1226,7 +1263,7 @@ export async function processImageLocally(item, caps, helpers = {}) {
     } else if (targetExt === "docx") {
       blob = await buildImagesDocxBlob([{ canvas, name: item.name }], { quality });
       engineLabel = "瀏覽器 OOXML Word 產生器（本地零上傳）";
-      notes.push("已封裝為標準 A4 Word (.DOCX)");
+      notes.push("已封裝為標準 A4 Word (.DOCX)（純圖片嵌入）");
     } else {
       return null;
     }

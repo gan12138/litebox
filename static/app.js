@@ -16,7 +16,8 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=29";
+  shouldRunImageToDocxLocally,
+} from "./local-engines.js?v=30";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -289,7 +290,14 @@ function isLLMReady() {
 
 function canRunInBrowser(item) {
   const enabled = $("#opt-local-image")?.checked;
-  if (!enabled) return false;
+  // SVG 一律強制瀏覽器沙箱處理（杜絕伺服器 XXE/SSRF）；使用者顯式選用「本機直接嵌圖進 Word」亦於本地完成
+  const forceLocalSvg = item.category === "image" && item.normExt === "svg";
+  const forceLocalEmbedDocx =
+    item.category === "image" &&
+    item.action === "convert" &&
+    item.target === "docx" &&
+    shouldRunImageToDocxLocally(item);
+  if (!enabled && !forceLocalSvg && !forceLocalEmbedDocx) return false;
 
   if (item.category === "image") {
     if (!isCategoryAllowed("image")) return false;
@@ -299,12 +307,14 @@ function canRunInBrowser(item) {
       const tgt = item.action === "compress" ? "svg" : item.target;
       return ["svg", "png", "jpg", "webp", "avif", "bmp", "gif", "ico", "pdf", "docx"].includes(tgt);
     }
+    // 照片轉 Word 僅在 pdfMode === "embed" 時走本機嵌圖；若選 OCR 或 AI 視覺高還原，必須交給伺服器辨識
+    const tgt = item.action === "compress" ? item.normExt : item.target;
+    if (tgt === "docx") return shouldRunImageToDocxLocally(item);
     // 去白邊（autoTrim）與掃描增強（docEnhance）已全數實作純 JS 本地像素引擎，僅「保留 EXIF」才須交由伺服器 Pillow 處理
     if (item.stripExif === false) return false;
-    const tgt = item.action === "compress" ? item.normExt : item.target;
     // 動態 GIF 轉 WebP 或壓縮 GIF 交由伺服器 Pillow 逐幀保留完整動畫（瀏覽器 Canvas 僅能繪製第 1 幀）
     if (item.normExt === "gif" && (tgt === "webp" || tgt === "gif")) return false;
-    if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf" || tgt === "docx") return true;
+    if (tgt === "jpg" || tgt === "bmp" || tgt === "gif" || tgt === "ico" || tgt === "pdf") return true;
     if (tgt === "webp") return Boolean(state.clientCaps.canvasWebp);
     if (tgt === "avif") return Boolean(state.clientCaps.canvasAvif);
     if (tgt === "png") {
@@ -1208,7 +1218,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=52");
+        const mod = await import("./toolbox.js?v=53");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1525,7 +1535,7 @@ function renderStaging() {
         .map((o) => {
           let suffix = "";
           if (item.category === "image" && o === "docx") {
-            suffix = `（OCR / AI 轉 Word${!pol.allow_ocr && !isLLMReady() ? "・需登入" : ""}）`;
+            suffix = item.normExt === "svg" ? "（本機轉圖嵌入 Word）" : "（OCR / AI / 本機嵌圖轉 Word）";
           } else if (item.category === "video" && ["mp3", "m4a", "opus", "wav"].includes(o)) {
             suffix = "（提取音軌・近零 CPU）";
           } else if (item.category === "video" && o === "jpg") {
@@ -1557,10 +1567,17 @@ function renderStaging() {
           </select>
         `
         : isImgToWord
-        ? `
+        ? item.normExt === "svg"
+          ? `
+          <select class="select-input select-sm" data-uid="${item.uid}" data-field="pdfMode" aria-label="SVG 轉 Word 模式">
+            <option value="embed" selected>本機向量轉圖嵌入 Word（0% VPS・沙箱安全）</option>
+          </select>
+        `
+          : `
           <select class="select-input select-sm" data-uid="${item.uid}" data-field="pdfMode" aria-label="照片轉 Word 引擎模式">
-            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原${llmTag}</option>
-            <option value="ocr" ${item.pdfMode !== "llm" ? "selected" : ""}>本地離線 OCR（PP-OCRv6）${ocrTag}</option>
+            <option value="llm" ${item.pdfMode === "llm" ? "selected" : ""}>AI 視覺高還原（可編輯文字）${llmTag}</option>
+            <option value="ocr" ${item.pdfMode === "ocr" ? "selected" : ""}>伺服器離線 OCR（PP-OCRv6）${ocrTag}</option>
+            <option value="embed" ${item.pdfMode === "embed" || (item.pdfMode !== "llm" && item.pdfMode !== "ocr") ? "selected" : ""}>本機直接嵌圖進 Word（0% VPS・免登入）</option>
           </select>
         `
         : "";
@@ -1840,7 +1857,14 @@ $("#staging-list").addEventListener("change", (e) => {
   } else {
     item[field] = el.value;
     if (field === "target" && item.category === "image" && item.target === "docx") {
-      item.pdfMode = isLLMReady() ? "llm" : "ocr";
+      item.pdfMode =
+        item.normExt === "svg"
+          ? "embed"
+          : isLLMReady()
+          ? "llm"
+          : pol.allow_ocr
+          ? "ocr"
+          : "embed";
     }
     if (field === "pdfMode" && item.pdfMode === "ocr" && !pol.allow_ocr) {
       showToast("離線 OCR 功能需登入會員後使用", true);
