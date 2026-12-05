@@ -2084,3 +2084,18 @@
      - 將 `static/index.html` 3 處舊版「60+ 工具」全面更新為「100+ 項工具」，並新增永久自動化測試驗證 60 項本地百寶箱與 `CMDK_LOCAL_TOOLS` 100% 一致、40 項 PDF 瑞士刀完全對齊。
   3. **GIF89a 編碼器 `NaN` 防呆（`static/gif-encoder.js?v=3`, `static/toolbox.js?v=59`, `static/sw.js` → `litebox-shell-v93`）**：`encodeFramesToGifBytes()` 對 `options.delayMs`、`options.loop` 與 `frame.delayMs` 套用 `Number.isFinite` 保護，並透過 JSC＋Pillow 交叉解碼驗證 2 幀動態 GIF 輸出。
 - **驗證結果**：20/20 測試通過（1.04s）。
+
+## Stage 134 — 長片剪輯／倍速瀏覽器本地 WebM 零上傳判定對齊、LINE 10MB 目標大小選單補齊與剪輯即時重繪
+- **備份分支**：`backup/stage-134-video-clip-offload-and-staging-sync`
+- **目標**：打通長片剪輯（> 60s 原片擷取 ≤ 60s 片段）與倍速壓縮在待處理列表的瀏覽器本地 WebM 零上傳卸載入口，消除慢動作 0.5× 誤放行，並修正快速情境「LINE / Discord ≤ 10MB」下拉顯示錯位與輸入剪輯時間碼未即時更新分流標籤的體驗缺口。
+- **核心改動**：
+  1. **純函式本地 WebM 資格判定（`static/local-engines.js?v=34`）**：新增並匯出 `canOfferLocalWebmClip(item, hasVideoRecorder)`，計算口徑與 `computeLocalVideoEncodePlan()` 完全對齊：
+     - 原片 > 60 秒時，若設定 `trimStart`／`trimEnd` 或加速（最高 `2.0×`）使輸出片長 `≤ 60.5s`，即開放勾選瀏覽器零上傳 WebM 編修；
+     - 慢動作 `0.5×` 導致輸出片長 `> 60.5s` 時自動退回 VPS 引擎，杜絕執行階段才報錯；
+     - 尚未探測片長前允許勾選，若已填入明確起迄區間則即時驗證。
+  2. **待處理列分流同步與 10MB 選單補齊（`static/app.js?v=88`, `static/toolbox.js?v=60`, `static/index.html`, `static/sw.js` → `litebox-shell-v94`）**：
+     - `canRunInBrowser()` 與 `renderStaging()` 全面統一呼叫 `canOfferLocalWebmClip()`；
+     - `<select data-field="targetSizeMb">` 補上 `<option value="10">壓至 ≤ 10 MB（LINE / Discord）</option>`，與 `text-tools.js` 快速情境 100% 同步；
+     - 移除 `trimStart`／`trimEnd` `change` 監聽器提早 `return;`，使編輯完時間碼後立刻刷新本地卸載勾選、零上傳標籤與 `#staging-split-pill`。
+  3. **JSC 交叉驗證與靜態守護（`tests/test_stage134_video_clip_offload_and_staging_sync.py`）**：以 macOS JSC 跑完 12 組邊界矩陣並與 `computeLocalVideoEncodePlan()` 逐一驗證口徑 100% 一致，同時守護 `targetSizeMb` 選單與快速情境完全對齊。
+- **驗證結果**：29/29 測試通過（1.26s）。

@@ -4133,6 +4133,33 @@ export function parseClientTimecodeSec(raw) {
   return Number.isFinite(sec) && sec >= 0 ? sec : null;
 }
 
+/**
+ * 判斷影片待處理項目是否符合瀏覽器本地 WebM 零上傳壓縮資格（純函式，與 computeLocalVideoEncodePlan 口徑完全一致）：
+ * - 支援長片（> 60s）剪輯出 ≤ 60 秒片段，或透過加速（最高 2.0×）將輸出片長縮至 ≤ 60.5 秒
+ * - 慢動作（0.5×）若導致輸出片長 > 60.5 秒則自動退回伺服器處理，避免執行時才失敗
+ * - 尚未探測片長前允許勾選（若已明確填寫起迄區間則即時驗證）
+ */
+export function canOfferLocalWebmClip(item, hasVideoRecorder = true) {
+  if (!hasVideoRecorder || !item || item.category !== "video") return false;
+  const effTarget = String(item.action === "compress" ? item.normExt : item.target || "").toLowerCase();
+  if (effTarget !== "webm") return false;
+  const rawSpeed = Number(item.videoSpeed);
+  const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.5, Math.min(2.0, rawSpeed)) : 1.0;
+  const parsedStart = parseClientTimecodeSec(item.trimStart);
+  const parsedEnd = parseClientTimecodeSec(item.trimEnd);
+  const probedDur = Number(item.mediaMeta?.duration || 0);
+  if (!Number.isFinite(probedDur) || probedDur <= 0) {
+    if (parsedEnd !== null && parsedEnd > (parsedStart || 0) + 0.1) {
+      return (parsedEnd - (parsedStart || 0)) / speed <= 60.5;
+    }
+    return true;
+  }
+  const startSec = Math.max(0, Math.min(Math.max(0, probedDur - 0.1), parsedStart || 0));
+  const endSec = parsedEnd !== null && parsedEnd > startSec + 0.1 ? Math.min(probedDur, parsedEnd) : probedDur;
+  const clipDur = Math.max(0.1, endSec - startSec);
+  return clipDur / speed <= 60.5;
+}
+
 export function computeVideoGifSchedule(duration, options = {}) {
   const dur = Math.max(0.2, Number(duration) || 0);
   const speed = Math.max(0.5, Math.min(2.0, Number(options.speed) || 1));

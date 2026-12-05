@@ -3,6 +3,7 @@ import { encodeFramesToGifBlob } from "./gif-encoder.js?v=3";
 import {
   buildImagesPdfBlob,
   buildZipStoredBlob,
+  canOfferLocalWebmClip,
   compressVideoLocallyWebm,
   createVideoGifLocally,
   createVideoStoryboardLocally,
@@ -18,7 +19,7 @@ import {
   recordLocalSavings,
   resetLocalSavings,
   shouldRunImageToDocxLocally,
-} from "./local-engines.js?v=33";
+} from "./local-engines.js?v=34";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -406,10 +407,9 @@ function canRunInBrowser(item) {
         return true;
       }
     }
-    // 3) 選配瀏覽器本地短片 WebM 壓縮（完整支援剪輯／旋轉／翻轉／比例裁切／倍速／目標 MB 與音軌保留）
+    // 3) 選配瀏覽器本地短片 WebM 壓縮（完整支援長片剪輯 ≤60s 片段／旋轉／翻轉／比例裁切／倍速／目標 MB 與音軌保留）
     if (!item.localVideoWebm) return false;
-    if (!state.clientCaps.videoRecorderMime) return false;
-    return tgt === "webm";
+    return canOfferLocalWebmClip(item, Boolean(state.clientCaps.videoRecorderMime));
   }
 
   return false;
@@ -1220,7 +1220,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=59");
+        const mod = await import("./toolbox.js?v=60");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1691,11 +1691,8 @@ function renderStaging() {
       const isVidPoster = item.category === "video" && effVidTarget === "jpg";
       const isVidContainer = item.category === "video" && ["mp4", "webm", "mov", "mkv"].includes(effVidTarget);
       const canOfferLocalWebm =
-        item.category === "video" &&
-        effVidTarget === "webm" &&
-        Boolean(state.clientCaps.videoRecorderMime) &&
         BROWSER_DEC_VID_EXTS.has(item.ext) &&
-        (!item.mediaMeta?.duration || item.mediaMeta.duration <= 60);
+        canOfferLocalWebmClip(item, Boolean(state.clientCaps.videoRecorderMime));
 
       const videoExtras =
         item.category === "video"
@@ -1716,6 +1713,7 @@ function renderStaging() {
                 ? `<select class="select-input select-sm" data-uid="${item.uid}" data-field="targetSizeMb" aria-label="目標檔案大小">
                     <option value="0" ${Number(item.targetSizeMb || 0) === 0 ? "selected" : ""}>不限大小</option>
                     <option value="8" ${Number(item.targetSizeMb) === 8 ? "selected" : ""}>壓至 ≤ 8 MB（Discord）</option>
+                    <option value="10" ${Number(item.targetSizeMb) === 10 ? "selected" : ""}>壓至 ≤ 10 MB（LINE / Discord）</option>
                     <option value="15" ${Number(item.targetSizeMb) === 15 ? "selected" : ""}>壓至 ≤ 15 MB</option>
                     <option value="25" ${Number(item.targetSizeMb) === 25 ? "selected" : ""}>壓至 ≤ 25 MB（Email）</option>
                     <option value="50" ${Number(item.targetSizeMb) === 50 ? "selected" : ""}>壓至 ≤ 50 MB</option>
@@ -1872,7 +1870,6 @@ $("#staging-list").addEventListener("change", (e) => {
     item[field] = Number(el.value) || (field === "audioSpeed" || field === "videoSpeed" ? 1 : 0);
   } else if (field === "trimStart" || field === "trimEnd") {
     item[field] = el.value.trim();
-    return;
   } else if (field === "action") {
     item.action = el.value;
     item.target = pickDefaultTarget(item.category, item.normExt, item.action);
