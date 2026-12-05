@@ -1148,7 +1148,11 @@ class Database:
             os.chmod(tmp_path, 0o600)
         except OSError:
             pass
-        os.replace(tmp_path, dst_path)
+        try:
+            os.replace(tmp_path, dst_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return dst_path
 
     def clear_settings(self, *, keep_secret_keys: bool = True) -> int:
@@ -1218,6 +1222,7 @@ class Database:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     "INSERT INTO audit_logs(created_at, actor, action, detail, ip) VALUES (?, ?, ?, ?, ?)",
                     (
@@ -1238,8 +1243,13 @@ class Database:
                     """,
                     (max(50, int(max_rows)),),
                 )
+                conn.execute("COMMIT")
             except sqlite3.Error:
-                pass
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
             finally:
                 conn.close()
 

@@ -2195,3 +2195,12 @@
      - `stop_litebox.sh` 執行 `kill` 前檢查 PID 格式與 `ps -o command=` 是否屬於 `litebox|uvicorn`，徹底消除陳舊 PID 檔誤殺無關系統程序的風險。
   3. **自動化驗證（`tests/test_stage142_runtime_config_and_shell_scripts.py`）**：實測 `_clamp_int`、`llm_model` 過濾，並以 `bash -n` 檢查全倉庫 3 支 Shell 腳本語法。
 - **驗證結果**：18/18 測試通過（1.17s）。
+
+## Stage 143 — SQLite 審計單交易減半 WAL 寫入、熱備份暫存回收與 OCR 子行程頁碼去重／畸形框防護
+- **備份分支**：`backup/stage-143-db-atomic-and-ocr-worker-hardening`
+- **目標**：進一步降低 SQLite 在 1C1G 低階磁碟的 WAL 寫入頻次、防範熱備份替換失敗遺留 `.tmp` 檔，並避免離線 OCR 子行程重複辨識相同頁碼或因單一畸形座標框中斷整份文件。
+- **核心改動**：
+  1. **SQLite 審計與備份原子強化（`app/db.py`）**：`log_audit()` 將 `INSERT` 與滾動上限 `DELETE` 合併於單一 `BEGIN IMMEDIATE` / `COMMIT` 交易（失敗安全 `ROLLBACK`）；`backup_to_path()` 於 `os.replace()` 失敗時自動清除 `.tmp.*` 殘檔。
+  2. **離線 OCR 子行程防呆強化（`app/converters/ocr_worker.py`）**：對 `pages_csv` 執行保序去重（`dict.fromkeys`）避免重複消耗 340 MB ONNX 算力；針對 `pts.ndim != 2` 或空座標框安全略過防單框崩潰；結果 JSON 改採暫存檔＋`os.replace()` 原子寫入。
+  3. **自動化驗證（`tests/test_stage143_db_atomic_and_ocr_worker_hardening.py`）**：實測 65 筆滾動審計上限、備份目標衝突回收暫存與 OCR 重複頁碼／畸形框處理。
+- **驗證結果**：12/12 測試通過（2.02s）。

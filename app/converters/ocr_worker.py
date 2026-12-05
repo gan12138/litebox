@@ -143,6 +143,8 @@ def _ocr_page_items(engine: Any, page: Any, dpi: int) -> dict[str, Any]:
             if not clean:
                 continue
             pts = np.asarray(box, dtype=float)
+            if pts.ndim != 2 or pts.shape[0] == 0 or pts.shape[1] < 2:
+                continue
             x0 = float(pts[:, 0].min())
             y0 = float(pts[:, 1].min())
             x1 = float(pts[:, 0].max())
@@ -180,7 +182,7 @@ def run_cli(argv: list[str]) -> int:
         raw_dpi = 210
     dpi = max(140, min(260, raw_dpi))
 
-    page_indices = [int(p) for p in pages_csv.split(",") if p.strip().isdigit()]
+    page_indices = list(dict.fromkeys(int(p) for p in pages_csv.split(",") if p.strip().isdigit()))
     engine = _build_ocr_engine()
 
     results: dict[str, Any] = {}
@@ -192,7 +194,13 @@ def run_cli(argv: list[str]) -> int:
     finally:
         doc.close()
 
-    out_json.write_text(json.dumps({"pages": results}, ensure_ascii=False), encoding="utf-8")
+    tmp_json = out_json.with_name(f".{out_json.name}.tmp.{os.getpid()}")
+    try:
+        tmp_json.write_text(json.dumps({"pages": results}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_json, out_json)
+    except Exception:
+        tmp_json.unlink(missing_ok=True)
+        raise
     return 0
 
 
