@@ -1736,3 +1736,17 @@
   3. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 `CMDK_LOCAL_TOOLS` 至 58 項，升級至 `litebox-shell-v76`（`app.js?v=72`, `toolbox.js?v=45`, `text-tools.js?v=24`）。
   4. **自動化驗證（`tests/test_stage104_id_hmac_and_split_bill.py`）**：以 Python `hashlib.sha256` 與 `hmac.new`（含 RFC 4231 測試向量與 131B 長金鑰）逐位元交叉驗證純 JS 實作，並驗證 UUID v7 單調排序、分帳總帳守恆與 Stage 43/47/65/78 全站守衛。
 - **驗證結果**：19/19 測試通過（0.75s）。
+
+## Stage 105 — 百項專精工具里程碑（40 PDF ＋ 60 本地零算力 = 100 工具）：#59 CSS clamp() 流體字級尺規 ＋ #60 離線 CSV／TSV／Markdown 樞紐分組彙總（0% VPS）
+- **備份分支**：`backup/stage-105-milestone-100-tools`
+- **目標**：補上最後 2 項高實用度 0% VPS 瀏覽器本地工具，正式突破 **100 項專精工具里程碑**（40 項 PDF 瑞士刀＋60 項本地零算力百寶箱），同時維持零後端資源成長。
+- **核心改動**：
+  1. **#59 離線響應式流體字級 CSS `clamp()` 與模組化字階尺規（`css-scale`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 實作 `computeFluidClampCss()`（精算斜率 `vw` 與截距 `rem`，即使 `minPx > maxPx` 反向字級也能自動維持合法 `clamp(low, preferred, high)`，附帶 375–1440px 斷點實算預覽）與 `computeModularTypeScale()`（1.125 至 1.618 黃金比例字階、`px`/`rem`/`pt`/建議行高與 `:root` CSS 變數一鍵複製）。
+  2. **#60 離線 CSV／TSV／Markdown 樞紐分組彙總器（`csv-pivot`）（`static/text-tools.js`, `static/toolbox.js`）**：
+     - 複用 `parseDelimitedOrMarkdownTable()` 直接解析 Excel 複製內容（TSV）、帶引號千分位 CSV 與 Markdown 管線表格，並支援以 `File.text()` 載入 ≤15 MB 本機檔（0% VPS 流量）。
+     - 實作 `computePivotGroupSummary()`（自動偵測首個數值欄，計算分組筆數、有效數值筆數、總和、平均、最小、最大、佔比長條與純筆數模式）以及 `pivotSummaryToCsv()`（UTF-8 BOM Excel 相容＋防止 `=CMD` Excel 公式注入同時保留合法負數 `-200`）與 `pivotSummaryToMarkdown()`。
+  3. **全棧守衛抓漏**：Stage 43/78 CSS 變數守衛即時攔截 `toolbox.js` 中誤寫的 `var(--accent)`，修正為正式設計 Token `var(--accent-cobalt)`；並將範例 CSV 中的 `NT$4,200` 補齊標準 RFC 4180 雙引號避免逗號拆欄。
+  4. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 60 項 `CMDK_LOCAL_TOOLS` 與離線橫幅文案，升級至 `litebox-shell-v77`（`app.js?v=73`, `toolbox.js?v=46`, `text-tools.js?v=25`）。
+  5. **自動化驗證（`tests/test_stage105_milestone_100_tools.py`）**：驗證 `clamp()` 線性插值精度與反向邊界、CSV/TSV 樞紐統計精度與防公式注入、以及 40 PDF + 60 本地 = 100 工具 Tab/Pane/⌘K 100% 同步。
+- **驗證結果**：18/18 測試通過（0.74s）。

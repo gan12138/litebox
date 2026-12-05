@@ -4562,3 +4562,243 @@ export function computeMinSettlementTransfers(records, opts = {}) {
     transfers,
   };
 }
+
+// === 工具 #59：離線響應式流體字級 CSS clamp() 與模組化字階尺規（0% VPS） ===
+function _fmtCssNum(n, digits = 4) {
+  const fixed = Number(n.toFixed(digits));
+  return Object.is(fixed, -0) ? "0" : String(fixed);
+}
+
+export function computeFluidClampCss(opts = {}) {
+  const minPx = Number(opts.minPx);
+  const maxPx = Number(opts.maxPx);
+  const minVw = Number(opts.minVw);
+  const maxVw = Number(opts.maxVw);
+  const rootPx = Number(opts.rootPx ?? 16);
+
+  if (![minPx, maxPx, minVw, maxVw, rootPx].every((v) => Number.isFinite(v) && v > 0)) {
+    throw new Error("字級、視窗寬度與根字體大小皆須為大於 0 的有效數值。");
+  }
+  if (maxVw <= minVw) {
+    throw new Error("最大視窗寬度（Max Viewport）必須大於最小視窗寬度（Min Viewport）。");
+  }
+
+  const slope = (maxPx - minPx) / (maxVw - minVw);
+  const slopeVw = slope * 100;
+  const interceptRem = (minPx - slope * minVw) / rootPx;
+  const lowPx = Math.min(minPx, maxPx);
+  const highPx = Math.max(minPx, maxPx);
+  const lowRem = lowPx / rootPx;
+  const highRem = highPx / rootPx;
+
+  let preferred = "";
+  const iStr = _fmtCssNum(interceptRem, 4);
+  const vStr = _fmtCssNum(Math.abs(slopeVw), 4);
+  if (Math.abs(slopeVw) < 1e-6) {
+    preferred = `${_fmtCssNum(lowRem, 4)}rem`;
+  } else if (Math.abs(interceptRem) < 1e-6) {
+    preferred = `${slopeVw < 0 ? "-" : ""}${vStr}vw`;
+  } else {
+    const sign = slopeVw >= 0 ? "+" : "-";
+    preferred = `${iStr}rem ${sign} ${vStr}vw`;
+  }
+
+  const clampCss = `clamp(${_fmtCssNum(lowRem, 4)}rem, ${preferred}, ${_fmtCssNum(highRem, 4)}rem)`;
+  const previews = [375, 640, 768, 1024, 1280, 1440].map((vw) => {
+    const raw = minPx + slope * (vw - minVw);
+    const px = Math.min(highPx, Math.max(lowPx, raw));
+    return {
+      vw,
+      px: Number(px.toFixed(2)),
+      rem: Number((px / rootPx).toFixed(4)),
+    };
+  });
+
+  return {
+    clampCss,
+    declaration: `font-size: ${clampCss};`,
+    minRem: Number(lowRem.toFixed(4)),
+    maxRem: Number(highRem.toFixed(4)),
+    slopeVw: Number(slopeVw.toFixed(4)),
+    interceptRem: Number(interceptRem.toFixed(4)),
+    previews,
+  };
+}
+
+export function computeModularTypeScale(opts = {}) {
+  const basePx = Number(opts.basePx ?? 16);
+  const ratio = Number(opts.ratio ?? 1.25);
+  const rootPx = Number(opts.rootPx ?? 16);
+  if (!Number.isFinite(basePx) || basePx <= 0 || !Number.isFinite(rootPx) || rootPx <= 0) {
+    throw new Error("基準字級與根字體大小須為正數。");
+  }
+  if (!Number.isFinite(ratio) || ratio < 1.02 || ratio > 2.5) {
+    throw new Error("字階倍率需介於 1.02 至 2.50 之間。");
+  }
+
+  const tokens = [
+    ["xs", -2],
+    ["sm", -1],
+    ["base", 0],
+    ["lg", 1],
+    ["xl", 2],
+    ["2xl", 3],
+    ["3xl", 4],
+    ["4xl", 5],
+    ["5xl", 6],
+  ];
+  const steps = tokens.map(([name, exp]) => {
+    const px = Number((basePx * Math.pow(ratio, exp)).toFixed(2));
+    const rem = Number((px / rootPx).toFixed(4));
+    const pt = Number((px * 0.75).toFixed(2));
+    const lineHeight = px >= 36 ? 1.15 : px >= 24 ? 1.25 : px >= 18 ? 1.4 : 1.6;
+    return { name, exp, px, rem, pt, lineHeight };
+  });
+
+  const cssVars = [
+    ":root {",
+    ...steps.map((s) => `  --text-${s.name}: ${_fmtCssNum(s.rem, 4)}rem; /* ${s.px}px / lh ${s.lineHeight} */`),
+    "}",
+  ].join("\n");
+
+  return { basePx, ratio, rootPx, steps, cssVars };
+}
+
+// === 工具 #60：離線 CSV / TSV / Markdown 樞紐分組彙總器（0% VPS，零資料上傳） ===
+function _parsePivotNumericCell(raw) {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .replace(/^(?:NT\$|US\$|HK\$|\$|￥|¥)/i, "")
+    .replace(/,/g, "")
+    .replace(/%$/, "")
+    .trim();
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function _safePivotCsvCell(val) {
+  let s = String(val ?? "");
+  // 防止 Excel 公式注入（保留正規負數如 -1250.5）
+  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(?:\.\d+)?$/.test(s.trim())) {
+    s = `'${s}`;
+  }
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function computePivotGroupSummary(table, opts = {}) {
+  const headers = Array.isArray(table?.headers) ? table.headers : [];
+  const rows = Array.isArray(table?.rows) ? table.rows : [];
+  if (!headers.length) throw new Error("表格缺少標題欄位。");
+  if (!rows.length) throw new Error("表格尚無資料列可供分組彙總。");
+
+  const groupColIndex = Math.max(0, Math.min(headers.length - 1, Math.trunc(Number(opts.groupColIndex) || 0)));
+  const rawValIdx = opts.valueColIndex === undefined || opts.valueColIndex === null ? -1 : Math.trunc(Number(opts.valueColIndex));
+  const valueColIndex = rawValIdx >= 0 && rawValIdx < headers.length ? rawValIdx : -1;
+  const sortBy = String(opts.sortBy || (valueColIndex >= 0 ? "sum_desc" : "count_desc"));
+
+  const buckets = new Map();
+  let grandSum = 0;
+  let totalValidNumeric = 0;
+
+  for (const row of rows) {
+    const rawKey = String(row[groupColIndex] ?? "").trim();
+    const key = rawKey || "(空白)";
+    let b = buckets.get(key);
+    if (!b) {
+      b = { key, rowCount: 0, validCount: 0, sum: 0, min: Infinity, max: -Infinity };
+      buckets.set(key, b);
+    }
+    b.rowCount += 1;
+    if (valueColIndex >= 0) {
+      const num = _parsePivotNumericCell(row[valueColIndex]);
+      if (num !== null) {
+        b.validCount += 1;
+        b.sum += num;
+        if (num < b.min) b.min = num;
+        if (num > b.max) b.max = num;
+        grandSum += num;
+        totalValidNumeric += 1;
+      }
+    }
+  }
+
+  const totalRows = rows.length;
+  const useSumShare = valueColIndex >= 0 && Math.abs(grandSum) > 1e-12;
+  const groups = [...buckets.values()].map((b) => {
+    const sum = Number(b.sum.toFixed(4));
+    const avg = b.validCount > 0 ? Number((b.sum / b.validCount).toFixed(4)) : 0;
+    const min = b.validCount > 0 ? Number(b.min.toFixed(4)) : null;
+    const max = b.validCount > 0 ? Number(b.max.toFixed(4)) : null;
+    const sharePct = useSumShare
+      ? Number(((b.sum / grandSum) * 100).toFixed(2))
+      : Number(((b.rowCount / totalRows) * 100).toFixed(2));
+    return {
+      key: b.key,
+      rowCount: b.rowCount,
+      validCount: b.validCount,
+      sum,
+      avg,
+      min,
+      max,
+      sharePct,
+    };
+  });
+
+  groups.sort((a, b) => {
+    if (sortBy === "count_desc") return b.rowCount - a.rowCount || a.key.localeCompare(b.key, "zh-Hant");
+    if (sortBy === "avg_desc") return b.avg - a.avg || b.rowCount - a.rowCount;
+    if (sortBy === "key_asc") return a.key.localeCompare(b.key, "zh-Hant");
+    return b.sum - a.sum || b.rowCount - a.rowCount;
+  });
+
+  return {
+    groupHeader: headers[groupColIndex],
+    valueHeader: valueColIndex >= 0 ? headers[valueColIndex] : null,
+    groupColIndex,
+    valueColIndex,
+    totalRows,
+    totalGroups: groups.length,
+    totalValidNumeric,
+    grandSum: Number(grandSum.toFixed(4)),
+    grandAvg: totalValidNumeric > 0 ? Number((grandSum / totalValidNumeric).toFixed(4)) : 0,
+    groups,
+  };
+}
+
+export function pivotSummaryToCsv(summary) {
+  const hasVal = summary.valueColIndex >= 0;
+  const head = hasVal
+    ? [summary.groupHeader, "筆數", "有效數值筆數", `總和 (${summary.valueHeader})`, "平均", "最小值", "最大值", "佔比 (%)"]
+    : [summary.groupHeader, "筆數", "佔比 (%)"];
+  const lines = [head.map(_safePivotCsvCell).join(",")];
+  for (const g of summary.groups) {
+    const row = hasVal
+      ? [g.key, g.rowCount, g.validCount, g.sum, g.avg, g.min ?? "", g.max ?? "", g.sharePct]
+      : [g.key, g.rowCount, g.sharePct];
+    lines.push(row.map(_safePivotCsvCell).join(","));
+  }
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+export function pivotSummaryToMarkdown(summary) {
+  const escMd = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  const hasVal = summary.valueColIndex >= 0;
+  const head = hasVal
+    ? [summary.groupHeader, "筆數", `總和 (${summary.valueHeader})`, "平均", "最小", "最大", "佔比"]
+    : [summary.groupHeader, "筆數", "佔比"];
+  const sep = head.map((_, i) => (i === 0 ? "---" : "---:"));
+  const body = summary.groups.map((g) =>
+    hasVal
+      ? [g.key, g.rowCount, g.sum, g.avg, g.min ?? "-", g.max ?? "-", `${g.sharePct}%`]
+      : [g.key, g.rowCount, `${g.sharePct}%`]
+  );
+  return [
+    `| ${head.map(escMd).join(" | ")} |`,
+    `| ${sep.join(" | ")} |`,
+    ...body.map((r) => `| ${r.map(escMd).join(" | ")} |`),
+  ].join("\n");
+}

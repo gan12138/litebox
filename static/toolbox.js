@@ -60,10 +60,13 @@ import {
   computeChmodFromOctal,
   computeCompoundGrowth,
   computeDescriptiveStats,
+  computeFluidClampCss,
   computeHmacSha256Pure,
   computeInvoiceTotals,
   computeLoanSchedule,
   computeMinSettlementTransfers,
+  computeModularTypeScale,
+  computePivotGroupSummary,
   computePrintSize,
   computeTextStats,
   computeTotp,
@@ -115,6 +118,8 @@ import {
   parseSplitBillLines,
   parseSubtitles,
   parseUrlQuery,
+  pivotSummaryToCsv,
+  pivotSummaryToMarkdown,
   redactSensitiveText,
   renderBarcodeSvg,
   renderMarkdownSafeHtml,
@@ -125,7 +130,7 @@ import {
   smartJoinPdfLineBreaks,
   suggestAccessibleColor,
   sumDurationLines,
-} from "./text-tools.js?v=24";
+} from "./text-tools.js?v=25";
 import { extractZipEntryBytes, inspectZipArchive } from "./zip-reader.js?v=2";
 
 function esc(s) {
@@ -240,15 +245,15 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
     <div class="toolbox-head">
       <div>
         <h3>本地零算力百寶箱</h3>
-        <p class="auth-sub">以下 58 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
+        <p class="auth-sub">以下 60 項工具 100% 於你的瀏覽器本機執行，檔案絕不離開裝置，消耗 0% VPS 算力且不扣每日次數。</p>
       </div>
       <span class="badge badge-local">0% VPS CPU · 完全離線</span>
     </div>
 
     <div class="tb-filter-bar" role="search" aria-label="篩選本地零算力工具">
-      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 58 項工具（例：UUID v7、HMAC 簽章、分帳拆帳、長截圖切圖、SQL 美化、房貸複利、TOTP）…" />
+      <input type="search" id="tb-tool-search" class="text-input tb-search-input" placeholder="快速搜尋 60 項工具（例：CSV 樞紐分組、CSS clamp 字級、UUID v7、HMAC 簽章、分帳拆帳、長截圖切圖）…" />
       <div class="tb-cat-pills" role="group" aria-label="工具分類篩選">
-        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (58)</button>
+        <button type="button" class="chip-btn active" data-tb-filter="all" aria-pressed="true">全部 (60)</button>
         <button type="button" class="chip-btn" data-tb-filter="image" aria-pressed="false">圖片創作</button>
         <button type="button" class="chip-btn" data-tb-filter="media" aria-pressed="false">影音字幕</button>
         <button type="button" class="chip-btn" data-tb-filter="doc" aria-pressed="false">檔案文件</button>
@@ -299,6 +304,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="unit-conv" data-tb-cat="doc" data-tb-kw="單位 換算 坪 平方公尺 臺斤 公斤 英吋 公分 攝氏 華氏 溫度 速度 加侖">萬用單位換算（坪／臺斤）</button>
       <button type="button" class="tb-tab" data-tb="loan-calc" data-tb-cat="doc" data-tb-kw="房貸 貸款 利率 寬限期 本息攤還 本金攤還 複利 定期定額 投資 儲蓄 csv">房貸攤還表・複利試算</button>
       <button type="button" class="tb-tab" data-tb="split-bill" data-tb-cat="doc" data-tb-kw="分帳 拆帳 聚餐 旅遊 AA 轉帳 結算 服務費 10% line 對帳單">多人分帳最小轉帳結算</button>
+      <button type="button" class="tb-tab" data-tb="csv-pivot" data-tb-cat="doc" data-tb-kw="csv tsv excel 樞紐分析 pivot 分組 group by 彙總 加總 平均 佔比 報表">CSV／Excel 樞紐分組彙總</button>
       <button type="button" class="tb-tab" data-tb="data-uri" data-tb-cat="dev" data-tb-kw="base64 datauri 圖片 編碼 解碼 css html 內嵌">圖片 Base64 Data-URI</button>
       <button type="button" class="tb-tab" data-tb="hash-exif" data-tb-cat="dev" data-tb-kw="hash sha256 雜湊 exif gps 隱私">雜湊與 EXIF 隱私</button>
       <button type="button" class="tb-tab" data-tb="pii-mask" data-tb-cat="dev" data-tb-kw="個資 脫敏 遮蔽 隱私 log 日誌 api key 電話 email 身分證 pii">文字個資脫敏器</button>
@@ -316,6 +322,7 @@ export function mountLocalToolbox(container, { showToast, onSavingsUpdate }) {
       <button type="button" class="tb-tab" data-tb="http-curl" data-tb-cat="dev" data-tb-kw="curl fetch python httpx api 程式碼 轉換 http 狀態碼 413 429 502 503 速查">cURL 轉程式碼・HTTP 速查</button>
       <button type="button" class="tb-tab" data-tb="code-fmt" data-tb-cat="dev" data-tb-kw="sql xml html css 格式化 美化 縮排 壓縮 minify beautify 程式碼">SQL / XML / CSS 格式化</button>
       <button type="button" class="tb-tab" data-tb="id-hmac" data-tb-cat="dev" data-tb-kw="uuid v7 v4 ulid nanoid hmac sha256 webhook 金流 簽章 驗證 密鑰">UUID v7 / ULID・HMAC 簽章</button>
+      <button type="button" class="tb-tab" data-tb="css-scale" data-tb-cat="dev" data-tb-kw="css clamp 流體 字級 響應式 rwd rem px pt 字階 黃金比例 排版 typography">CSS clamp() 流體字級・字階</button>
       <button type="button" class="tb-tab" data-tb="qr-dev" data-tb-cat="dev" data-tb-kw="qr qrcode 二維碼 wifi json base64">QR Code 與編碼</button>
     </div>
 
@@ -2052,6 +2059,73 @@ README.md</textarea>
         <button type="button" id="tb-sb-copy" class="btn btn-primary btn-sm">複製 LINE 群組對帳單</button>
       </div>
       <div id="tb-sb-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.8;"></div>
+    </div>
+
+    <!-- 59. 離線響應式流體字級 CSS clamp() 與模組化字階尺規 -->
+    <div class="tb-pane hidden" data-tb-pane="css-scale">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label class="field-label" for="tb-cs-minpx" style="margin:0;">最小字級 (px)</label>
+        <input id="tb-cs-minpx" type="number" class="text-input mono" style="width:74px;" min="8" max="200" step="1" value="18" />
+        <label class="field-label" for="tb-cs-maxpx" style="margin:0;">最大字級 (px)</label>
+        <input id="tb-cs-maxpx" type="number" class="text-input mono" style="width:74px;" min="8" max="200" step="1" value="36" />
+        <label class="field-label" for="tb-cs-minvw" style="margin:0;">小螢幕 (px)</label>
+        <input id="tb-cs-minvw" type="number" class="text-input mono" style="width:80px;" min="200" max="2400" step="10" value="375" />
+        <label class="field-label" for="tb-cs-maxvw" style="margin:0;">大螢幕 (px)</label>
+        <input id="tb-cs-maxvw" type="number" class="text-input mono" style="width:80px;" min="300" max="3840" step="10" value="1280" />
+        <label class="field-label" for="tb-cs-root" style="margin:0;">1rem =</label>
+        <input id="tb-cs-root" type="number" class="text-input mono" style="width:66px;" min="8" max="32" step="1" value="16" />
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" id="tb-cs-copy-clamp" class="btn btn-primary btn-sm">複製 CSS clamp()</button>
+        <label class="field-label" for="tb-cs-ratio" style="margin:0;">模組化字階倍率</label>
+        <select id="tb-cs-ratio" class="select-input select-sm">
+          <option value="1.125">1.125 · Major Second（緊湊介面）</option>
+          <option value="1.2">1.200 · Minor Third（資訊後台）</option>
+          <option value="1.25" selected>1.250 · Major Third（通用網頁）</option>
+          <option value="1.333">1.333 · Perfect Fourth（內容閱讀）</option>
+          <option value="1.414">1.414 · Augmented Fourth（大標題）</option>
+          <option value="1.618">1.618 · 黃金比例 Golden Ratio</option>
+        </select>
+        <button type="button" id="tb-cs-copy-vars" class="btn btn-subtle btn-sm">複製 :root 變數表</button>
+      </div>
+      <div id="tb-cs-clamp-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.7;"></div>
+      <div id="tb-cs-scale-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.7; overflow-x:auto;"></div>
+    </div>
+
+    <!-- 60. 離線 CSV / TSV / Markdown 樞紐分組彙總器 -->
+    <div class="tb-pane hidden" data-tb-pane="csv-pivot">
+      <div class="tb-controls-row" style="flex-wrap:wrap; align-items:center;">
+        <label class="btn btn-subtle btn-sm" style="cursor:pointer;">
+          ＋ 載入本機 CSV / TSV 檔（不上傳）
+          <input type="file" id="tb-piv-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden />
+        </label>
+        <label class="field-label" for="tb-piv-group" style="margin:0;">分組欄位</label>
+        <select id="tb-piv-group" class="select-input select-sm"></select>
+        <label class="field-label" for="tb-piv-val" style="margin:0;">數值彙總欄</label>
+        <select id="tb-piv-val" class="select-input select-sm"></select>
+        <label class="field-label" for="tb-piv-sort" style="margin:0;">排序</label>
+        <select id="tb-piv-sort" class="select-input select-sm">
+          <option value="sum_desc" selected>總和由高到低</option>
+          <option value="count_desc">筆數由高到低</option>
+          <option value="avg_desc">平均由高到低</option>
+          <option value="key_asc">分組名稱排序</option>
+        </select>
+      </div>
+      <div class="form-field" style="margin-top:8px;">
+        <label class="field-label" for="tb-piv-in">直接貼上 Excel 複製內容（TSV）、CSV 或 Markdown 表格（機密銷售／報銷表絕不離開瀏覽器）</label>
+        <textarea id="tb-piv-in" class="text-input mono" rows="6" style="font-size:12px;">部門,類別,金額,備註
+研發部,雲端主機,"NT$4,200",VPS 月費
+行銷部,廣告投放,"NT$12,500",社群導流
+研發部,網域與憑證,850,年度續約
+營運部,辦公用品,"NT$1,600",文具耗材
+行銷部,外包設計,"NT$6,800",活動主視覺
+研發部,AI 額度,"NT$2,150",API 費用</textarea>
+      </div>
+      <div class="tb-controls-row" style="margin-top:8px; flex-wrap:wrap;">
+        <button type="button" id="tb-piv-csv" class="btn btn-primary btn-sm">下載樞紐彙總 .CSV（Excel 相容）</button>
+        <button type="button" id="tb-piv-md" class="btn btn-subtle btn-sm">複製 Markdown 摘要表</button>
+      </div>
+      <div id="tb-piv-out" class="mono" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-crisp); background:var(--bg-recessed); font-size:12px; line-height:1.75; overflow-x:auto;"></div>
     </div>
   `;
 
@@ -6965,6 +7039,175 @@ README.md</textarea>
     showToast(ok ? "已複製分帳對帳單（可直接貼到 LINE 群組）" : "無法寫入剪貼簿", !ok);
   });
   renderSplitBill();
+
+  // === 工具 59：離線響應式流體字級 CSS clamp() 與模組化字階尺規（0% VPS） ===
+  const csMinPx = container.querySelector("#tb-cs-minpx");
+  const csMaxPx = container.querySelector("#tb-cs-maxpx");
+  const csMinVw = container.querySelector("#tb-cs-minvw");
+  const csMaxVw = container.querySelector("#tb-cs-maxvw");
+  const csRoot = container.querySelector("#tb-cs-root");
+  const csRatio = container.querySelector("#tb-cs-ratio");
+  const csClampOut = container.querySelector("#tb-cs-clamp-out");
+  const csScaleOut = container.querySelector("#tb-cs-scale-out");
+  let lastClampDecl = "";
+  let lastScaleVars = "";
+  const renderCssScale = () => {
+    try {
+      const rootPx = Number(csRoot.value || 16);
+      const clampRes = computeFluidClampCss({
+        minPx: Number(csMinPx.value),
+        maxPx: Number(csMaxPx.value),
+        minVw: Number(csMinVw.value),
+        maxVw: Number(csMaxVw.value),
+        rootPx,
+      });
+      lastClampDecl = clampRes.declaration;
+      const pvText = clampRes.previews.map((p) => `${p.vw}px → ${p.px}px (${p.rem}rem)`).join(" ｜ ");
+      csClampOut.innerHTML =
+        `<div><strong>${esc(clampRes.declaration)}</strong></div>` +
+        `<div style="margin-top:4px; color:var(--ink-muted);">各斷點實算字級：${esc(pvText)}</div>`;
+
+      const scaleRes = computeModularTypeScale({
+        basePx: rootPx,
+        ratio: Number(csRatio.value || 1.25),
+        rootPx,
+      });
+      lastScaleVars = scaleRes.cssVars;
+      const rowsHtml = scaleRes.steps
+        .map(
+          (s) =>
+            `<div><code>--text-${esc(s.name)}</code>：<strong>${s.px}px</strong> · ${s.rem}rem · ${s.pt}pt · 建議行高 ${s.lineHeight}</div>`
+        )
+        .join("");
+      csScaleOut.innerHTML = `<div style="margin-bottom:4px;"><strong>模組化字階尺規（基準 ${scaleRes.basePx}px · 倍率 ${scaleRes.ratio}）：</strong></div>${rowsHtml}`;
+    } catch (err) {
+      lastClampDecl = "";
+      csClampOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+  [csMinPx, csMaxPx, csMinVw, csMaxVw, csRoot, csRatio].forEach((el) => {
+    el.addEventListener("input", renderCssScale);
+    el.addEventListener("change", renderCssScale);
+  });
+  container.querySelector("#tb-cs-copy-clamp").addEventListener("click", async () => {
+    if (!lastClampDecl) return;
+    const ok = await copyTextSafe(lastClampDecl);
+    showToast(ok ? "已複製 CSS clamp() 宣告" : "無法寫入剪貼簿", !ok);
+  });
+  container.querySelector("#tb-cs-copy-vars").addEventListener("click", async () => {
+    if (!lastScaleVars) return;
+    const ok = await copyTextSafe(lastScaleVars);
+    showToast(ok ? "已複製 :root 字階 CSS 變數表" : "無法寫入剪貼簿", !ok);
+  });
+  renderCssScale();
+
+  // === 工具 60：離線 CSV / TSV / Markdown 樞紐分組彙總器（0% VPS） ===
+  const pivFile = container.querySelector("#tb-piv-file");
+  const pivIn = container.querySelector("#tb-piv-in");
+  const pivGroup = container.querySelector("#tb-piv-group");
+  const pivVal = container.querySelector("#tb-piv-val");
+  const pivSort = container.querySelector("#tb-piv-sort");
+  const pivOut = container.querySelector("#tb-piv-out");
+  let lastPivotSummary = null;
+  let lastPivotHeadersKey = "";
+
+  const renderCsvPivot = (forceRefreshCols = false) => {
+    try {
+      const table = parseDelimitedOrMarkdownTable(pivIn.value);
+      const hKey = table.headers.join("\u0001");
+      if (forceRefreshCols || hKey !== lastPivotHeadersKey) {
+        const prevGroup = Number(pivGroup.value);
+        const prevVal = Number(pivVal.value);
+        pivGroup.innerHTML = table.headers
+          .map((h, idx) => `<option value="${idx}">${esc(h)}</option>`)
+          .join("");
+        // 預設自動偵測第一個含數值的欄位作為彙總欄
+        let autoValIdx = -1;
+        for (let ci = 0; ci < table.headers.length; ci++) {
+          const sampleNumHits = table.rows.slice(0, 12).filter((r) => {
+            const c = String(r[ci] ?? "").trim().replace(/^(?:NT\$|US\$|HK\$|\$|￥|¥)/i, "").replace(/,/g, "").replace(/%$/, "");
+            return c !== "" && Number.isFinite(Number(c));
+          }).length;
+          if (sampleNumHits > 0) {
+            autoValIdx = ci;
+            break;
+          }
+        }
+        pivVal.innerHTML =
+          `<option value="-1">（僅統計筆數）</option>` +
+          table.headers.map((h, idx) => `<option value="${idx}">${esc(h)}</option>`).join("");
+        pivGroup.value = Number.isInteger(prevGroup) && prevGroup >= 0 && prevGroup < table.headers.length ? String(prevGroup) : "0";
+        pivVal.value =
+          !forceRefreshCols && Number.isInteger(prevVal) && prevVal >= -1 && prevVal < table.headers.length
+            ? String(prevVal)
+            : String(autoValIdx);
+        lastPivotHeadersKey = hKey;
+      }
+
+      const summary = computePivotGroupSummary(table, {
+        groupColIndex: Number(pivGroup.value || 0),
+        valueColIndex: Number(pivVal.value ?? -1),
+        sortBy: pivSort.value,
+      });
+      lastPivotSummary = summary;
+      const hasVal = summary.valueColIndex >= 0;
+      const headerHtml = hasVal
+        ? `<div>共 <strong>${summary.totalRows}</strong> 筆資料 → <strong>${summary.totalGroups}</strong> 個分組 · 總計（${esc(summary.valueHeader)}）<strong>${summary.grandSum.toLocaleString("en-US")}</strong> · 總平均 <strong>${summary.grandAvg.toLocaleString("en-US")}</strong></div>`
+        : `<div>共 <strong>${summary.totalRows}</strong> 筆資料 → <strong>${summary.totalGroups}</strong> 個分組（純筆數統計）</div>`;
+      const rowsHtml = summary.groups
+        .map((g) => {
+          const barW = Math.max(2, Math.min(100, Math.round(Math.abs(g.sharePct))));
+          const detail = hasVal
+            ? `${g.rowCount} 筆 ｜ 總和 <strong>${g.sum.toLocaleString("en-US")}</strong> ｜ 均 ${g.avg.toLocaleString("en-US")} ｜ 範圍 ${g.min ?? "-"} ~ ${g.max ?? "-"} ｜ <strong>${g.sharePct}%</strong>`
+            : `${g.rowCount} 筆 ｜ 佔比 <strong>${g.sharePct}%</strong>`;
+          return (
+            `<div style="margin-top:6px;">` +
+            `<div><strong>${esc(g.key)}</strong>：${detail}</div>` +
+            `<div style="height:5px; width:${barW}%; max-width:100%; background:var(--accent-cobalt); border-radius:999px; opacity:0.75; margin-top:2px;"></div>` +
+            `</div>`
+          );
+        })
+        .join("");
+      pivOut.innerHTML = headerHtml + rowsHtml;
+    } catch (err) {
+      lastPivotSummary = null;
+      pivOut.innerHTML = `<span class="form-error">${esc(err.message)}</span>`;
+    }
+  };
+
+  pivFile.addEventListener("change", async () => {
+    const f = pivFile.files?.[0];
+    if (!f) return;
+    if (f.size > 15 * 1024 * 1024) {
+      showToast("本機 CSV/TSV 檔案請小於 15 MB，以維持瀏覽器流暢度。", true);
+      return;
+    }
+    try {
+      pivIn.value = await f.text();
+      renderCsvPivot(true);
+      recordLocalSavings(f.size);
+      onSavingsUpdate?.();
+      showToast(`已於本機載入「${f.name}」（0% VPS 流量）`);
+    } catch {
+      showToast("無法讀取該文字表格檔案。", true);
+    }
+  });
+  pivIn.addEventListener("input", () => renderCsvPivot(false));
+  [pivGroup, pivVal, pivSort].forEach((el) => el.addEventListener("change", () => renderCsvPivot(false)));
+  container.querySelector("#tb-piv-csv").addEventListener("click", () => {
+    if (!lastPivotSummary) return;
+    const csv = pivotSummaryToCsv(lastPivotSummary);
+    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "litebox-pivot-summary.csv");
+    recordLocalSavings(csv.length);
+    onSavingsUpdate?.();
+    showToast("已匯出 Excel 相容 UTF-8 BOM 樞紐彙總 CSV");
+  });
+  container.querySelector("#tb-piv-md").addEventListener("click", async () => {
+    if (!lastPivotSummary) return;
+    const ok = await copyTextSafe(pivotSummaryToMarkdown(lastPivotSummary));
+    showToast(ok ? "已複製 Markdown 樞紐摘要表" : "無法寫入剪貼簿", !ok);
+  });
+  renderCsvPivot(true);
 
   // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {
