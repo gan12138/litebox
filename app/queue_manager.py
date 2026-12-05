@@ -603,9 +603,11 @@ class SerialJobQueue:
                 continue
             if self.storage.delete_job_dir(jid):
                 removed += 1
+            job.scrub_secrets()
             if job.status in ("done", "error", "expired", "cancelled"):
                 job.status = "deleted"
                 job.output_path = None
+                job.expires_at = 0.0
         self._prune_old_metadata()
         return removed
 
@@ -630,6 +632,7 @@ class SerialJobQueue:
             if jid not in active and job.status == "done" and job.expires_at > 0 and now >= job.expires_at:
                 job.status = "expired"
                 job.output_path = None
+                job.expires_at = 0.0
                 self.storage.delete_job_dir(jid)
 
         if len(self.jobs) <= keep_max:
@@ -771,8 +774,20 @@ class SerialJobQueue:
                 if job.options:
                     extra_paths = [Path(p) for p in (job.options.pop("extra_input_paths", None) or [])]
                 # 轉檔完立刻刪除所有原始上傳檔，直接省下 50% 以上暫存空間！
+                out_resolved = None
+                if job.output_path:
+                    try:
+                        out_resolved = job.output_path.resolve()
+                    except OSError:
+                        out_resolved = job.output_path
                 for src_p in [job.input_path, *extra_paths]:
-                    if src_p and src_p != job.output_path:
+                    if not src_p:
+                        continue
+                    try:
+                        src_resolved = src_p.resolve()
+                    except OSError:
+                        src_resolved = src_p
+                    if src_p != job.output_path and (out_resolved is None or src_resolved != out_resolved):
                         try:
                             src_p.unlink(missing_ok=True)
                         except OSError:

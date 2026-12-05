@@ -2342,7 +2342,7 @@ async def admin_diagnostics(
         "system_health": get_system_health(),
         "storage": storage_manager.get_disk_stats(),
         "queue": job_queue.get_queue_stats(include_job_id=False),
-        "engines": detect_capabilities(),
+        "engines": detect_capabilities(force_refresh=True),
         "counts": {
             "users": db.count_users(),
             "invites": len(db.list_invite_codes(limit=200)),

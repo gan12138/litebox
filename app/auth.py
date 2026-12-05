@@ -373,6 +373,17 @@ class AuthManager:
             fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
             if fwd_proto == "https":
                 return True
+            fwd_scheme = request.headers.get("x-forwarded-scheme", "").split(",")[0].strip().lower()
+            if fwd_scheme == "https":
+                return True
+            # RFC 7239 Forwarded: for=...;proto=https;host=...
+            raw_forwarded = request.headers.get("forwarded", "")
+            if raw_forwarded:
+                first_hop = raw_forwarded.split(",")[0]
+                for part in first_hop.split(";"):
+                    k, sep, v = part.strip().partition("=")
+                    if sep and k.strip().lower() == "proto" and v.strip().strip('"').lower() == "https":
+                        return True
         return False
 
     def set_user_session_cookie(self, response: Response, request: Request, user: dict[str, Any]) -> None:

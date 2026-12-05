@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -125,38 +128,86 @@ def find_ffmpeg() -> str | None:
     return None
 
 
-def detect_capabilities() -> dict[str, Any]:
-    from PIL import features as pil_features
+_CAPABILITIES_CACHE_TTL = 60.0
+_capabilities_lock = threading.Lock()
+_capabilities_cache: tuple[float, dict[str, Any]] | None = None
 
-    heif_ok = False
-    try:
-        import pillow_heif
 
-        pillow_heif.register_heif_opener()
-        heif_ok = True
-    except Exception:
-        heif_ok = False
+def clear_capabilities_cache() -> None:
+    """清除引擎能力快取（供單元測試或管理端強制重新偵測使用）。"""
+    global _capabilities_cache
+    with _capabilities_lock:
+        _capabilities_cache = None
 
+
+def _detect_pil_codecs_without_import(heif_ok: bool) -> tuple[bool, bool]:
+    """在不主動 import PIL / pillow_heif（避免待機多佔 5–18 MB RSS）的前提下精準偵測 WebP 與 AVIF 編碼支援。"""
+    if "PIL.features" in sys.modules:
+        pil_features = sys.modules["PIL.features"]
+        try:
+            webp_ok = bool(pil_features.check("webp"))
+            avif_ok = bool(pil_features.check("avif")) or heif_ok
+            return webp_ok, avif_ok
+        except Exception:
+            pass
+
+    pil_spec = importlib.util.find_spec("PIL")
+    if not pil_spec or not pil_spec.submodule_search_locations:
+        return False, False
+    pil_dirs = [Path(loc) for loc in pil_spec.submodule_search_locations]
+    webp_ok = any(any(d.glob("_webp*")) for d in pil_dirs if d.is_dir())
+    avif_ok = any(any(d.glob("_avif*")) for d in pil_dirs if d.is_dir()) or heif_ok
+    return webp_ok, avif_ok
+
+
+def _clone_capabilities(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "engines": dict(data["engines"]),
+        "formats": {
+            cat: {
+                "inputs": list(spec["inputs"]),
+                "outputs": list(spec["outputs"]),
+            }
+            for cat, spec in data["formats"].items()
+        },
+    }
+
+
+def detect_capabilities(*, force_refresh: bool = False) -> dict[str, Any]:
+    """偵測後端轉檔引擎與格式能力（預設 60 秒 TTL 快取，且採純 find_spec 零重型套件載入）。"""
+    global _capabilities_cache
+    now = time.monotonic()
+    if not force_refresh:
+        with _capabilities_lock:
+            if _capabilities_cache is not None:
+                cached_at, cached_val = _capabilities_cache
+                if (now - cached_at) < _CAPABILITIES_CACHE_TTL:
+                    return _clone_capabilities(cached_val)
+
+    # 全部採用 importlib.util.find_spec 偵測而不主動 import，確保 1C1G VPS 待機與純本地模式零 PIL/libheif/PyMuPDF/ONNX 記憶體開銷
+    heif_ok = importlib.util.find_spec("pillow_heif") is not None
+    webp_ok, avif_ok = _detect_pil_codecs_without_import(heif_ok)
     lo_bin = find_libreoffice()
     gs_bin = find_ghostscript()
     ff_bin = find_ffmpeg()
     tu_bin = find_textutil()
-    # 使用 find_spec 偵測而不直接 import，確保主服務待機零 ONNX 記憶體開銷
+    pymupdf_ok = importlib.util.find_spec("pymupdf") is not None
+    pdf2docx_ok = importlib.util.find_spec("pdf2docx") is not None
     rapidocr_ok = bool(
         importlib.util.find_spec("rapidocr") and importlib.util.find_spec("onnxruntime")
     )
 
-    return {
+    result = {
         "engines": {
             "libreoffice": bool(lo_bin),
             "ghostscript": bool(gs_bin),
             "ffmpeg": bool(ff_bin),
             "textutil": bool(tu_bin),
             "pillow_heif": heif_ok,
-            "pillow_avif": bool(pil_features.check("avif")),
-            "pillow_webp": bool(pil_features.check("webp")),
-            "pymupdf": True,
-            "pdf2docx": True,
+            "pillow_avif": avif_ok,
+            "pillow_webp": webp_ok,
+            "pymupdf": pymupdf_ok,
+            "pdf2docx": pdf2docx_ok,
             "rapidocr": rapidocr_ok,
         },
         "formats": {
@@ -178,6 +229,9 @@ def detect_capabilities() -> dict[str, Any]:
             },
         },
     }
+    with _capabilities_lock:
+        _capabilities_cache = (time.monotonic(), result)
+    return _clone_capabilities(result)
 
 
 def execute_job(job: JobRecord) -> dict[str, Any]:

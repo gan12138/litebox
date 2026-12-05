@@ -1963,3 +1963,15 @@
      - 追蹤 TOTP 每秒 `setInterval`（`totpTimerId`）並於 `pagehide` 統一清理計時器、停止麥克風／螢幕錄製串流、關閉 7 組 `ImageBitmap` 與釋放 5 組暫存底圖 Canvas。
   4. **永久防線與快取同步（`static/app.js?v=82`, `static/index.html`, `static/sw.js` → `litebox-shell-v87`, `tests/test_stage122_toolbox_async_and_memory_hygiene.py`）**：新增全站靜態掃描測試，確保未來任何 `export async function` 呼叫皆永不遺漏 `await`，並以 Python `zipfile.testzip()` 交叉驗證 UTF-8 重名去重 ZIP。
 - **驗證結果**：23/23 測試通過（1.05s）。
+
+## Stage 123 — 零重型套件載入之引擎能力偵測＋TTL 快取、反代 HTTPS Cookie 偵測與佇列清理強化
+- **備份分支**：`backup/stage-123-zero-import-caps-and-proxy-auth`
+- **目標**：消除首次 `GET /api/info` 即迫使 1C1G VPS 載入 `PIL` 與 `pillow_heif`（+5–18 MB RSS）以及每次輪詢重複掃描系統執行檔的熱路徑浪費，並補齊反代 HTTPS Cookie 與佇列機密清理細節。
+- **核心改動**：
+  1. **零載入引擎偵測＋60 秒 TTL 快取（`app/converters/__init__.py`, `app/main.py`）**：
+     - 將 `detect_capabilities()` 改為全量 `importlib.util.find_spec()` 搭配 `PIL` 套件目錄 `_webp*`/`_avif*` 原生擴充掃描（若 `PIL.features` 已載入則沿用精確檢查），並以真實 `find_spec` 取代原本寫死的 `pymupdf: True`/`pdf2docx: True`。
+     - 實測獨立子行程連打 5 次 `/api/info` 後，`PIL`、`pillow_heif`、`pymupdf`、`fitz`、`pdf2docx`、`rapidocr`、`onnxruntime`、`numpy`、`cv2`、`docx`、`pptx` 全數 0 載入，並新增執行緒安全 60 秒 TTL 快取＋防外部污染複本回傳；管理端 `/api/admin/diagnostics` 傳入 `force_refresh=True` 保持即時偵測。
+  2. **反代 HTTPS 判定升級（`app/auth.py`）**：`AuthManager._is_https()` 於受信任反代來源時同步支援 `X-Forwarded-Proto`、`X-Forwarded-Scheme` 與 RFC 7239 `Forwarded: ...;proto=https`，公網未受信任來源偽造標頭一律拒絕，確保 Caddy／Nginx／Traefik／Cloudflare Tunnel 下 `Secure` Cookie 正確生效。
+  3. **佇列清理與路徑安全強化（`app/queue_manager.py`）**：`purge_for_owner()` 補齊 `job.scrub_secrets()` 與 `expires_at = 0.0`；`_prune_old_metadata()` 逾期轉狀態時同步歸零 `expires_at`；完成後刪除原始上傳檔時改採 `resolve()` 安全比對防符號連結誤刪。
+  4. **自動化驗證（`tests/test_stage123_zero_import_caps_and_proxy_auth.py`）**：獨立子行程實測 `/api/info` 零重型模組載入、TTL 快取與防竄改測試、反代標頭與公網防偽測試、以及 `purge_for_owner` 機密抹除隔離測試。
+- **驗證結果**：13/13 測試通過（2.61s）。
