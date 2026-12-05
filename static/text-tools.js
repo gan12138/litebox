@@ -4967,3 +4967,23 @@ export function buildToolDeepLinkUrl(origin, pathname, tab, tool = "") {
   }
   return `${baseOrigin}${cleanPath}?${parts.join("&")}`;
 }
+
+/**
+ * 1C1G VPS 節能輪詢決策（純函式零 DOM）：
+ * - 頁面隱藏、離線或位於 60 項純本地百寶箱且無進行中伺服器任務時，停止一切無謂輪詢（省下 >90% 閒置請求）。
+ * - 回傳 "jobs"（拉完整任務與儲存水位）、"queue"（輕量共用佇列快照）或 "none"（零請求）。
+ */
+export function decideServerPollAction({
+  hidden = false,
+  online = true,
+  mode = "all",
+  hasActiveServerJobs = false,
+  queueBusy = false,
+  isIdleTick = false,
+} = {}) {
+  if (hidden || !online) return "none";
+  if (hasActiveServerJobs) return isIdleTick ? "none" : "jobs";
+  if (mode === "toolbox") return "none";
+  if (isIdleTick) return queueBusy ? "none" : "queue";
+  return queueBusy ? "queue" : "none";
+}

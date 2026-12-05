@@ -21,13 +21,14 @@ import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
   copyTextSafe,
+  decideServerPollAction,
   getQuickScenarioPresets,
   parseDeepLinkTarget,
   prioritizeRecentCommands,
   recordRecentToolEntry,
   resolveLocalDropRoute,
   searchCommandItems,
-} from "./text-tools.js?v=27";
+} from "./text-tools.js?v=28";
 
 const FORMAT_CATALOG = {
   document: {
@@ -1168,7 +1169,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=51");
+        const mod = await import("./toolbox.js?v=52");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1878,6 +1879,7 @@ function pushLocalJob(record) {
 }
 
 window.addEventListener("pagehide", () => {
+  stopPolling();
   for (const lj of state.localJobs) {
     if (lj?.blobUrl) {
       try {
@@ -2315,32 +2317,61 @@ async function refreshSharedQueueOnly() {
   }
 }
 
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+  if (state.idleQueueTimer) {
+    clearInterval(state.idleQueueTimer);
+    state.idleQueueTimer = null;
+  }
+  if (state.countdownTimer) {
+    clearInterval(state.countdownTimer);
+    state.countdownTimer = null;
+  }
+}
+
 function startPolling() {
-  if (state.pollTimer) clearInterval(state.pollTimer);
-  if (state.idleQueueTimer) clearInterval(state.idleQueueTimer);
-  if (state.countdownTimer) clearInterval(state.countdownTimer);
+  stopPolling();
 
   state.pollTimer = setInterval(async () => {
-    if (document.hidden) return;
     const hasActive = state.serverJobs.some((j) => j.status === "queued" || j.status === "processing");
-    if (hasActive) {
+    const queueBusy = Boolean(state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0));
+    const action = decideServerPollAction({
+      hidden: document.hidden,
+      online: navigator.onLine !== false,
+      mode: state.mode,
+      hasActiveServerJobs: hasActive,
+      queueBusy,
+      isIdleTick: false,
+    });
+    if (action === "jobs") {
       await refreshServerJobs();
-    } else if (state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0)) {
+    } else if (action === "queue") {
       await refreshSharedQueueOnly();
     }
   }, 1600);
 
-  // 閒置時每 8 秒低頻同步共用排隊狀態，確保其他使用者開始排隊時畫面即時響應且不耗 1C1G CPU
+  // 閒置時每 8 秒低頻同步共用排隊狀態；若已離線或停留在純本地百寶箱則完全靜默零請求，大幅節省 1C1G VPS 算力
   state.idleQueueTimer = setInterval(async () => {
-    if (document.hidden) return;
     const hasActive = state.serverJobs.some((j) => j.status === "queued" || j.status === "processing");
-    const busy = Boolean(state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0));
-    if (!hasActive && !busy) {
+    const queueBusy = Boolean(state.sharedQueue && (state.sharedQueue.processing || state.sharedQueue.queued_count > 0));
+    const action = decideServerPollAction({
+      hidden: document.hidden,
+      online: navigator.onLine !== false,
+      mode: state.mode,
+      hasActiveServerJobs: hasActive,
+      queueBusy,
+      isIdleTick: true,
+    });
+    if (action === "queue") {
       await refreshSharedQueueOnly();
     }
   }, 8000);
 
   state.countdownTimer = setInterval(() => {
+    if (document.hidden) return;
     let expiredAny = false;
     const now = Date.now() / 1000;
     document.querySelectorAll("[data-expires]").forEach((el) => {
@@ -2350,7 +2381,7 @@ function startPolling() {
       el.classList.toggle("urgent", rem > 0 && rem <= 180);
       if (rem === 0) expiredAny = true;
     });
-    if (expiredAny) refreshServerJobs();
+    if (expiredAny && navigator.onLine !== false) refreshServerJobs();
   }, 1000);
 }
 
@@ -2695,67 +2726,77 @@ $("#jobs-list").addEventListener("click", async (e) => {
 });
 
 $("#download-all-btn").addEventListener("click", async () => {
-  const done = allCombinedJobs().filter((j) => j.status === "done");
-  const serverDone = done.filter((j) => !j.isLocal);
-  const localDone = done.filter((j) => j.isLocal);
+  const btn = $("#download-all-btn");
+  if (btn.disabled) return;
+  const origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "打包中…";
+  try {
+    const done = allCombinedJobs().filter((j) => j.status === "done");
+    const serverDone = done.filter((j) => !j.isLocal);
+    const localDone = done.filter((j) => j.isLocal);
 
-  // 多筆伺服器成品改採近 0% CPU 的免壓縮打包下載，避免觸發瀏覽器多重下載攔截
-  if (serverDone.length >= 2) {
-    const burn = $("#opt-burn-after").checked;
-    try {
-      const res = await fetch("/api/jobs/download-batch", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          job_ids: serverDone.slice(0, 20).map((j) => j.id),
-          delete_after: burn,
-        }),
-      });
-      if (!res.ok) throw new Error(`打包下載失敗（HTTP ${res.status}）`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `LiteBox_打包_${Math.min(20, serverDone.length)}檔.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast(`已免壓縮打包下載 ${Math.min(20, serverDone.length)} 個檔案`);
-      if (burn) setTimeout(() => refreshServerJobs(), 1400);
-    } catch (err) {
-      showToast(err.message || "打包下載失敗", true);
-    }
-  } else if (serverDone.length === 1) {
-    triggerDownload(serverDone[0], false);
-  }
-
-  if (localDone.length >= 2) {
-    try {
-      const entries = [];
-      for (const lj of localDone) {
-        const b = lj.blob || (lj.blobUrl ? await (await fetch(lj.blobUrl)).blob() : null);
-        if (b) entries.push({ name: lj.output_filename || "file", blob: b });
-      }
-      if (entries.length >= 2) {
-        const zipBlob = await buildZipStoredBlob(entries);
-        const url = URL.createObjectURL(zipBlob);
+    // 多筆伺服器成品改採近 0% CPU 的免壓縮打包下載，避免觸發瀏覽器多重下載攔截
+    if (serverDone.length >= 2) {
+      const burn = $("#opt-burn-after").checked;
+      try {
+        const res = await fetch("/api/jobs/download-batch", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            job_ids: serverDone.slice(0, 20).map((j) => j.id),
+            delete_after: burn,
+          }),
+        });
+        if (!res.ok) throw new Error(`打包下載失敗（HTTP ${res.status}）`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `LiteBox_本地打包_${entries.length}檔.zip`;
+        a.download = `LiteBox_打包_${Math.min(20, serverDone.length)}檔.zip`;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
-        showToast(`已於瀏覽器本地打包下載 ${entries.length} 個檔案（零上傳）`);
+        showToast(`已免壓縮打包下載 ${Math.min(20, serverDone.length)} 個檔案`);
+        if (burn) setTimeout(() => refreshServerJobs(), 1400);
+      } catch (err) {
+        showToast(err.message || "打包下載失敗", true);
       }
-    } catch (err) {
-      showToast(err.message || "本地打包失敗，改逐檔下載", true);
-      localDone.forEach((job, idx) => setTimeout(() => triggerDownload(job, true), idx * 350));
+    } else if (serverDone.length === 1) {
+      triggerDownload(serverDone[0], false);
     }
-  } else if (localDone.length === 1) {
-    triggerDownload(localDone[0], true);
+
+    if (localDone.length >= 2) {
+      try {
+        const entries = [];
+        for (const lj of localDone) {
+          const b = lj.blob || (lj.blobUrl ? await (await fetch(lj.blobUrl)).blob() : null);
+          if (b) entries.push({ name: lj.output_filename || "file", blob: b });
+        }
+        if (entries.length >= 2) {
+          const zipBlob = await buildZipStoredBlob(entries);
+          const url = URL.createObjectURL(zipBlob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `LiteBox_本地打包_${entries.length}檔.zip`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          showToast(`已於瀏覽器本地打包下載 ${entries.length} 個檔案（零上傳）`);
+        }
+      } catch (err) {
+        showToast(err.message || "本地打包失敗，改逐檔下載", true);
+        localDone.forEach((job, idx) => setTimeout(() => triggerDownload(job, true), idx * 350));
+      }
+    } else if (localDone.length === 1) {
+      triggerDownload(localDone[0], true);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
   }
 });
 
@@ -2765,13 +2806,15 @@ $("#clear-done-btn").addEventListener("click", async () => {
   }
   state.localJobs = [];
   state.uploadingJobs = state.uploadingJobs.filter((u) => u.status === "uploading" || u.status === "upload_queued");
-  try {
-    const res = await apiFetch("/api/storage/purge", { method: "POST" });
-    updateStorageMeter(res.storage);
-  } catch {
-    // ignore
+  if (navigator.onLine !== false && state.serverJobs.length > 0) {
+    try {
+      const res = await apiFetch("/api/storage/purge", { method: "POST" });
+      updateStorageMeter(res.storage);
+    } catch {
+      // ignore
+    }
+    await refreshServerJobs();
   }
-  await refreshServerJobs();
   renderJobs();
 });
 
@@ -2781,6 +2824,11 @@ async function runPdfQuickInspect(file) {
   if (!bar) return;
   if (!file || getExt(file.name) !== "pdf") {
     bar.classList.add("hidden");
+    return;
+  }
+  if (navigator.onLine === false) {
+    bar.textContent = "目前為離線狀態：PDF 結構體檢需連線伺服器，可改用本地零算力百寶箱。";
+    bar.classList.remove("hidden");
     return;
   }
   bar.textContent = `正在快速檢視 ${file.name} 結構（零配額）…`;
@@ -3715,6 +3763,7 @@ $("#offline-go-toolbox-btn")?.addEventListener("click", () => {
 });
 
 window.addEventListener("offline", () => {
+  stopPolling();
   syncOfflineBanner(true);
   showToast("已切換為離線模式：本地零算力百寶箱仍可正常使用");
 });

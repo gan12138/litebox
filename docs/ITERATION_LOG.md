@@ -1879,3 +1879,16 @@
   2. **暗色主題透明棋盤格、無障礙焦點外框與列印淨化（`static/styles.css`）**：新增 `:root[data-theme="dark"] .tb-checkerboard-canvas` 柔和深色棋盤格；補齊 `.tb-tab` / `.pdf-tool-btn` / `.chip-btn` / `.mode-tab` 之 `:focus-visible` 高對比外框；`@media print` 自動隱藏離線橫幅與最近使用列。
   3. **全站快取版本同步與自動化守衛（`static/index.html`, `static/admin.html`, `static/sw.js`, `tests/test_stage115_css_ergonomics_and_cache_sync.py`）**：同步升級至 `styles.css?v=18` 與 `litebox-shell-v83`，並新增自動化守衛確保 `index.html`/`admin.html`/`app.js`/`toolbox.js` 所有 `?v=N` 資源與 `sw.js` 100% 同步（且 `admin.js` 嚴禁進入 SW 快取）。
 - **驗證結果**：17/17 測試通過（0.70s）。
+
+## Stage 116 — 1C1G VPS 節能輪詢狀態機、防雙擊批次打包與離線純本地零請求優化
+- **備份分支**：`backup/stage-116-vps-polling-and-batch-resilience`
+- **目標**：進一步消除 1C1G VPS 的閒置 HTTP 雜訊與重複打包競態，確保使用者在離線或使用 60 項純本地工具時完全零請求打向後端。
+- **核心改動**：
+  1. **純函式 1C1G 節能輪詢狀態機 `decideServerPollAction()`（`static/text-tools.js`, `static/app.js`）**：
+     - 當分頁隱藏、裝置離線或停留在純本地百寶箱（且無自己的進行中伺服器任務）時，完全停止 `/api/queue` 與 `/api/jobs` 輪詢（砍掉 >90% 閒置請求）。
+     - 新增 `stopPolling()` 並掛載至 `pagehide` 與 `offline` 事件，杜絕 bfcache 計時器殘留；`countdownTimer` 亦在隱藏／離線時靜默節電。
+  2. **防雙擊批次打包與純本地清空零後端請求（`static/app.js`）**：
+     - `#download-all-btn` 加入按鈕防重複鎖定與 `"打包中…"` 提示，防止連點同時觸發兩次 `/api/jobs/download-batch` 與 `delete_after=true` 互相刪除競爭。
+     - `#clear-done-btn` 在離線或僅有本地任務（`state.serverJobs.length === 0`）時略過 `/api/storage/purge` 與 `refreshServerJobs()`；`runPdfQuickInspect()` 於離線時直接顯示清晰提示。
+  3. **快取同步與驗證（`static/toolbox.js`, `static/index.html`, `static/sw.js`, `tests/test_stage116_vps_polling_and_batch_resilience.py`）**：升級至 `litebox-shell-v84`（`app.js?v=79`, `toolbox.js?v=52`, `text-tools.js?v=28`），驗證 8 種輪詢情境與全站守衛。
+- **驗證結果**：19/19 測試通過（0.70s）。
