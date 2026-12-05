@@ -44,8 +44,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """常數時間比對密碼雜湊，防時序攻擊。"""
-    if not password or not stored_hash:
+    """常數時間比對密碼雜湊，防時序攻擊與超長密碼 PBKDF2 CPU DoS。"""
+    if not password or not stored_hash or len(password) > 256 or "\x00" in password:
         return False
     parts = stored_hash.split("$")
     if len(parts) != 4 or parts[0] != "pbkdf2_sha256":

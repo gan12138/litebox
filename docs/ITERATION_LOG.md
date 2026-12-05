@@ -1750,3 +1750,15 @@
   4. **⌘K 與快取同步（`static/app.js`, `static/index.html`, `static/manifest.json`, `static/sw.js`）**：同步 60 項 `CMDK_LOCAL_TOOLS` 與離線橫幅文案，升級至 `litebox-shell-v77`（`app.js?v=73`, `toolbox.js?v=46`, `text-tools.js?v=25`）。
   5. **自動化驗證（`tests/test_stage105_milestone_100_tools.py`）**：驗證 `clamp()` 線性插值精度與反向邊界、CSV/TSV 樞紐統計精度與防公式注入、以及 40 PDF + 60 本地 = 100 工具 Tab/Pane/⌘K 100% 同步。
 - **驗證結果**：18/18 測試通過（0.74s）。
+
+## Stage 106 — 後端深度資安與模糊稽核修補：超長密碼 PBKDF2 DoS 防護、NaN/Inf 浮點邊界清洗、BiDi 下載標頭過濾與多檔句柄回收
+- **備份分支**：`backup/stage-106-security-fuzz-and-hardening`
+- **目標**：針對全後端 HTTP 邊界與認證層進行對抗性稽核，消滅 1C1G VPS 潛在的 CPU/FD 耗盡與副檔名/標頭邊界缺陷。
+- **核心改動**：
+  1. **防超長密碼 PBKDF2 CPU DoS（`app/db.py`）**：`verify_password()` 原未限制輸入長度，惡意送入數 MB 密碼會觸發 26 萬次超大 PBKDF2 拖垮 1C1G CPU；新增 `len(password) > 256` 與 NUL 位元組即時拒絕防護（1 MB  payload < 20ms 立即攔截）。
+  2. **Content-Disposition BiDi 雙向覆寫與控制字元過濾（`app/main.py`）**：強化 `_build_content_disposition()`，於 RFC 5987 `filename*=UTF-8''` 編碼前徹底清除 ASCII 控制碼與 Unicode BiDi 控制字元（`\u202e` RLO 等），阻斷下載檔名視覺偽裝。
+  3. **HTTP 表單 `NaN`/`Inf` 浮點清洗（`app/main.py`）**：新增 `_safe_finite_float()`，對 `/api/jobs`（音訊／影片倍速、淡入淡出、增益、目標 MB）與 `/api/pdf-tools`（浮水印透明度、印章比例）所有浮點表單欄位強制過濾非有限數值並夾限合法區間。
+  4. **精確本地 LLM 網域比對（`app/main.py`）**：以 `app.runtime_config._is_local_llm_url()` 取代 `/api/llm/test` 與 `/api/jobs` 的子字串比對，杜絕 `https://evil.example.com/?x=localhost` 偽裝成本機端點繞過空金鑰檢查。
+  5. **PDF 工具初始 `target_ext` 修正與多檔 `UploadFile` 句柄回收（`app/main.py`）**：補齊 `extract_tables_csv`（`csv`）、`extract_toc_links`（`txt`）與 `search_text`（`txt`）入隊時 `JobRecord.target_ext` 一致性；為 `create_job`、`inspect_pdf_endpoint`、`create_pdf_tool_job` 加上 `finally` 強制關閉所有上傳檔案句柄，並限制 `/api/admin/settings/import` 單次最多 100 欄。
+  6. **自動化驗證（`tests/test_stage106_security_fuzz_and_hardening.py`）**：驗證 1 MB 超長密碼毫秒級拒絕、BiDi RLO 標頭過濾、`NaN/Inf` 表單安全入隊、3 項 PDF 工具初始 `target_ext`、`.zip`/`.md`/0-byte/BOM-PHP 攔截與多檔失敗零孤兒暫存目錄。
+- **驗證結果**：10/10 測試通過（0.87s）。

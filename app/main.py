@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -33,7 +34,7 @@ from app.config import BASE_DIR, settings
 from app.converters import classify_extension, detect_capabilities, execute_job, normalize_ext
 from app.db import today_str
 from app.queue_manager import JobRecord, QueueFullError, job_queue
-from app.runtime_config import db, runtime_config
+from app.runtime_config import _is_local_llm_url, db, runtime_config
 from app.storage import (
     FileTooLargeError,
     StorageFullError,
@@ -373,8 +374,24 @@ class BatchDownloadPayload(BaseModel):
 # ------------------------------------------------------------------
 # 輔助函式
 # ------------------------------------------------------------------
+_DISP_STRIP_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+
+
+def _safe_finite_float(val: Any, default: float, lo: float, hi: float) -> float:
+    """過濾 NaN / ±Inf 與極端數值，防止惡意表單浮點值破壞 JSON 序列化或轉檔計算。"""
+    if isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, num))
+
+
 def _build_content_disposition(filename: str) -> str:
-    clean = re.sub(r"[\r\n\x00]+", "", str(filename or "download")).strip() or "download"
+    clean = _DISP_STRIP_RE.sub("", str(filename or "download")).strip() or "download"
     ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\;' else "_" for c in clean)
     ascii_fallback = ascii_fallback.strip("_") or "download"
     if ascii_fallback.startswith("."):
@@ -691,7 +708,7 @@ async def test_llm_endpoint(
     ov_url = payload.base_url.strip()
     ov_model = payload.model.strip()
     ov_provider = payload.provider.strip()
-    is_local_ov = bool(ov_url) and any(h in ov_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal"))
+    is_local_ov = _is_local_llm_url(ov_url)
     has_byok = bool(ov_key) or is_local_ov
 
     if has_byok:
@@ -889,9 +906,7 @@ async def create_job(
     if is_llm_job:
         ov_key = llm_api_key.strip()
         ov_url = llm_base_url.strip()
-        is_local_ov = bool(ov_url) and any(
-            h in ov_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal")
-        )
+        is_local_ov = _is_local_llm_url(ov_url)
         has_byok = bool(ov_key) or is_local_ov
 
         if has_byok:
@@ -1049,9 +1064,9 @@ async def create_job(
             "bitrate": bitrate.strip() or None,
             "mono": mono_val,
             "audio_normalize": bool(audio_normalize),
-            "audio_speed": float(audio_speed or 1.0),
-            "audio_fade": float(audio_fade or 0.0),
-            "audio_gain_db": float(audio_gain_db or 0.0),
+            "audio_speed": _safe_finite_float(audio_speed, 1.0, 0.5, 2.0),
+            "audio_fade": _safe_finite_float(audio_fade, 0.0, 0.0, 10.0),
+            "audio_gain_db": _safe_finite_float(audio_gain_db, 0.0, -24.0, 24.0),
             "compress_output": bool(compress_output),
             "pdf_mode": clean_pdf_mode,
             "max_height": max(0, int(max_height or 0)),
@@ -1060,10 +1075,10 @@ async def create_job(
             "mute_video": bool(mute_video),
             "video_fps": max(0, int(video_fps or 0)),
             "video_rotate": int(video_rotate or 0) % 360,
-            "video_speed": float(video_speed or 1.0),
+            "video_speed": _safe_finite_float(video_speed, 1.0, 0.25, 4.0),
             "video_aspect": video_aspect.strip(),
             "video_flip": video_flip.strip(),
-            "target_size_mb": float(target_size_mb or 0.0),
+            "target_size_mb": _safe_finite_float(target_size_mb, 0.0, 0.0, 2048.0),
             "llm_config": llm_cfg,
             "allow_ocr": bool(policy["allow_ocr"]),
             "allow_server_llm": bool(use_server_llm),
@@ -1166,6 +1181,11 @@ async def create_job(
             )
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=500, detail="接收檔案時發生非預期系統錯誤，請稍後再試。")
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
 
 
 @app.post("/api/pdf-tools/inspect")
@@ -1217,6 +1237,10 @@ async def inspect_pdf_endpoint(
     except Exception:
         raise HTTPException(status_code=400, detail="PDF 結構解析失敗，檔案可能已損毀或格式不完整。")
     finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
         storage_manager.delete_job_dir(tmp_id)
 
 
@@ -1429,8 +1453,10 @@ async def create_pdf_tool_job(
             out_ext = clean_img_fmt
         elif clean_tool in ("to_images_zip", "extract_images", "extract_office_media", "split_chunks"):
             out_ext = "zip"
-        elif clean_tool in ("compare_diff", "flatten_text"):
+        elif clean_tool in ("compare_diff", "flatten_text", "extract_toc_links", "search_text"):
             out_ext = "txt"
+        elif clean_tool == "extract_tables_csv":
+            out_ext = "csv"
         else:
             out_ext = "pdf"
 
@@ -1467,7 +1493,7 @@ async def create_pdf_tool_job(
                 "page_range": page_range.strip(),
                 "rotate_angle": int(rotate_angle or 90),
                 "watermark_text": watermark_text.strip()[:80],
-                "watermark_opacity": float(watermark_opacity or 0.22),
+                "watermark_opacity": _safe_finite_float(watermark_opacity, 0.22, 0.05, 0.9),
                 "page_num_pos": page_num_pos.strip(),
                 "page_num_format": page_num_format.strip(),
                 "page_num_start": int(page_num_start or 1),
@@ -1478,7 +1504,7 @@ async def create_pdf_tool_job(
                 "image_format": clean_img_fmt,
                 "image_dpi": int(image_dpi or 144),
                 "stamp_position": stamp_position.strip(),
-                "stamp_scale": float(stamp_scale or 0.24),
+                "stamp_scale": _safe_finite_float(stamp_scale, 0.24, 0.05, 0.8),
                 "redact_terms": redact_terms.strip()[:600],
                 "redact_auto_pii": bool(redact_auto_pii),
                 "meta_title": meta_title.strip()[:200],
@@ -1554,6 +1580,8 @@ async def create_pdf_tool_job(
             db.refund_usage(actor.quota_key, server_jobs=1)
         storage_manager.delete_job_dir(job_id)
         raise HTTPException(status_code=500, detail="PDF 工具接收檔案時發生非預期系統錯誤，請稍後再試。")
+    finally:
+        await _close_all()
 
 
 @app.post("/api/jobs/download-batch")
@@ -2177,6 +2205,8 @@ async def admin_import_settings(
     raw_settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
     if not isinstance(raw_settings, dict) or not raw_settings:
         raise HTTPException(status_code=400, detail="無效的設定快照 JSON，請確認檔案格式。")
+    if len(raw_settings) > 100:
+        raise HTTPException(status_code=400, detail="設定快照欄位數量異常過多，已拒絕匯入。")
 
     forbidden_keys = {
         "llm_api_key",
