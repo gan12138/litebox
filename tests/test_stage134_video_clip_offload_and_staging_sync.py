@@ -17,7 +17,8 @@ JSC_BIN = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/H
 
 
 def _run_jsc_local_engines(snippet: str) -> dict:
-    assert JSC_BIN.exists(), "macOS JavaScriptCore (jsc) 不存在"
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
     src = LOCAL_ENGINES_JS.read_text(encoding="utf-8")
     # 剝除 ESM import/export 供 standalone jsc 執行純函式
     cleaned = re.sub(r"^\s*import\s+[\s\S]*?;\s*$", "", src, flags=re.MULTILINE)

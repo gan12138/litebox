@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 JSC_BIN = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
@@ -15,7 +17,8 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 def test_stage32_markdown_xss_defense_and_favicon_meta_in_jsc():
     """驗證純 JS Markdown 引擎正確渲染結構元素並徹底攔截 <script> / onerror / javascript: XSS，以及 Favicon manifest 合法性。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage32_") as td:
         tdir = Path(td)

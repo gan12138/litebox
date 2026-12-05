@@ -7,9 +7,11 @@ services:
   litebox:
     image: ${LITEBOX_IMAGE:?請於 .env 設定 LITEBOX_IMAGE=ghcr.io/你的帳號/倉庫名:latest}
     container_name: litebox
+    init: true
     restart: unless-stopped
     ports:
-      - "${PORT:-8000}:8000"
+      # 前置 Caddy/Nginx 反代時，建議在 .env 設 BIND_HOST=127.0.0.1 避免 Docker 繞過 UFW 暴露 8000 埠
+      - "${BIND_HOST:-0.0.0.0}:${PORT:-8000}:8000"
     env_file:
       - .env
     environment:
@@ -21,13 +23,18 @@ services:
     mem_limit: 850m
     memswap_limit: 1700m
     cpus: 0.90
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: "json-file"
       options:
         max-size: "5m"
         max-file: "2"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/api/health', method='HEAD'), timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

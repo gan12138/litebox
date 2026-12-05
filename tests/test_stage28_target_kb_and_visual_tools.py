@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -68,7 +70,8 @@ def test_stage28_backend_target_kb_jpg_and_webp():
 
 def test_stage28_client_mockup_collage_and_target_kb_in_jsc():
     """於原生 JavaScriptCore 驗證截圖美化框、5 種拼圖網格零重疊，以及瀏覽器端 target_kb 二分壓縮收斂。"""
-    assert JSC_BIN.is_file(), "macOS JavaScriptCore jsc 不存在"
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage28_") as td:
         tdir = Path(td)

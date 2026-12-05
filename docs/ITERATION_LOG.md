@@ -2174,3 +2174,11 @@
   - `litebox check` → 主行程 RSS **43.9 MB**，OCR 隔離正常
   - `litebox doctor` → **9 項正常 / 0 項建議 / 0 項異常**（RSS **44.8 MB**，0 重型模組預載）
   - `.venv/bin/pytest -q tests/` → **398 / 398 全部通過（53.69s）**。
+
+## Stage 141 — Linux GitHub Actions CI 跨平台測試防爆與 GHCR Docker Compose 安全強化對齊
+- **備份分支**：`backup/stage-141-ci-portability-and-ghcr-hardening`
+- **目標**：修復 17 支舊版／新版 JSC 測試在 Linux CI（`ubuntu-latest`）缺少 macOS `JavaScriptCore` 時直接拋出 `AssertionError`／`FileNotFoundError` 導致 CI 與 GHCR 發佈中斷的重大隱患，並將 `docker-compose.ghcr.yml` 安全隔離設定與 `docker-compose.yml` 全面對齊。
+- **核心改動**：
+  1. **17 支 JSC 測試跨平台保護（`tests/test_stage28..42`, `test_stage61..72`, `test_stage134`, `test_stage137`）**：於 macOS 維持完整執行、於無 `jsc` 之 Linux CI 自動 `pytest.skip`，同時於 `tests/test_stage141_ci_portability_and_ghcr_hardening.py` 新增永久守護規則杜絕日後再次寫入未防護的 macOS 路徑斷言。
+  2. **GHCR 部署檔 1C1G 安全對齊（`docker-compose.ghcr.yml`, `Dockerfile`）**：補齊 `init: true`（防殭屍子行程）、`${BIND_HOST:-0.0.0.0}` 監聽位址隔離、`pids_limit: 128`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]` 與低負擔 `HEAD /api/health` 健康檢查，並更新 `Dockerfile` 待機記憶體說明為 `~45 MB`。
+- **驗證結果**：44/44 測試通過（3.84s）。

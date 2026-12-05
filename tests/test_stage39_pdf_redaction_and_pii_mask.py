@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 import fitz
 from fastapi.testclient import TestClient
 
@@ -73,7 +75,8 @@ def test_stage39_pdf_permanent_redaction_destroys_underlying_text():
 
 def test_stage39_client_pii_redactor_in_jsc():
     """於 JavaScriptCore 驗證純 JS 文字個資與 API Key 脫敏器（含 Bearer、sk-proj、Email、手機、身分證、卡號、IP 與自訂詞）。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage39_") as td:
         tdir = Path(td)

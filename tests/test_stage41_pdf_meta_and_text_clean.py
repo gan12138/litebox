@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 import fitz
 from fastapi.testclient import TestClient
 
@@ -62,7 +64,8 @@ def test_stage41_pdf_edit_metadata_unicode():
 
 
 def test_stage41_client_text_clean_and_data_uri_in_jsc():
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage41_") as td:
         tdir = Path(td)

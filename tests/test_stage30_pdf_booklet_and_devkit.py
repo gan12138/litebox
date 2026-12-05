@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 import fitz
 from fastapi.testclient import TestClient
 
@@ -98,7 +100,8 @@ def test_stage30_pdf_booklet_and_flatten_text():
 
 def test_stage30_client_devkit_jwt_url_cron_regex_in_jsc():
     """於 JavaScriptCore 驗證純 JS JWT（含繁中 UTF-8）、URL、Cron 繁中解釋與安全 Regex 測試器。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     def _b64u(obj: dict) -> str:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")

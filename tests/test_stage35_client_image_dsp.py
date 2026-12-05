@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -50,7 +52,8 @@ def test_stage35_backend_16bit_png_not_blown_out_to_white():
 
 def test_stage35_client_auto_trim_and_doc_scan_enhance_in_jsc():
     """於 JavaScriptCore 驗證純 JS 自動去白邊（含純色防呆）與文件掃描高對比增強演算法。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage35_") as td:
         tdir = Path(td)

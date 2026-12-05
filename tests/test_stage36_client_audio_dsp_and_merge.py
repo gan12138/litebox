@@ -11,13 +11,16 @@ import tempfile
 import wave
 from pathlib import Path
 
+import pytest
+
 JSC_BIN = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
 def test_stage36_client_audio_gain_fade_and_merge_cross_verified_by_python_wave():
     """在 JSC 產生經增益、淡入淡出與 0.5s 靜音間隔合併的 WAV，並由 Python wave 模組逐樣本驗證。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage36_") as td:
         tdir = Path(td)

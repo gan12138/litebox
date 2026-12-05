@@ -6,13 +6,16 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
 JSC_BIN = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
 
 
 def test_all_static_js_files_parse_cleanly_in_jsc() -> None:
-    assert JSC_BIN.exists(), "macOS JavaScriptCore (jsc) 不存在"
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
     for js_path in sorted(STATIC_DIR.glob("*.js")):
         src = js_path.read_text(encoding="utf-8")
         cleaned = re.sub(r"^\s*import\s+[\s\S]*?;\s*$", "", src, flags=re.MULTILINE)

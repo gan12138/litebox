@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
@@ -57,6 +59,8 @@ def test_copy_text_safe_falls_back_on_lan_http_without_navigator_clipboard():
       print(JSON.stringify({ ok, val: appended ? appended.value : "", removed, execCalled }));
     });
     """
+    if not Path(JSC).is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
     proc = subprocess.run([JSC, "-e", stripped + "\n" + snippet], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"JSC error:\n{proc.stderr}\n{proc.stdout}"
     data = json.loads(proc.stdout.strip().splitlines()[-1])

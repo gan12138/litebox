@@ -57,5 +57,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/api/health', method='HEAD'), timeout=3)"
 
-# 嚴格單一 Worker，快速釋放閒置 Keep-Alive 連線並確保優雅關機，待機記憶體壓在 ~55 MB
+# 嚴格單一 Worker，快速釋放閒置 Keep-Alive 連線並確保優雅關機，待機記憶體壓在 ~45 MB（零重型模組預載）
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--limit-concurrency", "20", "--timeout-keep-alive", "5", "--timeout-graceful-shutdown", "10"]

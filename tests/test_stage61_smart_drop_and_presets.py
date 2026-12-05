@@ -7,6 +7,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +21,8 @@ def _run_jsc_module(js_snippet: str) -> dict:
     # 轉成無 export 可在 JSC 直接執行的函式集合
     stripped = re.sub(r"^\s*export\s+", "", src, flags=re.MULTILINE)
     script = stripped + "\n" + js_snippet
+    if not Path(JSC).is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
     proc = subprocess.run([JSC, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"JSC error:\n{proc.stderr}\n{proc.stdout}"
     return json.loads(proc.stdout.strip().splitlines()[-1])

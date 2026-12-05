@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 import fitz
 from fastapi.testclient import TestClient
 
@@ -85,7 +87,8 @@ def test_stage42_video_flip_and_pdf_repair_clean(tmp_path: Path):
 
 
 def test_stage42_client_bfs_bg_remove_and_unit_calcs_in_jsc():
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
 
     with tempfile.TemporaryDirectory(prefix="lb_stage42_") as td:
         tdir = Path(td)

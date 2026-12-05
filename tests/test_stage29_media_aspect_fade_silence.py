@@ -11,6 +11,8 @@ import time
 import wave
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.converters import find_ffmpeg
@@ -133,7 +135,8 @@ def test_stage29_audio_fade_and_gain_db(tmp_path: Path):
 
 def test_stage29_client_find_non_silent_range_in_jsc():
     """於 JavaScriptCore 驗證瀏覽器端零算力前後靜音切除演算法精準度與全靜音安全防呆。"""
-    assert JSC_BIN.is_file()
+    if not JSC_BIN.is_file():
+        pytest.skip("macOS JavaScriptCore (jsc) unavailable")
     with tempfile.TemporaryDirectory(prefix="lb_stage29_") as td:
         tdir = Path(td)
         shutil.copy2(STATIC_DIR / "local-engines.js", tdir / "local-engines.js")
