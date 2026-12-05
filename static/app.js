@@ -16,7 +16,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=28";
+} from "./local-engines.js?v=29";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -362,10 +362,6 @@ function canRunInBrowser(item) {
   if (item.category === "video") {
     if (!BROWSER_DEC_VID_EXTS.has(item.ext)) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
-    const hasSpatialEdits =
-      Number(item.videoRotate || 0) !== 0 ||
-      Boolean(item.videoAspect) ||
-      Boolean(item.videoFlip);
 
     // 1) 影片 → 3×3 分鏡縮圖海報（.JPG，完整支援剪輯／旋轉／翻轉／比例裁切）：免上傳大影片，直接在瀏覽器抽 9 幀合成！
     if (item.action === "convert" && tgt === "jpg") {
@@ -397,12 +393,9 @@ function canRunInBrowser(item) {
         return true;
       }
     }
-    // 3) 選配瀏覽器本地靜音 WebM 壓縮
+    // 3) 選配瀏覽器本地短片 WebM 壓縮（完整支援剪輯／旋轉／翻轉／比例裁切／倍速／目標 MB 與音軌保留）
     if (!item.localVideoWebm) return false;
     if (!state.clientCaps.videoRecorderMime) return false;
-    if (hasSpatialEdits || Number(item.videoSpeed || 1) !== 1 || Number(item.targetSizeMb || 0) > 0) {
-      return false;
-    }
     return tgt === "webm";
   }
 
@@ -1175,7 +1168,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=49");
+        const mod = await import("./toolbox.js?v=50");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1678,9 +1671,9 @@ function renderStaging() {
             }
             ${
               canOfferLocalWebm
-                ? `<label class="inline-check" title="透過瀏覽器 Canvas 實時錄製壓縮（靜音，不消耗 VPS 算力）">
+                ? `<label class="inline-check" title="透過瀏覽器 Canvas + Web Audio 實時編修壓縮（支援剪輯／旋轉／裁切／倍速／目標 MB 與保留音軌，不消耗 VPS 算力）">
                     <input type="checkbox" data-uid="${item.uid}" data-field="localVideoWebm" ${item.localVideoWebm ? "checked" : ""} />
-                    <span>瀏覽器本地壓縮（靜音）</span>
+                    <span>瀏覽器本地壓縮（0% VPS）</span>
                   </label>`
                 : ""
             }
@@ -1980,12 +1973,29 @@ async function processItemLocally(item) {
       const bpsMap = { high: 1_200_000, balanced: 750_000, small: 450_000, tiny: 280_000, remux: 750_000 };
       const res = await compressVideoLocallyWebm(item.file, {
         maxHeight: item.maxHeight || maxHMap[item.preset] || 480,
-        videoBitsPerSecond: bpsMap[item.preset] || 700_000,
+        videoBitsPerSecond: bpsMap[item.preset] || 750_000,
+        startSec: parseClientTimecodeSec(item.trimStart) || 0,
+        endSec: parseClientTimecodeSec(item.trimEnd) || 0,
+        rotateDeg: Number(item.videoRotate || 0),
+        flip: item.videoFlip || "",
+        aspect: item.videoAspect || "",
+        speed: Number(item.videoSpeed || 1),
+        fps: Number(item.videoFps || 24),
+        mute: Boolean(item.muteVideo),
+        targetSizeMb: Number(item.targetSizeMb || 0),
       });
       const stem = item.name.replace(/\.[^.]+$/, "");
       const outName = `${stem}_local.webm`;
       const blobUrl = URL.createObjectURL(res.blob);
       const deltaPct = item.file.size > 0 ? Number((((res.blob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      const vidNoteParts = [
+        `${res.width}×${res.height}`,
+        `${res.duration.toFixed(1)}s`,
+        res.hasAudio ? "保留音軌" : "靜音本地壓縮",
+      ];
+      if (res.spatialApplied) vidNoteParts.push("已套用空間編修");
+      if (Number(item.targetSizeMb || 0) > 0) vidNoteParts.push(`控量目標 ≤ ${item.targetSizeMb} MB`);
+      vidNoteParts.push("零上傳不扣額度");
       updateLocalSavingsBadge();
       return {
         id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
@@ -2000,8 +2010,8 @@ async function processItemLocally(item) {
         output_filename: outName,
         output_size: res.blob.size,
         delta_pct: deltaPct,
-        engine_used: "瀏覽器 MediaRecorder（本地零上傳）",
-        note: `${res.width}×${res.height} · 靜音本地壓縮 · 零上傳不扣額度`,
+        engine_used: "瀏覽器 MediaRecorder 編修壓縮（本地零上傳）",
+        note: vidNoteParts.join(" · "),
         created_at: Date.now() / 1000,
         blobUrl,
         blob: res.blob,

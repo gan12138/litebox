@@ -1829,3 +1829,16 @@
      - 升級至 `litebox-shell-v80`（`app.js?v=76`, `local-engines.js?v=28`, `toolbox.js?v=49`）。
      - 以 `python-docx` 建立含真實 `ZIP_DEFLATED` XML、繁中表格與大張 JPEG 的 `.docx`，經 JSC 執行壓縮後由 Python `zipfile.ZipFile.testzip()` 與 `python-docx.Document()` 雙重驗證通過，同步通過 Stage 43/47/65/78/109 守衛。
 - **驗證結果**：19/19 測試通過（0.99s）。
+
+## Stage 112 — 瀏覽器零 VPS 影片編修壓縮全面進化：長片截短、旋轉／翻轉／比例裁切、倍速、目標 MB 控量、靜默保留音軌與資源洩漏修補
+- **備份分支**：`backup/stage-112-client-video-editor-offload`
+- **目標**：將瀏覽器本地 WebM 壓縮從原本「僅限 ≤ 60s 原始靜音短片」升級為完整的零 VPS 短片編修壓縮器，並徹底修補 Canvas／MediaStream／`onended` 資源洩漏與掛死隱患。
+- **核心改動**：
+  1. **純函式本地影片編碼計畫 `computeLocalVideoEncodePlan()`（`static/local-engines.js`）**：
+     - 改依「剪輯後輸出片長 `clipDur / speed ≤ 60s`」判定，支援從數百 MB 長片直接本機擷取 ≤ 60 秒片段。
+     - 整合 `computeVideoSpatialPlan()` 支援 90/180/270° 旋轉、鏡像翻轉與 9:16/1:1/16:9/4:3 裁切並強制偶數像素對齊；支援 0.5×–2.0× 倍速、12–30 fps 與目標 MB（如 Discord 8 MB / LINE 20 MB）精算碼率。
+  2. **音軌靜默保留與零洩漏資源生命週期（`static/local-engines.js`）**：
+     - 非靜音模式下透過 Web Audio `createMediaElementSource` → `createMediaStreamDestination` 保留原片音軌（不接喇叭完全靜默壓縮），並加入安全逾時保護（`outDur + 15s`）與 `finally` 完整釋放 `canvas`/`stageCanvas`/`MediaStream` 軌道/`AudioContext`/`rAF`。
+  3. **主工作臺分流與快取同步（`static/app.js`, `static/toolbox.js`, `static/index.html`, `static/sw.js`）**：解除 `canRunInBrowser()` 對空間編修／倍速／目標 MB 的封鎖並移除多餘變數，升級至 `litebox-shell-v81`（`app.js?v=77`, `local-engines.js?v=29`, `toolbox.js?v=50`）。
+  4. **自動化驗證（`tests/test_stage112_client_video_editor_offload.py`）**：於 JSC 驗證 5 分鐘長片截 20 秒＋2× 加速＋90° 旋轉＋9:16 裁切偶數對齊與目標 MB 碼率計算，並靜態驗證所有資源釋放與逾時守衛。
+- **驗證結果**：19/19 測試通過（0.77s）。

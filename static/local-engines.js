@@ -1577,22 +1577,104 @@ export function captureVideoFrameLocally(file, timeSec = 0.5, format = "jpg", qu
   });
 }
 
-// === 選配：瀏覽器本地短片壓縮為 WebM（Canvas + MediaRecorder，零 VPS 算力） ===
+/**
+ * 計算瀏覽器本地 WebM 影片壓縮與編修計畫（純函式零 DOM，可獨立驗證）：
+ * - 支援從任意長片中擷取 ≤ 60 秒的剪輯片段（不再因原片總長 > 60s 而拒絕）
+ * - 支援 90/180/270° 旋轉、鏡像翻轉、9:16/1:1/16:9/4:3 裁切與偶數像素對齊
+ * - 支援 0.5×–2.0× 倍速、自訂幀率（12–30 fps）與目標 MB（如 Discord 8MB / LINE 20MB）碼率精算
+ */
+export function computeLocalVideoEncodePlan(videoW, videoH, durationSec, options = {}) {
+  const dur = Number(durationSec);
+  if (!Number.isFinite(dur) || dur <= 0.05) {
+    throw new Error("無法取得有效影片片長，請改用伺服器轉檔引擎。");
+  }
+  const startSec = Math.max(0, Math.min(Math.max(0, dur - 0.1), Number(options.startSec) || 0));
+  const rawEnd = Number(options.endSec) || 0;
+  const endSec = rawEnd > startSec + 0.1 ? Math.min(dur, rawEnd) : dur;
+  const clipDur = Math.max(0.1, endSec - startSec);
+  const rawSpeed = Number(options.speed);
+  const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.5, Math.min(2.0, rawSpeed)) : 1.0;
+  const outDur = clipDur / speed;
+  if (outDur > 60.5) {
+    throw new Error("剪輯後輸出片長超過 60 秒，較長影片請使用 VPS 單工極速引擎（或先設定 60 秒內剪輯區間）。");
+  }
+
+  const maxHeight = Math.max(0, Math.round(Number(options.maxHeight) || 480));
+  const spatial = computeVideoSpatialPlan(videoW, videoH, {
+    rotateDeg: options.rotateDeg,
+    flip: options.flip,
+    aspect: options.aspect,
+    maxHeight,
+  });
+  // VP8/VP9/H.264 編碼器要求偶數寬高
+  const width = Math.max(16, Math.round(spatial.outWidth / 2) * 2);
+  const height = Math.max(16, Math.round(spatial.outHeight / 2) * 2);
+  const fps = Math.max(12, Math.min(30, Math.round(Number(options.fps) || 24)));
+  const mute = Boolean(options.mute);
+  const audioBitsPerSecond = mute ? 0 : 96_000;
+
+  const targetSizeMb = Math.max(0, Number(options.targetSizeMb) || 0);
+  let videoBitsPerSecond;
+  if (targetSizeMb > 0) {
+    const budgetBps = (targetSizeMb * 8 * 1024 * 1024 * 0.88) / outDur;
+    videoBitsPerSecond = Math.max(180_000, Math.min(3_500_000, Math.round(budgetBps - audioBitsPerSecond)));
+  } else {
+    const fallbackBps = Number(options.videoBitsPerSecond) || 750_000;
+    videoBitsPerSecond = Math.max(180_000, Math.min(3_500_000, Math.round(fallbackBps)));
+  }
+
+  return {
+    startSec: Number(startSec.toFixed(3)),
+    endSec: Number(endSec.toFixed(3)),
+    clipDur: Number(clipDur.toFixed(3)),
+    speed: Number(speed.toFixed(2)),
+    outDur: Number(outDur.toFixed(3)),
+    fps,
+    mute,
+    audioBitsPerSecond,
+    videoBitsPerSecond,
+    width,
+    height,
+    spatial,
+  };
+}
+
+// === 選配：瀏覽器本地短片壓縮與編修為 WebM（Canvas + Web Audio + MediaRecorder，零 VPS 算力） ===
 export async function compressVideoLocallyWebm(file, options = {}, onProgress = null) {
   const caps = await detectClientCapabilities();
   if (!caps.videoRecorderMime) {
     throw new Error("此瀏覽器不支援本地影片錄製壓縮，將改交伺服器處理。");
   }
 
-  const maxHeight = Number(options.maxHeight) || 480;
-  const videoBps = Number(options.videoBitsPerSecond) || 700_000;
   const url = URL.createObjectURL(file);
   const video = document.createElement("video");
-  video.muted = true;
   video.playsInline = true;
   video.preload = "auto";
+  video.crossOrigin = "anonymous";
+
+  let canvas = null;
+  let stageCanvas = null;
+  let stream = null;
+  let audioCtx = null;
+  let rafId = 0;
 
   const cleanup = () => {
+    if (rafId) {
+      try { cancelAnimationFrame(rafId); } catch {}
+      rafId = 0;
+    }
+    if (stream) {
+      try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+      stream = null;
+    }
+    if (audioCtx) {
+      try { audioCtx.close().catch(() => {}); } catch {}
+      audioCtx = null;
+    }
+    releaseCanvas(stageCanvas);
+    releaseCanvas(canvas);
+    stageCanvas = null;
+    canvas = null;
     URL.revokeObjectURL(url);
     video.pause();
     video.removeAttribute("src");
@@ -1613,58 +1695,123 @@ export async function compressVideoLocallyWebm(file, options = {}, onProgress = 
       video.src = url;
     });
 
-    const dur = video.duration || 0;
-    if (!dur || dur > 60) {
-      throw new Error("瀏覽器本地壓縮建議用於 60 秒內短片，較長影片請使用 VPS 單工極速引擎。");
-    }
+    const plan = computeLocalVideoEncodePlan(video.videoWidth, video.videoHeight, video.duration || 0, options);
 
-    let w = video.videoWidth;
-    let h = video.videoHeight;
-    if (maxHeight > 0 && h > maxHeight) {
-      const sc = maxHeight / h;
-      w = Math.max(2, Math.round((w * sc) / 2) * 2);
-      h = Math.max(2, Math.round((h * sc) / 2) * 2);
-    }
-
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    canvas = document.createElement("canvas");
+    canvas.width = plan.width;
+    canvas.height = plan.height;
     const ctx = canvas.getContext("2d");
 
-    const stream = canvas.captureStream(24);
-    const recorder = new MediaRecorder(stream, {
+    if (plan.spatial.needsStage) {
+      stageCanvas = document.createElement("canvas");
+      stageCanvas.width = plan.spatial.stageW;
+      stageCanvas.height = plan.spatial.stageH;
+    }
+
+    if (plan.startSec > 0.01) {
+      await _seekVideoSafe(video, plan.startSec);
+    }
+
+    // 盡可能透過 Web Audio 靜默匯流排保留原片音軌（不輸出至喇叭、完全靜音背景轉檔）
+    const tracks = [...canvas.captureStream(plan.fps).getVideoTracks()];
+    let hasAudio = false;
+    const AudioCtx = !plan.mute && (window.AudioContext || window.webkitAudioContext);
+    if (AudioCtx) {
+      try {
+        audioCtx = new AudioCtx();
+        const mediaSrc = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        mediaSrc.connect(dest);
+        const aTracks = dest.stream.getAudioTracks();
+        if (aTracks.length > 0) {
+          tracks.push(...aTracks);
+          hasAudio = true;
+          video.muted = false;
+          video.volume = 1.0;
+        } else {
+          video.muted = true;
+        }
+      } catch {
+        video.muted = true;
+        if (audioCtx) {
+          try { audioCtx.close().catch(() => {}); } catch {}
+          audioCtx = null;
+        }
+      }
+    } else {
+      video.muted = true;
+    }
+
+    stream = new MediaStream(tracks);
+    const recOpts = {
       mimeType: caps.videoRecorderMime,
-      videoBitsPerSecond: videoBps,
-    });
+      videoBitsPerSecond: plan.videoBitsPerSecond,
+    };
+    if (hasAudio) recOpts.audioBitsPerSecond = plan.audioBitsPerSecond;
+    const recorder = new MediaRecorder(stream, recOpts);
     const parts = [];
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) parts.push(ev.data);
     };
 
-    const donePromise = new Promise((resolve) => {
+    const donePromise = new Promise((resolve, reject) => {
       recorder.onstop = () => resolve(new Blob(parts, { type: caps.videoRecorderMime }));
+      recorder.onerror = (ev) => reject(ev?.error || new Error("瀏覽器影片錄製編碼失敗"));
     });
 
+    video.playbackRate = plan.speed;
+    _drawVideoFrameWithPlan(ctx, video, plan.spatial, 0, 0, plan.width, plan.height, stageCanvas);
     recorder.start(250);
     await video.play();
 
-    const drawLoop = () => {
-      if (video.paused || video.ended) return;
-      ctx.drawImage(video, 0, 0, w, h);
-      if (onProgress && dur > 0) {
-        onProgress(Math.min(99, Math.round((video.currentTime / dur) * 100)));
-      }
-      requestAnimationFrame(drawLoop);
-    };
-    requestAnimationFrame(drawLoop);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (err = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guardTimer);
+        video.pause();
+        if (err) reject(err);
+        else resolve();
+      };
+      const guardTimer = setTimeout(
+        () => finish(new Error("瀏覽器本地影片壓縮逾時，請改用伺服器處理")),
+        Math.ceil((plan.outDur + 15) * 1000)
+      );
+      video.onended = () => finish();
+      video.onerror = () => finish(new Error("影片播放解碼中斷"));
 
-    await new Promise((resolve) => {
-      video.onended = resolve;
+      const drawLoop = () => {
+        if (settled) return;
+        if (video.currentTime >= plan.endSec - 0.03 || video.ended) {
+          _drawVideoFrameWithPlan(ctx, video, plan.spatial, 0, 0, plan.width, plan.height, stageCanvas);
+          finish();
+          return;
+        }
+        if (!video.paused) {
+          _drawVideoFrameWithPlan(ctx, video, plan.spatial, 0, 0, plan.width, plan.height, stageCanvas);
+          if (onProgress && plan.clipDur > 0) {
+            const pct = Math.round(((video.currentTime - plan.startSec) / plan.clipDur) * 100);
+            onProgress(Math.max(1, Math.min(99, pct)));
+          }
+        }
+        rafId = requestAnimationFrame(drawLoop);
+      };
+      rafId = requestAnimationFrame(drawLoop);
     });
-    recorder.stop();
+
+    if (recorder.state !== "inactive") recorder.stop();
     const outBlob = await donePromise;
     recordLocalSavings(file.size);
-    return { blob: outBlob, width: w, height: h, duration: dur };
+    return {
+      blob: outBlob,
+      width: plan.width,
+      height: plan.height,
+      duration: plan.outDur,
+      hasAudio,
+      videoBitsPerSecond: plan.videoBitsPerSecond,
+      spatialApplied: plan.spatial.needsStage || Boolean(plan.spatial.aspect),
+    };
   } finally {
     cleanup();
   }
