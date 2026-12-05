@@ -11,6 +11,7 @@ import base64
 import io
 import ipaddress
 import json
+import re
 import socket
 import time
 from dataclasses import dataclass
@@ -19,17 +20,15 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-import pymupdf
-from docx import Document as DocxDocument
-from PIL import Image, ImageOps, UnidentifiedImageError
 
-from app.converters.html_docx import append_html_to_docx
-from app.converters.pdf_word import _set_docx_cjk_defaults, analyze_page_quality
 from app.runtime_config import runtime_config
 
-# 確保即使單獨呼叫視覺模組仍套用 8,000 萬像素防解壓炸彈上限
-if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > 80_000_000:
-    Image.MAX_IMAGE_PIXELS = 80_000_000
+_NUMERIC_IP_OBFUSCATION_RE = re.compile(
+    r"^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}$",
+    re.IGNORECASE,
+)
+_UNSAFE_MODEL_RE = re.compile(r"(?:\.\.|[\s?#\x00-\x1f\x7f\\])")
+_CTRL_HEADER_RE = re.compile(r"[\r\n\x00]")
 
 DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -84,8 +83,11 @@ def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, all
 
 
 def validate_llm_base_url(url: str, *, allow_private_hosts: bool = False) -> None:
-    """SSRF 防護：永遠封鎖雲端中繼資料位址，並限制非管理員 BYOK 存取內網／本機服務。"""
-    parsed = urlparse((url or "").strip())
+    """SSRF 防護：永遠封鎖雲端中繼資料與混淆數字 IP 位址，並限制非管理員 BYOK 存取內網／本機服務。"""
+    raw_url = (url or "").strip()
+    if _CTRL_HEADER_RE.search(raw_url):
+        raise ValueError("LLM Base URL 含有非法控制字元或換行符號。")
+    parsed = urlparse(raw_url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError("LLM Base URL 必須以 http:// 或 https:// 開頭。")
     if parsed.username or parsed.password:
@@ -98,9 +100,10 @@ def validate_llm_base_url(url: str, *, allow_private_hosts: bool = False) -> Non
     if not allow_private_hosts and (host in _LOCAL_HOST_NAMES or host.endswith(".local") or host.endswith(".internal")):
         raise ValueError("基於 SSRF 安全原則，非管理員自訂外部 AI 引擎禁止指向本機或內網位址。")
 
-    # 若主機本身為 IP 字面值，直接驗證網段
+    # 若主機本身為標準 IP 字面值，直接驗證網段（先剝除 IPv6 %zone）
+    clean_ip_host = host.split("%", 1)[0]
     try:
-        ip_obj = ipaddress.ip_address(host)
+        ip_obj = ipaddress.ip_address(clean_ip_host)
         if _is_forbidden_ip(ip_obj, allow_private=allow_private_hosts):
             raise ValueError("基於 SSRF 安全原則，禁止連線至此受保護或內網 IP 位址。")
         return
@@ -108,11 +111,15 @@ def validate_llm_base_url(url: str, *, allow_private_hosts: bool = False) -> Non
         if "SSRF" in str(exc):
             raise
 
+    # 攔截非標準混淆 IP 寫法（十進位整數如 2852039166、十六進位 0x7f000001、八進位 0177.0.0.1、簡寫 127.1）
+    if _NUMERIC_IP_OBFUSCATION_RE.match(clean_ip_host):
+        raise ValueError("基於 SSRF 安全原則，禁止使用十進位、十六進位、八進位或簡寫形式之非標準 IP 位址。")
+
     # 若為網域名稱，嘗試檢查 DNS 解析結果（若離線測試無法解析則放行給後續 httpx 處理）
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
         for info in infos:
-            ip_str = info[4][0]
+            ip_str = str(info[4][0]).split("%", 1)[0]
             try:
                 ip_obj = ipaddress.ip_address(ip_str)
             except ValueError:
@@ -202,6 +209,10 @@ def resolve_llm_config(
     validate_llm_base_url(base_url, allow_private_hosts=allow_private)
     if not model:
         raise ValueError("尚未設定外部 LLM 模型名稱，請先點選右上角「AI 引擎」完成設定。")
+    if len(model) > 120 or _UNSAFE_MODEL_RE.search(model):
+        raise ValueError("外部 LLM 模型名稱含有不合法字元（禁止空白、換行、?、# 或路徑穿越片段）。")
+    if _CTRL_HEADER_RE.search(api_key):
+        raise ValueError("外部 LLM API Key 含有非法控制字元或換行符號。")
     # 允許本機 Ollama / LM Studio 不填 API Key；雲端端點則必須填寫 Key
     parsed_host = (urlparse(base_url).hostname or "").lower()
     is_local_host = parsed_host in ("127.0.0.1", "localhost", "::1", "host.docker.internal")
@@ -488,22 +499,41 @@ def _compute_safe_vision_dpi(page_w_pt: float, page_h_pt: float, *, target_dpi: 
     return max(36, min(target_dpi, capped_dpi))
 
 
-def _encode_pil_for_vision(img: Image.Image, max_dim: int = 1650, quality: int = 86) -> bytes:
+def _encode_pil_for_vision(img: Any, max_dim: int = 1650, quality: int = 86) -> bytes:
+    from PIL import Image, ImageOps
+
+    if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > 80_000_000:
+        Image.MAX_IMAGE_PIXELS = 80_000_000
+
     rgb = ImageOps.exif_transpose(img)
-    if rgb.mode in ("RGBA", "LA", "PA") or (rgb.mode == "P" and "transparency" in rgb.info):
-        rgba = rgb.convert("RGBA")
-        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-        bg.paste(rgba, mask=rgba.split()[3])
-        rgba.close()
-        rgb = bg
-    elif rgb.mode != "RGB":
-        rgb = rgb.convert("RGB")
-    if max(rgb.size) > max_dim:
-        rgb = rgb.copy()
-        rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
-    return buf.getvalue()
+    owned_imgs: list[Any] = []
+    if rgb is not img:
+        owned_imgs.append(rgb)
+    try:
+        if rgb.mode in ("RGBA", "LA", "PA") or (rgb.mode == "P" and "transparency" in rgb.info):
+            rgba = rgb.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            rgba.close()
+            rgb = bg
+            owned_imgs.append(rgb)
+        elif rgb.mode != "RGB":
+            rgb = rgb.convert("RGB")
+            owned_imgs.append(rgb)
+        if max(rgb.size) > max_dim:
+            thumb = rgb.copy()
+            thumb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            rgb = thumb
+            owned_imgs.append(rgb)
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue()
+    finally:
+        for tmp in owned_imgs:
+            try:
+                tmp.close()
+            except Exception:
+                pass
 
 
 def convert_pdf_to_docx_via_llm(
@@ -515,6 +545,12 @@ def convert_pdf_to_docx_via_llm(
     job: Any = None,
 ) -> tuple[str, str]:
     """逐頁以 Vision LLM 還原複雜框線、巢狀表格、數學公式與 OCR，支援逐頁進度與即時中止省 Token。"""
+    import pymupdf
+    from docx import Document as DocxDocument
+    from PIL import Image
+
+    from app.converters.html_docx import append_html_to_docx
+    from app.converters.pdf_word import _set_docx_cjk_defaults, analyze_page_quality
     from app.queue_manager import JobCancelledError
 
     cfg = resolve_llm_config(llm_override, allow_server_fallback=allow_server_fallback)
@@ -595,7 +631,15 @@ def convert_image_to_docx_via_llm(
     job: Any = None,
 ) -> tuple[str, str]:
     """將照片（含 Apple HEIC/JPG/PNG 等）透過外部 Vision LLM 直接 OCR 並還原排版為可編輯 Word。"""
+    from docx import Document as DocxDocument
+    from PIL import Image, UnidentifiedImageError
+
+    from app.converters.html_docx import append_html_to_docx
+    from app.converters.pdf_word import _set_docx_cjk_defaults
     from app.queue_manager import JobCancelledError
+
+    if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > 80_000_000:
+        Image.MAX_IMAGE_PIXELS = 80_000_000
 
     if job is not None and job.is_cancelled():
         raise JobCancelledError("任務已手動中止。")

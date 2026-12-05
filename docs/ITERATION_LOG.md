@@ -1988,3 +1988,16 @@
   3. **Web Audio 記憶體釋放與 `MM:SS` 時間碼相容（`static/local-engines.js?v=32`）**：`processAudioToWavLocally()` 不再回傳全站無人取用的大型未壓縮 `decodedBuffer`（立即回收數十 MB Float32 PCM），並支援直接傳入 `"01:15"` 等時間碼字串。
   4. **快取同步與跨引擎實測（`static/toolbox.js?v=55`, `static/index.html`, `static/sw.js` → `litebox-shell-v88`, `tests/test_stage124_client_pdf_inspect_and_media_fixes.py`）**：以 PyMuPDF 產生真實多頁 A4 直／橫向、Letter、書籤與 AES-256 加密 PDF 送入 JSC 驗證 100% 吻合。
 - **驗證結果**：21/21 測試通過（0.97s）。
+
+## Stage 125 — LLM 模組零重型預載、混淆 IP／模型路徑／CRLF SSRF 防護與暫存符號連結安全清理
+- **備份分支**：`backup/stage-125-llm-ssrf-lazy-and-storage-symlinks`
+- **目標**：防止管理端儲存或測試外部 AI 設定時連帶把 PyMuPDF／PIL／python-docx（約 25 MB）載入常駐記憶體，封堵十進位／十六進位／八進位／簡寫 IP 混淆與模型名稱注入，並確保暫存清理絕不跟隨目錄符號連結。
+- **核心改動**：
+  1. **`app/converters/llm_vision.py` 延遲載入與縱深 SSRF／注入防護**：
+     - 將 `pymupdf`、`PIL`、`docx`、`html_docx`、`pdf_word` 全數移至實際執行轉換函式內延遲匯入，獨立子行程驗證呼叫 `validate_llm_base_url()` 載入 0 項重型模組。
+     - `validate_llm_base_url()` 攔截十進位（`2852039166`）、十六進位（`0x7f000001`）、八進位（`0177.0.0.1`）與簡寫 IPv4（`127.1`）混淆繞過、剝除 DNS 回傳的 IPv6 `%zone` 尾碼防止漏檢 `fe80::1%eth0`，並阻斷 URL／API Key 的 CRLF 換行標頭注入與 `model` 路徑穿越／查詢注入（`..`、`?`、`#`、空白）。
+     - `_encode_pil_for_vision()` 於 `finally` 主動關閉所有中繼影像副本降低峰值記憶體。
+  2. **`app/storage.py` 符號連結安全隔離**：`purge_all()` 與 `sweep_expired()` 嚴格區分真實目錄與目錄符號連結（僅 `unlink` 符號連結本身，絕不觸動指向的外部目錄），並以 `os.walk(..., followlinks=False)` 取代 `rglob("*")` 防止遞迴追蹤連結。
+  3. **`app/runtime_config.py`**：管理端更新 `llm_base_url`／`llm_api_key` 時同步過濾控制與換行字元。
+  4. **自動化驗證（`tests/test_stage125_llm_ssrf_lazy_and_storage_symlinks.py`）**：獨立子行程零載入驗證、6 種混淆 IP/CRLF 參數化測試、IPv6 zone ID DNS 模擬、模型注入阻擋與外部目錄符號連結安全清理測試。
+- **驗證結果**：26/26 測試通過（3.02s）。

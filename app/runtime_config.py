@@ -392,7 +392,7 @@ class RuntimeConfigManager:
                 updates["llm_provider"] = prov
 
             if "llm_base_url" in payload and payload["llm_base_url"] is not None:
-                burl = str(payload["llm_base_url"]).strip()
+                burl = _clean_text_field(payload["llm_base_url"], 500)
                 if burl:
                     from app.converters.llm_vision import validate_llm_base_url
 
@@ -410,7 +410,10 @@ class RuntimeConfigManager:
                 updates["llm_api_key"] = ""
                 secret_keys.add("llm_api_key")
             elif payload.get("llm_api_key") is not None and str(payload["llm_api_key"]).strip():
-                updates["llm_api_key"] = str(payload["llm_api_key"]).strip()
+                raw_key = str(payload["llm_api_key"]).strip()
+                if any(ch in raw_key for ch in ("\r", "\n", "\x00")):
+                    raise ValueError("LLM API Key 含有非法控制字元或換行符號。")
+                updates["llm_api_key"] = raw_key
                 secret_keys.add("llm_api_key")
 
             if updates:

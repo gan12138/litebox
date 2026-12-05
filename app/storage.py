@@ -220,7 +220,9 @@ class TempStorageManager:
             if entry.name in skip_set:
                 continue
             try:
-                if entry.is_dir():
+                if entry.is_symlink():
+                    entry.unlink(missing_ok=True)
+                elif entry.is_dir():
                     shutil.rmtree(entry, ignore_errors=True)
                 else:
                     entry.unlink(missing_ok=True)
@@ -284,13 +286,15 @@ class TempStorageManager:
             try:
                 mtime = entry.lstat().st_mtime
                 if entry.is_dir() and not entry.is_symlink():
-                    for sub in entry.rglob("*"):
-                        try:
-                            sub_mtime = sub.lstat().st_mtime
-                            if sub_mtime > mtime:
-                                mtime = sub_mtime
-                        except OSError:
-                            pass
+                    for walk_root, walk_dirs, walk_files in os.walk(entry, followlinks=False):
+                        root_p = Path(walk_root)
+                        for name in (*walk_dirs, *walk_files):
+                            try:
+                                sub_mtime = (root_p / name).lstat().st_mtime
+                                if sub_mtime > mtime:
+                                    mtime = sub_mtime
+                            except OSError:
+                                pass
             except OSError:
                 continue
 
@@ -298,14 +302,14 @@ class TempStorageManager:
             is_active = entry.name in active
             limit = zombie_ttl if is_active else ttl
             if age >= limit:
-                was_dir = entry.is_dir()
+                is_real_dir = entry.is_dir() and not entry.is_symlink()
                 try:
-                    if was_dir:
+                    if is_real_dir:
                         shutil.rmtree(entry, ignore_errors=True)
                     else:
                         entry.unlink(missing_ok=True)
                     removed += 1
-                    if on_expired and was_dir:
+                    if on_expired and is_real_dir:
                         on_expired(entry.name)
                 except OSError:
                     pass
