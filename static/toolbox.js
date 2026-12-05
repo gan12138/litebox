@@ -39,7 +39,7 @@ import {
   removeBackgroundRgba,
   renderImageToCanvas,
   renderSvgFileToCanvas,
-} from "./local-engines.js?v=30";
+} from "./local-engines.js?v=31";
 import { encodeQrMatrix, renderQrToCanvas, renderQrToSvg } from "./qr.js?v=2";
 import {
   UNIT_GROUPS,
@@ -2439,9 +2439,13 @@ README.md</textarea>
           tiled: container.querySelector("#tb-wm-tiled").value === "1",
         },
       });
-      wmCanvas.width = rendered.width;
-      wmCanvas.height = rendered.height;
-      wmCanvas.getContext("2d").drawImage(rendered.canvas, 0, 0);
+      try {
+        wmCanvas.width = rendered.width;
+        wmCanvas.height = rendered.height;
+        wmCanvas.getContext("2d").drawImage(rendered.canvas, 0, 0);
+      } finally {
+        releaseCanvas(rendered.canvas);
+      }
       wmWrap.classList.remove("hidden");
       wmDlBtn.disabled = false;
     } catch (err) {
@@ -2777,18 +2781,22 @@ README.md</textarea>
 
     try {
       const rendered = await renderImageToCanvas(sqFile, {
-        maxDimension: maxDim,
+        maxDim,
         fillWhite: fmt === "jpg",
       });
       let blob = null;
-      if (fmt === "png8") {
-        blob = await encodeCanvasToPng8(rendered.canvas, pngColors);
-        if (!blob) {
-          blob = await new Promise((res) => rendered.canvas.toBlob(res, "image/png"));
+      try {
+        if (fmt === "png8") {
+          blob = await encodeCanvasToPng8(rendered.canvas, pngColors);
+          if (!blob) {
+            blob = await new Promise((res) => rendered.canvas.toBlob(res, "image/png"));
+          }
+        } else {
+          const mime = fmt === "webp" ? "image/webp" : fmt === "avif" ? "image/avif" : "image/jpeg";
+          blob = await new Promise((res) => rendered.canvas.toBlob(res, mime, qVal / 100));
         }
-      } else {
-        const mime = fmt === "webp" ? "image/webp" : fmt === "avif" ? "image/avif" : "image/jpeg";
-        blob = await new Promise((res) => rendered.canvas.toBlob(res, mime, qVal / 100));
+      } finally {
+        releaseCanvas(rendered.canvas);
       }
       if (!blob) throw new Error("此瀏覽器不支援該格式編碼，請改選 WebP 或 JPG。");
 
@@ -3143,7 +3151,8 @@ README.md</textarea>
     e.target.value = "";
     if (!f) return;
     try {
-      const rendered = await renderImageToCanvas(f, { maxDimension: 2200 });
+      const rendered = await renderImageToCanvas(f, { maxDim: 2200 });
+      if (msBaseCanvas) releaseCanvas(msBaseCanvas);
       msFile = f;
       msBaseCanvas = rendered.canvas;
       msRects.length = 0;
@@ -3247,7 +3256,8 @@ README.md</textarea>
     e.target.value = "";
     if (!f) return;
     try {
-      const rendered = await renderImageToCanvas(f, { maxDimension: 2400 });
+      const rendered = await renderImageToCanvas(f, { maxDim: 2400 });
+      if (cgBaseCanvas) releaseCanvas(cgBaseCanvas);
       cgFile = f;
       cgBaseCanvas = rendered.canvas;
       container.querySelector("#tb-cg-wrap").classList.remove("hidden");
@@ -3311,15 +3321,19 @@ README.md</textarea>
       tileCanvas.height = th;
       const tCtx = tileCanvas.getContext("2d");
       const entries = [];
-      let idx = 1;
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 3; c++) {
-          tCtx.clearRect(0, 0, tw, th);
-          tCtx.drawImage(cgCanvas, c * tw, r * th, tw, th, 0, 0, tw, th);
-          const blob = await new Promise((res) => tileCanvas.toBlob(res, "image/jpeg", 0.92));
-          if (blob) entries.push({ name: `grid_${idx}_r${r + 1}c${c + 1}.jpg`, blob });
-          idx++;
+      try {
+        let idx = 1;
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            tCtx.clearRect(0, 0, tw, th);
+            tCtx.drawImage(cgCanvas, c * tw, r * th, tw, th, 0, 0, tw, th);
+            const blob = await new Promise((res) => tileCanvas.toBlob(res, "image/jpeg", 0.92));
+            if (blob) entries.push({ name: `grid_${idx}_r${r + 1}c${c + 1}.jpg`, blob });
+            idx++;
+          }
         }
+      } finally {
+        releaseCanvas(tileCanvas);
       }
       const zipBlob = await buildZipStoredBlob(entries);
       const stem = cgFile.name.replace(/\.[^.]+$/, "");
@@ -3544,18 +3558,21 @@ README.md</textarea>
         origTotal += f.size;
         bzStatus.textContent = `本地批次處理中 ${i + 1} / ${bzFiles.length}：${f.name}…`;
         const rendered = await renderImageToCanvas(f, {
-          maxDimension: maxDim,
+          maxDim,
           fillWhite: fmt === "jpg",
           watermarkText: wmText,
-          watermarkTiled: true,
-          watermarkOpacity: 0.22,
+          watermarkOpts: { tiled: true, opacity: 0.22 },
         });
         let blob = null;
-        if (fmt === "png8") {
-          blob = (await encodeCanvasToPng8(rendered.canvas, 192)) || (await new Promise((r) => rendered.canvas.toBlob(r, "image/png")));
-        } else {
-          const mime = fmt === "webp" ? "image/webp" : "image/jpeg";
-          blob = await new Promise((r) => rendered.canvas.toBlob(r, mime, 0.8));
+        try {
+          if (fmt === "png8") {
+            blob = (await encodeCanvasToPng8(rendered.canvas, 192)) || (await new Promise((r) => rendered.canvas.toBlob(r, "image/png")));
+          } else {
+            const mime = fmt === "webp" ? "image/webp" : "image/jpeg";
+            blob = await new Promise((r) => rendered.canvas.toBlob(r, mime, 0.8));
+          }
+        } finally {
+          releaseCanvas(rendered.canvas);
         }
         if (blob) {
           outTotal += blob.size;
@@ -3732,22 +3749,25 @@ README.md</textarea>
     const showGuides = container.querySelector("#tb-id-guides").checked;
     const layout = computeIdPhotoSheetLayout(specKey, 300);
     const singleTile = renderSingleIdTile(layout);
+    try {
+      idCanvas.width = layout.sheetW;
+      idCanvas.height = layout.sheetH;
+      idCtx.fillStyle = "#ffffff";
+      idCtx.fillRect(0, 0, layout.sheetW, layout.sheetH);
 
-    idCanvas.width = layout.sheetW;
-    idCanvas.height = layout.sheetH;
-    idCtx.fillStyle = "#ffffff";
-    idCtx.fillRect(0, 0, layout.sheetW, layout.sheetH);
-
-    for (const t of layout.tiles) {
-      idCtx.drawImage(singleTile, t.x, t.y, t.w, t.h);
-      if (showGuides) {
-        idCtx.save();
-        idCtx.strokeStyle = "#cbd5e1";
-        idCtx.lineWidth = 2;
-        idCtx.setLineDash([8, 6]);
-        idCtx.strokeRect(t.x, t.y, t.w, t.h);
-        idCtx.restore();
+      for (const t of layout.tiles) {
+        idCtx.drawImage(singleTile, t.x, t.y, t.w, t.h);
+        if (showGuides) {
+          idCtx.save();
+          idCtx.strokeStyle = "#cbd5e1";
+          idCtx.lineWidth = 2;
+          idCtx.setLineDash([8, 6]);
+          idCtx.strokeRect(t.x, t.y, t.w, t.h);
+          idCtx.restore();
+        }
       }
+    } finally {
+      releaseCanvas(singleTile);
     }
     container.querySelector("#tb-id-meta").textContent = `${layout.label} · 4×6 相紙排滿 ${layout.count} 張（${layout.sheetW}×${layout.sheetH} px @300 DPI）`;
   }
@@ -3757,7 +3777,8 @@ README.md</textarea>
     e.target.value = "";
     if (!f) return;
     try {
-      const rendered = await renderImageToCanvas(f, { maxDimension: 3000 });
+      const rendered = await renderImageToCanvas(f, { maxDim: 3000 });
+      if (idImg) releaseCanvas(idImg);
       idFile = f;
       idImg = rendered.canvas;
       container.querySelector("#tb-id-wrap").classList.remove("hidden");
@@ -4363,6 +4384,7 @@ README.md</textarea>
     if (!f) return;
     try {
       const rendered = await renderImageToCanvas(f, { maxDim: 1024 });
+      if (favSourceCanvas) releaseCanvas(favSourceCanvas);
       favSourceCanvas = rendered.canvas;
       favSourceBytes = f.size;
       favStatusEl.textContent = `已載入 ${f.name}（${rendered.width}×${rendered.height}）· 可立即打包全套 Favicon ZIP`;
@@ -4392,24 +4414,30 @@ README.md</textarea>
         { name: "android-chrome-512x512.png", size: 512 },
       ];
       let c256 = null;
-      for (const sp of specs) {
-        const c = document.createElement("canvas");
-        c.width = sp.size;
-        c.height = sp.size;
-        drawFaviconToCanvas(favSourceCanvas, c, shape);
-        if (sp.size === 512) c256 = c;
-        const pngBlob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
-        entries.push({ name: sp.name, bytes: new Uint8Array(await pngBlob.arrayBuffer()) });
+      const tempCanvases = [];
+      try {
+        for (const sp of specs) {
+          const c = document.createElement("canvas");
+          c.width = sp.size;
+          c.height = sp.size;
+          tempCanvases.push(c);
+          drawFaviconToCanvas(favSourceCanvas, c, shape);
+          if (sp.size === 512) c256 = c;
+          const pngBlob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+          entries.push({ name: sp.name, bytes: new Uint8Array(await pngBlob.arrayBuffer()) });
+        }
+        const icoBlob = await encodeCanvasToIco(c256 || favSourceCanvas);
+        entries.unshift({ name: "favicon.ico", bytes: new Uint8Array(await icoBlob.arrayBuffer()) });
+      } finally {
+        for (const c of tempCanvases) releaseCanvas(c);
       }
-      const icoBlob = await encodeCanvasToIco(c256 || favSourceCanvas);
-      entries.unshift({ name: "favicon.ico", bytes: new Uint8Array(await icoBlob.arrayBuffer()) });
 
       const meta = buildFaviconKitMeta(favNameIn.value, favColorIn.value);
       const te = new TextEncoder();
       entries.push({ name: "site.webmanifest", bytes: te.encode(meta.manifestJson) });
       entries.push({ name: "head-snippet.html", bytes: te.encode(meta.headHtml + "\n") });
 
-      const zipBlob = buildZipStoredBlob(entries);
+      const zipBlob = await buildZipStoredBlob(entries);
       recordLocalSavings(favSourceBytes);
       onSavingsUpdate?.();
       downloadBlob(zipBlob, "LiteBox_Favicon_Kit.zip");
@@ -4456,43 +4484,49 @@ README.md</textarea>
     const work = document.createElement("canvas");
     work.width = tw;
     work.height = th;
-    const wctx = work.getContext("2d");
-    wctx.imageSmoothingEnabled = true;
-    wctx.imageSmoothingQuality = "high";
-    const filters = [
-      `brightness(${psBrightIn.value}%)`,
-      `contrast(${psContrastIn.value}%)`,
-      `saturate(${psSatIn.value}%)`,
-    ];
-    if (Number(psSepiaIn.value) > 0) filters.push(`sepia(${psSepiaIn.value}%)`);
-    if (psGrayChk.checked) filters.push("grayscale(100%)");
-    if (psInvertChk.checked) filters.push("invert(100%)");
-    wctx.filter = filters.join(" ");
-    wctx.drawImage(psBitmap, 0, 0, tw, th);
-    wctx.filter = "none";
+    let tc = null;
+    try {
+      const wctx = work.getContext("2d");
+      wctx.imageSmoothingEnabled = true;
+      wctx.imageSmoothingQuality = "high";
+      const filters = [
+        `brightness(${psBrightIn.value}%)`,
+        `contrast(${psContrastIn.value}%)`,
+        `saturate(${psSatIn.value}%)`,
+      ];
+      if (Number(psSepiaIn.value) > 0) filters.push(`sepia(${psSepiaIn.value}%)`);
+      if (psGrayChk.checked) filters.push("grayscale(100%)");
+      if (psInvertChk.checked) filters.push("invert(100%)");
+      wctx.filter = filters.join(" ");
+      wctx.drawImage(psBitmap, 0, 0, tw, th);
+      wctx.filter = "none";
 
-    let outCvs = work;
-    if (psTrimChk.checked && tw >= 16 && th >= 16) {
-      const idata = work.getContext("2d").getImageData(0, 0, tw, th);
-      const b = computeAutoTrimBounds(idata.data, tw, th, 18);
-      if (b.trimmed) {
-        const tc = document.createElement("canvas");
-        tc.width = b.w;
-        tc.height = b.h;
-        tc.getContext("2d").drawImage(work, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
-        outCvs = tc;
+      let outCvs = work;
+      if (psTrimChk.checked && tw >= 16 && th >= 16) {
+        const idata = work.getContext("2d").getImageData(0, 0, tw, th);
+        const b = computeAutoTrimBounds(idata.data, tw, th, 18);
+        if (b.trimmed) {
+          tc = document.createElement("canvas");
+          tc.width = b.w;
+          tc.height = b.h;
+          tc.getContext("2d").drawImage(work, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+          outCvs = tc;
+        }
       }
-    }
-    if (psScanChk.checked) {
-      const sctx = outCvs.getContext("2d");
-      const idata = sctx.getImageData(0, 0, outCvs.width, outCvs.height);
-      enhanceDocumentScanRgba(idata.data, outCvs.width, outCvs.height);
-      sctx.putImageData(idata, 0, 0);
-    }
+      if (psScanChk.checked) {
+        const sctx = outCvs.getContext("2d");
+        const idata = sctx.getImageData(0, 0, outCvs.width, outCvs.height);
+        enhanceDocumentScanRgba(idata.data, outCvs.width, outCvs.height);
+        sctx.putImageData(idata, 0, 0);
+      }
 
-    psCanvas.width = outCvs.width;
-    psCanvas.height = outCvs.height;
-    psCanvas.getContext("2d").drawImage(outCvs, 0, 0);
+      psCanvas.width = outCvs.width;
+      psCanvas.height = outCvs.height;
+      psCanvas.getContext("2d").drawImage(outCvs, 0, 0);
+    } finally {
+      if (tc) releaseCanvas(tc);
+      releaseCanvas(work);
+    }
     psCanvas.classList.remove("hidden");
     psDlBtn.disabled = false;
     psStatusEl.textContent = `即時預覽：${psCanvas.width}×${psCanvas.height} px（原圖 ${psBitmap.width}×${psBitmap.height} · 0% VPS）`;
@@ -5708,7 +5742,7 @@ README.md</textarea>
     const ok = await copyTextSafe(lastTotp.otpauthUri);
     showToast(ok ? "已複製 otpauth:// URI（可直接貼至 QR Code 工具產生掃描碼）" : "無法寫入剪貼簿", !ok);
   });
-  setInterval(() => {
+  const totpTimerId = setInterval(() => {
     if (!document.hidden && totpPane && !totpPane.classList.contains("hidden") && totpIn.value.trim()) {
       renderTotp();
     }
@@ -6435,9 +6469,9 @@ README.md</textarea>
         const f = trSelectedFiles[i];
         const buf = new Uint8Array(await f.arrayBuffer());
         totalBytes += buf.byteLength;
-        entries.push({ name: lastRenamePlan[i].renamed, data: buf });
+        entries.push({ name: lastRenamePlan[i].renamed, bytes: buf });
       }
-      const zipBlob = buildZipStoredBlob(entries);
+      const zipBlob = await buildZipStoredBlob(entries);
       downloadBlob(zipBlob, `LiteBox_批次改名_${entries.length}檔.zip`);
       recordLocalSavings(totalBytes);
       onSavingsUpdate?.();
@@ -6957,12 +6991,12 @@ README.md</textarea>
             const blob = await new Promise((res) => c.toBlob(res, mime, 0.9));
             if (!blob) throw new Error("切片編碼失敗");
             const bytes = new Uint8Array(await blob.arrayBuffer());
-            entries.push({ name: `${stem}_slice_${String(r.index).padStart(2, "0")}.${ext}`, data: bytes });
+            entries.push({ name: `${stem}_slice_${String(r.index).padStart(2, "0")}.${ext}`, bytes });
           } finally {
             releaseCanvas(c);
           }
         }
-        const zipBlob = buildZipStoredBlob(entries);
+        const zipBlob = await buildZipStoredBlob(entries);
         downloadBlob(zipBlob, `${stem}_${entries.length}片切圖.zip`);
         recordLocalSavings(slFile.size);
         onSavingsUpdate?.();
@@ -7274,8 +7308,11 @@ README.md</textarea>
   });
   renderCsvPivot(true);
 
-  // 離頁時統一回收百寶箱全部預覽 Blob URL 與離屏 ImageBitmap，杜絕長期使用記憶體洩漏
+  // 離頁時統一回收百寶箱全部計時器、錄音/錄屏串流、預覽 Blob URL、離屏 ImageBitmap 與暫存 Canvas，杜絕長期使用記憶體洩漏
   window.addEventListener("pagehide", () => {
+    try { clearInterval(totpTimerId); } catch {}
+    try { stopMicStream(); } catch {}
+    try { stopScreenRecordingCleanup(); } catch {}
     for (const u of [
       audPreviewUrl,
       vfUrl,
@@ -7292,8 +7329,14 @@ README.md</textarea>
         try { URL.revokeObjectURL(u); } catch {}
       }
     }
-    try { abBmpA?.close?.(); } catch {}
-    try { abBmpB?.close?.(); } catch {}
-    try { avBmp?.close?.(); } catch {}
+    for (const bmp of [abBmpA, abBmpB, avBmp, mockupBitmap, psBitmap, bfBmp]) {
+      try { bmp?.close?.(); } catch {}
+    }
+    try { collageEntries.forEach((e) => e.bitmap?.close?.()); } catch {}
+    for (const cvs of [msBaseCanvas, cgBaseCanvas, idImg, favSourceCanvas, bgSrcCanvas]) {
+      if (cvs) {
+        try { releaseCanvas(cvs); } catch {}
+      }
+    }
   });
 }

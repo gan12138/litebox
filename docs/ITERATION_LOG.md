@@ -1948,3 +1948,18 @@
      - 強化 `sanitizeSvgText()`：新增 `<!DOCTYPE>`／`<!ENTITY>` XXE 過濾、內層迭代剝除成對 `<script>`/`<foreignObject>`/`<iframe>`（防堵 `<scr<script></script>ipt>` 嵌套混淆）、`<svg/onload=...>` 斜線事件處理器正規化清除，以及 `data:image/svg+xml` 危險連結移除，同時完整保留合法 `href` 與 `#id` 漸層參考。
   3. **快取同步與自動化驗證（`static/toolbox.js?v=53`, `static/index.html`, `static/sw.js` → `litebox-shell-v86`, `tests/test_stage121_img_docx_routing_and_svg_security.py`）**：透過 JSC 驗證路由矩陣、嵌套腳本／XXE／斜線 XSS 與原檔回退阻擋。
 - **驗證結果**：22/22 測試通過（0.79s）。
+
+## Stage 122 — 根治百寶箱 3 項 ZIP 工具漏 `await`／欄位錯配崩潰、圖片縮放／白底參數失效與 10+ 處 Canvas／計時器記憶體洩漏
+- **備份分支**：`backup/stage-122-toolbox-async-and-memory-hygiene`
+- **目標**：系統性稽核 60 項本地百寶箱（`static/toolbox.js`）與本地引擎（`static/local-engines.js`）的非同步呼叫、參數合約、離屏 Canvas 與背景計時器生命週期，根治執行期崩潰與行動端 OOM 風險。
+- **核心改動**：
+  1. **修復 3 項本地 ZIP 工具真實執行期崩潰（`static/toolbox.js?v=54`, `static/local-engines.js?v=31`）**：
+     - 修復工具 23（Favicon 套件 ZIP）、工具 48（批次改名 ZIP）與工具 55（長截圖無縫切分 ZIP）呼叫非同步 `buildZipStoredBlob()` 遺漏 `await`（原本會將 `Promise` 直接傳給 `URL.createObjectURL` 拋出 `TypeError`）以及工具 48／55 傳入 `data` 而非 `bytes` 導致 `.blob.arrayBuffer()` 崩潰的嚴重 Bug。
+     - 同步升級 `buildZipStoredBlob()` 同時安全相容 `bytes`、`data` 與 `blob` 三種欄位並於缺料時回報友善繁中錯誤。
+  2. **修復 5 項百寶箱工具縮圖尺寸與 2 處白底參數靜默失效（`static/local-engines.js?v=31`, `static/toolbox.js?v=54`）**：
+     - 新增純函式 `normalizeRenderCanvasOptions()` 並接線至 `renderImageToCanvas()` 與 `renderSvgFileToCanvas()`，統一支援 `maxDim`/`maxDimension`、`fillWhite`/`fillBg`/`fillBackground` 與浮水印別名；原本視覺壓縮對比、隱私打碼、九宮格、批次縮圖 ZIP、證件照的長邊縮放與透明 PNG 嵌圖白底即日起全面生效。
+  3. **全面補齊 Canvas／ImageBitmap／計時器回收閉環（`static/toolbox.js?v=54`, `static/local-engines.js?v=31`）**：
+     - 為浮水印預覽、視覺壓縮對比、隱私打碼、3×3 九宮格、批次縮圖 ZIP 迴圈、證件照 4×6、Favicon 生成、相片調色工坊與影片單幀擷取（`captureVideoFrameLocally`）全面補上 `try ... finally { releaseCanvas(...); }` 及替換舊畫布前釋放，消除拖拉滑桿或批次處理 50 張照片時的行動端記憶體暴漲。
+     - 追蹤 TOTP 每秒 `setInterval`（`totpTimerId`）並於 `pagehide` 統一清理計時器、停止麥克風／螢幕錄製串流、關閉 7 組 `ImageBitmap` 與釋放 5 組暫存底圖 Canvas。
+  4. **永久防線與快取同步（`static/app.js?v=82`, `static/index.html`, `static/sw.js` → `litebox-shell-v87`, `tests/test_stage122_toolbox_async_and_memory_hygiene.py`）**：新增全站靜態掃描測試，確保未來任何 `export async function` 呼叫皆永不遺漏 `await`，並以 Python `zipfile.testzip()` 交叉驗證 UTF-8 重名去重 ZIP。
+- **驗證結果**：23/23 測試通過（1.05s）。
