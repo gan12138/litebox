@@ -307,8 +307,11 @@ def _clamp_video_rotate(raw: Any) -> int:
     if raw is None or isinstance(raw, bool) or str(raw).strip() == "":
         return 0
     try:
-        val = int(float(raw))
-    except (TypeError, ValueError):
+        fval = float(raw)
+        if not math.isfinite(fval):
+            raise ValueError("影片旋轉角度僅支援 0°、90°、180° 或 270°。")
+        val = int(fval)
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("影片旋轉角度僅支援 0°、90°、180° 或 270°。")
     deg = val % 360
     if deg not in (0, 90, 180, 270):

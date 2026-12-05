@@ -118,12 +118,15 @@ def _probe_audio_duration(ffmpeg_bin: str, src: Path) -> float | None:
 
 
 def _clamp_sample_rate(raw_rate: Any, default: int = 44100) -> int:
-    """安全驗證並限制音訊取樣率於 8000–48000 Hz 內，防止異常參數造成 FFmpeg 失敗。"""
+    """安全驗證並限制音訊取樣率於 8000–48000 Hz 內，防止異常參數（含 NaN/Inf）造成 FFmpeg 失敗。"""
     if isinstance(raw_rate, bool) or raw_rate is None or str(raw_rate).strip() == "":
         return default
     try:
-        val = int(float(raw_rate))
-    except (TypeError, ValueError):
+        fval = float(raw_rate)
+        if not math.isfinite(fval):
+            return default
+        val = int(fval)
+    except (TypeError, ValueError, OverflowError):
         return default
     if val <= 0:
         return default

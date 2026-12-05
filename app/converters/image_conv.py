@@ -51,20 +51,22 @@ def _normalize_high_bit_depth(img: Image.Image) -> Image.Image:
 
 def _flatten_to_rgb(img: Image.Image) -> Image.Image:
     """將透明圖層合成至純白背景並轉為 RGB，避免輸出 JPG/BMP 出現黑底。"""
-    img = _normalize_high_bit_depth(img)
-    if img.mode in ("RGBA", "LA", "PA"):
-        rgba = img.convert("RGBA")
-        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-        bg.paste(rgba, mask=rgba.split()[3])
-        return bg
-    if img.mode == "P" and "transparency" in img.info:
-        rgba = img.convert("RGBA")
-        bg = Image.new("RGB", rgba.size, (255, 255, 255))
-        bg.paste(rgba, mask=rgba.split()[3])
-        return bg
-    if img.mode != "RGB":
-        return img.convert("RGB")
-    return img
+    norm = _normalize_high_bit_depth(img)
+    try:
+        if norm.mode in ("RGBA", "LA", "PA") or (norm.mode == "P" and "transparency" in norm.info):
+            rgba = norm.convert("RGBA")
+            try:
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                return bg
+            finally:
+                rgba.close()
+        if norm.mode != "RGB":
+            return norm.convert("RGB")
+        return norm
+    finally:
+        if norm is not img and norm.mode != "RGB":
+            norm.close()
 
 
 def _preserve_alpha_mode(img: Image.Image) -> Image.Image:
@@ -111,11 +113,17 @@ def _save_to_target_kb(
     target_kb: int,
     *,
     exif_bytes: bytes | None = None,
+    job: JobRecord | None = None,
 ) -> tuple[int, int, tuple[int, int] | None]:
-    """二分搜尋品質（必要時溫和縮圖）將 JPG/WebP/AVIF 精準壓縮至目標 KB 上限內。"""
+    """二分搜尋品質（必要時溫和縮圖）將 JPG/WebP/AVIF 精準壓縮至目標 KB 上限內，並支援即時取消與中繼影像回收。"""
     target_bytes = max(8, int(target_kb)) * 1024
 
+    def _check_cancel() -> None:
+        if job is not None and job.is_cancelled():
+            raise JobCancelledError("任務已被使用者手動取消。")
+
     def _encode(cand: Image.Image, q: int) -> bytes:
+        _check_cancel()
         buf = io.BytesIO()
         kw: dict[str, Any] = {"format": pil_format, "quality": q}
         if pil_format == "JPEG":
@@ -166,23 +174,31 @@ def _save_to_target_kb(
         output_path.write_bytes(fit_data)
         return len(fit_data), fit_q, None
 
-    # 3. 若最低品質仍超標，進行最多 4 次 0.78x 溫和等比縮圖
+    # 3. 若最低品質仍超標，進行最多 4 次 0.78x 溫和等比縮圖（每輪立即釋放舊縮圖以節省 1C1G RAM）
     cur = work
-    for _ in range(4):
-        nw = max(240, int(cur.width * 0.78))
-        nh = max(240, int(cur.height * 0.78))
-        if nw >= cur.width and nh >= cur.height:
-            break
-        cur = cur.resize((nw, nh), Image.Resampling.LANCZOS)
-        resized = (nw, nh)
-        for q_try in (64, 42, 24):
-            data = _encode(cur, q_try)
-            if len(data) < len(best_data):
-                best_data = data
-                best_q = q_try
-            if len(data) <= target_bytes:
-                output_path.write_bytes(data)
-                return len(data), q_try, resized
+    try:
+        for _ in range(4):
+            _check_cancel()
+            nw = max(240, int(cur.width * 0.78))
+            nh = max(240, int(cur.height * 0.78))
+            if nw >= cur.width and nh >= cur.height:
+                break
+            nxt = cur.resize((nw, nh), Image.Resampling.LANCZOS)
+            if cur is not work:
+                cur.close()
+            cur = nxt
+            resized = (nw, nh)
+            for q_try in (64, 42, 24):
+                data = _encode(cur, q_try)
+                if len(data) < len(best_data):
+                    best_data = data
+                    best_q = q_try
+                if len(data) <= target_bytes:
+                    output_path.write_bytes(data)
+                    return len(data), q_try, resized
+    finally:
+        if cur is not work:
+            cur.close()
 
     output_path.write_bytes(best_data)
     return len(best_data), best_q, resized
@@ -194,11 +210,17 @@ def _save_ico(img: Image.Image, dest: Path) -> None:
     side = min(max(rgba.size), 256)
     canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     copy = rgba.copy()
-    copy.thumbnail((side, side), Image.Resampling.LANCZOS)
-    offset = ((side - copy.width) // 2, (side - copy.height) // 2)
-    canvas.paste(copy, offset, copy if copy.mode == "RGBA" else None)
-    sizes = [(s, s) for s in (256, 128, 64, 32, 16) if s <= side] or [(side, side)]
-    canvas.save(dest, format="ICO", sizes=sizes)
+    try:
+        copy.thumbnail((side, side), Image.Resampling.LANCZOS)
+        offset = ((side - copy.width) // 2, (side - copy.height) // 2)
+        canvas.paste(copy, offset, copy if copy.mode == "RGBA" else None)
+        sizes = [(s, s) for s in (256, 128, 64, 32, 16) if s <= side] or [(side, side)]
+        canvas.save(dest, format="ICO", sizes=sizes)
+    finally:
+        copy.close()
+        canvas.close()
+        if rgba is not img:
+            rgba.close()
 
 
 def _auto_trim_borders(img: Image.Image, tolerance: int = 18) -> tuple[Image.Image, bool]:
@@ -206,11 +228,24 @@ def _auto_trim_borders(img: Image.Image, tolerance: int = 18) -> tuple[Image.Ima
     if img.width < 16 or img.height < 16:
         return img, False
     rgb = _flatten_to_rgb(img)
-    bg_color = rgb.getpixel((0, 0))
-    bg = Image.new("RGB", rgb.size, bg_color)
-    diff = ImageChops.difference(rgb, bg).convert("L")
-    mask = diff.point(lambda p: 255 if p > tolerance else 0)
-    bbox = mask.getbbox()
+    bg = None
+    diff = None
+    mask = None
+    try:
+        bg_color = rgb.getpixel((0, 0))
+        bg = Image.new("RGB", rgb.size, bg_color)
+        diff = ImageChops.difference(rgb, bg).convert("L")
+        mask = diff.point(lambda p: 255 if p > tolerance else 0)
+        bbox = mask.getbbox()
+    finally:
+        if mask is not None:
+            mask.close()
+        if diff is not None:
+            diff.close()
+        if bg is not None:
+            bg.close()
+        if rgb is not img:
+            rgb.close()
     if not bbox:
         return img, False
     left, top, right, bottom = bbox
@@ -231,11 +266,27 @@ def _auto_trim_borders(img: Image.Image, tolerance: int = 18) -> tuple[Image.Ima
 def _enhance_document_scan(img: Image.Image) -> Image.Image:
     """文件掃描增強：轉高對比灰階、自動色階去暗角並輕微銳化，使手機拍的文件／收據如掃描機般清晰並大幅瘦身。"""
     rgb = _flatten_to_rgb(img)
-    gray = ImageOps.grayscale(rgb)
-    gray = ImageOps.autocontrast(gray, cutoff=2)
-    gray = gray.filter(ImageFilter.SHARPEN)
-    gray = ImageEnhance.Contrast(gray).enhance(1.25)
-    return gray.convert("RGB")
+    try:
+        g1 = ImageOps.grayscale(rgb)
+        try:
+            g2 = ImageOps.autocontrast(g1, cutoff=2)
+            try:
+                g3 = g2.filter(ImageFilter.SHARPEN)
+                try:
+                    g4 = ImageEnhance.Contrast(g3).enhance(1.25)
+                    try:
+                        return g4.convert("RGB")
+                    finally:
+                        g4.close()
+                finally:
+                    g3.close()
+            finally:
+                g2.close()
+        finally:
+            g1.close()
+    finally:
+        if rgb is not img:
+            rgb.close()
 
 
 def _compute_anim_safe_max_dim(
@@ -366,8 +417,11 @@ def process_image(job: JobRecord) -> dict[str, Any]:
         if isinstance(val, bool) or val is None or str(val).strip() == "":
             return default
         try:
-            return int(float(val))
-        except (TypeError, ValueError):
+            fval = float(val)
+            if not math.isfinite(fval):
+                return default
+            return int(fval)
+        except (TypeError, ValueError, OverflowError):
             return default
 
     raw_quality = opts.get("quality")
@@ -497,10 +551,10 @@ def process_image(job: JobRecord) -> dict[str, Any]:
                     "note": " · ".join(note_parts),
                 }
 
-            # 務必先處理 EXIF 旋轉方向（Apple iPhone HEIC/JPG 直拍照片關鍵！）
+            # 務必先處理 EXIF 旋轉方向（Apple iPhone HEIC/JPG 直拍照片關鍵！），避免重複複製雙倍大圖吃爆 1C1G RAM
             transposed = ImageOps.exif_transpose(src_img)
             exif_bytes = None if strip_exif else transposed.info.get("exif")
-            img = transposed.copy()
+            img = transposed.copy() if transposed is src_img else transposed
     except Image.DecompressionBombError:
         raise ValueError("圖片總像素超過安全上限（8,000 萬像素），為保護伺服器記憶體已中止處理。")
     except (UnidentifiedImageError, OSError):
@@ -510,16 +564,24 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
         if rotate_deg in (90, 180, 270):
             # Pillow rotate 為逆時針，取負號對應順時針旋轉（與瀏覽器 Canvas 方向一致）
-            img = img.rotate(-rotate_deg, expand=True)
+            rotated = img.rotate(-rotate_deg, expand=True)
+            img.close()
+            img = rotated
             note_parts.append(f"已旋轉 {rotate_deg}°")
 
         if auto_trim:
+            prev_img = img
             img, trimmed = _auto_trim_borders(img)
+            if img is not prev_img:
+                prev_img.close()
             if trimmed:
                 note_parts.append(f"已自動去白邊 ({img.width}×{img.height})")
 
         if doc_enhance:
+            prev_img = img
             img = _enhance_document_scan(img)
+            if img is not prev_img:
+                prev_img.close()
             note_parts.append("已套用文件掃描高對比增強")
 
         orig_w, orig_h = img.size
@@ -529,91 +591,149 @@ def process_image(job: JobRecord) -> dict[str, Any]:
 
         if target_ext == "jpg":
             rgb = _flatten_to_rgb(img)
-            if target_kb > 0:
-                sz, used_q, rsz = _save_to_target_kb(rgb, output_path, "JPEG", target_kb, exif_bytes=exif_bytes)
-                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
-                if rsz:
-                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
-            else:
-                save_kwargs: dict[str, Any] = {
-                    "format": "JPEG",
-                    "quality": quality,
-                    "optimize": True,
-                    "progressive": True,
-                }
-                if exif_bytes:
-                    save_kwargs["exif"] = exif_bytes
-                rgb.save(output_path, **save_kwargs)
+            try:
+                if target_kb > 0:
+                    sz, used_q, rsz = _save_to_target_kb(
+                        rgb, output_path, "JPEG", target_kb, exif_bytes=exif_bytes, job=job
+                    )
+                    note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                    if rsz:
+                        note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+                else:
+                    save_kwargs: dict[str, Any] = {
+                        "format": "JPEG",
+                        "quality": quality,
+                        "optimize": True,
+                        "progressive": True,
+                    }
+                    if exif_bytes:
+                        save_kwargs["exif"] = exif_bytes
+                    rgb.save(output_path, **save_kwargs)
+            finally:
+                if rgb is not img:
+                    rgb.close()
 
         elif target_ext == "webp":
             ready = _preserve_alpha_mode(img)
-            # WebP 規範硬上限為 16383×16383 px，超長拼接圖先安全等比縮放避免 libwebp 拋錯
-            if max(ready.size) > 16383:
-                ready = ready.copy()
-                ready.thumbnail((16383, 16383), Image.Resampling.LANCZOS)
-                note_parts.append(f"已配合 WebP 格式上限縮放為 {ready.width}×{ready.height}")
-            if target_kb > 0:
-                sz, used_q, rsz = _save_to_target_kb(ready, output_path, "WEBP", target_kb, exif_bytes=exif_bytes)
-                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
-                if rsz:
-                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
-            else:
-                save_kwargs = {
-                    "format": "WEBP",
-                    "quality": quality,
-                    "method": 4,
-                }
-                if exif_bytes:
-                    save_kwargs["exif"] = exif_bytes
-                ready.save(output_path, **save_kwargs)
+            try:
+                # WebP 規範硬上限為 16383×16383 px，超長拼接圖先安全等比縮放避免 libwebp 拋錯
+                if max(ready.size) > 16383:
+                    scaled = ready.copy()
+                    scaled.thumbnail((16383, 16383), Image.Resampling.LANCZOS)
+                    if ready is not img:
+                        ready.close()
+                    ready = scaled
+                    note_parts.append(f"已配合 WebP 格式上限縮放為 {ready.width}×{ready.height}")
+                if target_kb > 0:
+                    sz, used_q, rsz = _save_to_target_kb(
+                        ready, output_path, "WEBP", target_kb, exif_bytes=exif_bytes, job=job
+                    )
+                    note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                    if rsz:
+                        note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+                else:
+                    save_kwargs = {
+                        "format": "WEBP",
+                        "quality": quality,
+                        "method": 4,
+                    }
+                    if exif_bytes:
+                        save_kwargs["exif"] = exif_bytes
+                    ready.save(output_path, **save_kwargs)
+            finally:
+                if ready is not img:
+                    ready.close()
 
         elif target_ext == "avif":
             ready = _preserve_alpha_mode(img)
-            if target_kb > 0:
-                sz, used_q, rsz = _save_to_target_kb(ready, output_path, "AVIF", target_kb, exif_bytes=exif_bytes)
-                note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
-                if rsz:
-                    note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
-            else:
+            try:
+                # 1C1G libaom 安全邊長上限 8192px，防止超高解析拼接圖撐爆編碼器記憶體
+                if max(ready.size) > 8192:
+                    scaled = ready.copy()
+                    scaled.thumbnail((8192, 8192), Image.Resampling.LANCZOS)
+                    if ready is not img:
+                        ready.close()
+                    ready = scaled
+                    note_parts.append(f"已套用 AVIF 1C1G 安全尺寸上限 {ready.width}×{ready.height}")
+                if target_kb > 0:
+                    sz, used_q, rsz = _save_to_target_kb(
+                        ready, output_path, "AVIF", target_kb, exif_bytes=exif_bytes, job=job
+                    )
+                    note_parts.append(f"目標上限 ≤ {target_kb} KB（實測 {sz / 1024:.1f} KB · Q{used_q}）")
+                    if rsz:
+                        note_parts.append(f"自動微縮至 {rsz[0]}×{rsz[1]}")
+                else:
+                    save_kwargs = {
+                        "format": "AVIF",
+                        "quality": quality,
+                        "speed": 6,  # 1C1G 友善速度設定，兼具高壓縮率與低 CPU 耗時
+                    }
+                    if exif_bytes:
+                        save_kwargs["exif"] = exif_bytes
+                    ready.save(output_path, **save_kwargs)
+            finally:
+                if ready is not img:
+                    ready.close()
+
+        elif target_ext == "heic":
+            ready = _preserve_alpha_mode(img)
+            try:
+                if max(ready.size) > 8192:
+                    scaled = ready.copy()
+                    scaled.thumbnail((8192, 8192), Image.Resampling.LANCZOS)
+                    if ready is not img:
+                        ready.close()
+                    ready = scaled
+                    note_parts.append(f"已套用 HEIC 1C1G 安全尺寸上限 {ready.width}×{ready.height}")
                 save_kwargs = {
-                    "format": "AVIF",
+                    "format": "HEIF",
                     "quality": quality,
-                    "speed": 6,  # 1C1G 友善速度設定，兼具高壓縮率與低 CPU 耗時
                 }
                 if exif_bytes:
                     save_kwargs["exif"] = exif_bytes
                 ready.save(output_path, **save_kwargs)
-
-        elif target_ext == "heic":
-            ready = _preserve_alpha_mode(img)
-            save_kwargs = {
-                "format": "HEIF",
-                "quality": quality,
-            }
-            if exif_bytes:
-                save_kwargs["exif"] = exif_bytes
-            ready.save(output_path, **save_kwargs)
+            finally:
+                if ready is not img:
+                    ready.close()
 
         elif target_ext == "png":
             ready = _preserve_alpha_mode(img)
-            png_note = _save_png_smart(ready, output_path, preset, quality, is_compress)
-            if png_note:
-                note_parts.append(png_note)
+            try:
+                png_note = _save_png_smart(ready, output_path, preset, quality, is_compress)
+                if png_note:
+                    note_parts.append(png_note)
+            finally:
+                if ready is not img:
+                    ready.close()
 
         elif target_ext == "gif":
             # 靜態圖先合成至白底 RGB 再建構自適應 256 色調色盤，避免透明 PNG 轉 GIF 出現黑底光暈
-            pal = _flatten_to_rgb(img).convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
+            rgb = _flatten_to_rgb(img)
             try:
-                pal.save(output_path, format="GIF", optimize=True)
+                pal = rgb.convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
+                try:
+                    pal.save(output_path, format="GIF", optimize=True)
+                finally:
+                    pal.close()
             finally:
-                pal.close()
+                if rgb is not img:
+                    rgb.close()
 
         elif target_ext == "bmp":
-            _flatten_to_rgb(img).save(output_path, format="BMP")
+            rgb = _flatten_to_rgb(img)
+            try:
+                rgb.save(output_path, format="BMP")
+            finally:
+                if rgb is not img:
+                    rgb.close()
 
         elif target_ext == "tiff":
             ready = _preserve_alpha_mode(img)
-            ready.save(output_path, format="TIFF", compression="tiff_adobe_deflate")
+            try:
+                ready.save(output_path, format="TIFF", compression="tiff_adobe_deflate")
+            finally:
+                if ready is not img:
+                    ready.close()
 
         elif target_ext == "ico":
             _save_ico(img, output_path)
@@ -622,23 +742,27 @@ def process_image(job: JobRecord) -> dict[str, Any]:
             import pymupdf
 
             rgb = _flatten_to_rgb(img)
-            jbuf = io.BytesIO()
-            rgb.save(jbuf, format="JPEG", quality=quality, optimize=True)
-            pdf_doc = pymupdf.open()
             try:
-                page_w = max(72.0, rgb.width * 72.0 / 96.0)
-                page_h = max(72.0, rgb.height * 72.0 / 96.0)
-                # 遵守 PDF 1.7 MediaBox 14400pt 安全規範上限，避免超長截圖於 Acrobat 無法顯示
-                if max(page_w, page_h) > 14400.0:
-                    scale = 14400.0 / max(page_w, page_h)
-                    page_w = max(72.0, page_w * scale)
-                    page_h = max(72.0, page_h * scale)
-                page = pdf_doc.new_page(width=page_w, height=page_h)
-                page.insert_image(page.rect, stream=jbuf.getvalue())
-                pdf_doc.save(str(output_path), deflate=True)
+                jbuf = io.BytesIO()
+                rgb.save(jbuf, format="JPEG", quality=quality, optimize=True)
+                pdf_doc = pymupdf.open()
+                try:
+                    page_w = max(72.0, rgb.width * 72.0 / 96.0)
+                    page_h = max(72.0, rgb.height * 72.0 / 96.0)
+                    # 遵守 PDF 1.7 MediaBox 14400pt 安全規範上限，避免超長截圖於 Acrobat 無法顯示
+                    if max(page_w, page_h) > 14400.0:
+                        scale = 14400.0 / max(page_w, page_h)
+                        page_w = max(72.0, page_w * scale)
+                        page_h = max(72.0, page_h * scale)
+                    page = pdf_doc.new_page(width=page_w, height=page_h)
+                    page.insert_image(page.rect, stream=jbuf.getvalue())
+                    pdf_doc.save(str(output_path), deflate=True)
+                finally:
+                    pdf_doc.close()
+                note_parts.append(f"已封裝為 PDF（{rgb.width}×{rgb.height}）")
             finally:
-                pdf_doc.close()
-            note_parts.append(f"已封裝為 PDF（{rgb.width}×{rgb.height}）")
+                if rgb is not img:
+                    rgb.close()
     finally:
         img.close()
 

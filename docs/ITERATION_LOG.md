@@ -2022,3 +2022,15 @@
   3. **SQLite 線上熱備份收斂至受控暫存區（`app/main.py`）**：`/api/admin/db/backup` 改寫入 `storage_manager.temp_dir` 並設權限 `0o600`（取代公用 `/tmp`），即使遭遇異常重啟亦會被啟動清空與 TTL 巡檢自動掃除；同步為 `/api/admin/users` 與 `/api/admin/audit/export` 查詢參數補上 `max_length` 上限。
   4. **自動化驗證（`tests/test_stage127_admin_lifecycle_and_hsts.py`）**：端對端實測 RFC 7239 HSTS、停用→即時清暫存→重設密碼舊 Cookie 失效→刪除即時清暫存、受控熱備份零殘留與查詢參數超長 422 守衛。
 - **驗證結果**：13/13 測試通過（2.95s）。
+
+## Stage 128 — 影音／圖片三大媒體引擎 `Inf`/`NaN` 防護、目標體積即時取消、AVIF/HEIC 8192px 上限與中繼影像釋放
+- **備份分支**：`backup/stage-128-media-converters-hardening`
+- **目標**：補齊圖片、音訊、影片三引擎的 `Inf`/`NaN` `OverflowError` 邊界缺口，避免 AVIF/HEIC 超長拼接圖在 1C1G 上撐爆編碼器記憶體，並於圖片管線每一步驟立即釋放中繼 PIL 影像。
+- **核心改動**：
+  1. **三引擎 `math.isfinite`／`OverflowError` 防護（`app/converters/image_conv.py`, `app/converters/audio_conv.py`, `app/converters/video_conv.py`）**：修復 `_safe_int()`、`_clamp_sample_rate()` 與 `_clamp_video_rotate()` 傳入 `"inf"`/`"nan"` 時 `int(float(...))` 拋出未捕獲 `OverflowError` 的問題。
+  2. **圖片管線 1C1G 峰值記憶體壓低與即時取消（`app/converters/image_conv.py`）**：
+     - `_save_to_target_kb()` 支援 `job.is_cancelled()` 即時中止（停止多輪 AVIF 編碼），並在縮圖迴圈與 `finally` 立即釋放舊縮圖。
+     - `exif_transpose` 僅在未旋轉時才複製，杜絕直拍大圖在記憶體同時存在雙倍 48MP 點陣；旋轉、去白邊、文件掃描增強、白底合成、ICO 生成與各格式輸出皆於 `finally` 立即關閉中繼影像。
+     - 為 AVIF 與 HEIC 補上 8192px 1C1G 安全邊長等比上限，防止 `libaom`/`libx265` OOM。
+  3. **自動化驗證（`tests/test_stage128_media_converters_hardening.py`）**：驗證 `Inf`/`NaN` 參數、旋轉＋去白邊＋掃描增強＋目標體積／ICO／PDF 完整管線、目標體積預取消立即中止，以及 `32×9000` 超長圖轉 AVIF 自動縮放至 `≤ 8192px`。
+- **驗證結果**：14/14 測試通過（0.62s）。
