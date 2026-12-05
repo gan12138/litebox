@@ -586,6 +586,91 @@ export function buildZipStoredBytes(entries, { preservePaths = false } = {}) {
   return out;
 }
 
+/** 支援混合壓縮方式（STORE=0 / DEFLATE=8）與原樣壓縮串流直拷的標準 PKZIP 封裝器（保留 OOXML 完整目錄結構）。 */
+export function buildZipMixedBytes(entries) {
+  const parts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const item of entries) {
+    const cleanName = String(item.name || "entry").replace(/\\/g, "/");
+    const nameBytes = _utf8Bytes(cleanName);
+    const data = item.data instanceof Uint8Array ? item.data : new Uint8Array(item.data || 0);
+    const compLen = data.byteLength;
+    const uncompLen = Number.isFinite(Number(item.uncompressedSize)) ? Number(item.uncompressedSize) >>> 0 : compLen;
+    const method = Number(item.method) === 8 ? 8 : 0;
+    const crc = (Number(item.crc32) >>> 0);
+    const nLen = nameBytes.length;
+
+    const lh = new Uint8Array(30 + nLen);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 檔名，無 Data Descriptor 位元（於此標頭直接給精確長度與 CRC）
+    lv.setUint16(8, method, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, compLen, true);
+    lv.setUint32(22, uncompLen, true);
+    lv.setUint16(26, nLen, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    const ch = new Uint8Array(46 + nLen);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, method, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x5421, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, compLen, true);
+    cv.setUint32(24, uncompLen, true);
+    cv.setUint16(28, nLen, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+
+    parts.push(lh, data);
+    cdParts.push(ch);
+    offset += lh.length + compLen;
+  }
+
+  let cdSize = 0;
+  for (const ch of cdParts) cdSize += ch.length;
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const out = new Uint8Array(offset + cdSize + 22);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.length;
+  }
+  for (const ch of cdParts) {
+    out.set(ch, pos);
+    pos += ch.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
 // === 純 JS 瀏覽器端免壓縮 ZIP_STORED 批次打包器（支援 UTF-8 繁中檔名，0% VPS 流量） ===
 export async function buildZipStoredBlob(entries) {
   // entries: Array<{ name: string, blob?: Blob, bytes?: Uint8Array }>
@@ -2950,7 +3035,7 @@ export async function extractTextFromOfficeArchiveBytes(zipBytes, ext, zipMod = 
     const docEntry = info.entries.find(
       (e) => !e.isDir && e.name.replace(/\\/g, "/").toLowerCase() === "word/document.xml"
     );
-    if (!docEntry || docEntry.encrypted || docEntry.suspicious || docEntry.uncompSize > MAX_XML_BUDGET) {
+    if (!docEntry || docEntry.encrypted || docEntry.suspicious || docEntry.uncompressedSize > MAX_XML_BUDGET) {
       throw new Error("DOCX 內部結構受保護或體積過大，無法於瀏覽器直接提取。");
     }
     const raw = await zm.extractZipEntryBytes(zipBytes, docEntry);
@@ -2972,7 +3057,7 @@ export async function extractTextFromOfficeArchiveBytes(zipBytes, ext, zipMod = 
     }
     const blocks = [];
     for (const s of slideEntries) {
-      usedXml += s.entry.uncompSize;
+      usedXml += s.entry.uncompressedSize || 0;
       if (usedXml > MAX_XML_BUDGET) break;
       const raw = await zm.extractZipEntryBytes(zipBytes, s.entry);
       const slideText = extractPlainTextFromPptxSlideXml(decodeTextBytesSmart(raw));
@@ -3008,7 +3093,7 @@ export async function extractOfficeMediaToZipLocally(file, zipMod = null) {
 
   for (const entry of mediaEntries) {
     if (outFiles.length >= MAX_FILES) break;
-    if (entry.uncompSize > 25 * 1024 * 1024 || totalMediaBytes + entry.uncompSize > MAX_TOTAL_BYTES) {
+    if (entry.uncompressedSize > 25 * 1024 * 1024 || totalMediaBytes + entry.uncompressedSize > MAX_TOTAL_BYTES) {
       continue;
     }
     const bytes = await zm.extractZipEntryBytes(ab, entry);
@@ -3034,9 +3119,209 @@ export async function extractOfficeMediaToZipLocally(file, zipMod = null) {
   return { blob, extractedCount: outFiles.length, totalMediaBytes };
 }
 
-export async function processTextDocumentLocally(item) {
+// === 純瀏覽器零 VPS 算力 DOCX / PPTX 內嵌媒體智慧瘦身引擎（XML 原壓縮串流位元級直拷、僅壓縮過大媒體） ===
+const OOXML_LOCAL_PRESETS = {
+  high: { maxDim: 1920, quality: 0.84, pngColors: 0 },
+  balanced: { maxDim: 1440, quality: 0.72, pngColors: 256 },
+  small: { maxDim: 1080, quality: 0.56, pngColors: 128 },
+};
+
+async function _recompressOoxmlImageInBrowser(rawBytes, ext, cfg, caps) {
+  const mimeMap = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+  const inMime = mimeMap[ext];
+  if (!inMime) return null;
+  const srcBlob = new Blob([rawBytes], { type: inMime });
+  let canvas = null;
+  try {
+    const rendered = await renderImageToCanvas(srcBlob, {
+      maxDim: cfg.maxDim,
+      fillBg: ext === "jpg" || ext === "jpeg" ? "#ffffff" : null,
+    });
+    canvas = rendered.canvas;
+    let outBlob = null;
+    if (ext === "jpg" || ext === "jpeg") {
+      outBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", cfg.quality));
+    } else if (ext === "webp") {
+      if (!caps?.canvasWebp) return null;
+      outBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", cfg.quality));
+      if (!outBlob || outBlob.type !== "image/webp") return null;
+    } else if (ext === "png") {
+      if (cfg.pngColors > 0 && caps?.compressionStream) {
+        try {
+          outBlob = await encodeCanvasToPng8(canvas, cfg.pngColors);
+        } catch {
+          outBlob = null;
+        }
+      }
+      if (!outBlob) {
+        outBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      }
+    }
+    if (!outBlob || outBlob.size <= 0) return null;
+    return new Uint8Array(await outBlob.arrayBuffer());
+  } catch {
+    return null;
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+/**
+ * 於瀏覽器端對 DOCX / PPTX 執行無損排版結構壓縮：
+ * - 所有 XML / .rels / 主題 / 字型與非圖片元件直接原樣複製壓縮串流（0% 解壓重壓損耗與 0% 排版變動）
+ * - 僅對 > 16 KB 之 word/media/* 與 ppt/media/* 圖片縮圖重編碼，且僅在實際體積小於原檔時替換
+ */
+export async function compressOoxmlArchiveBytes(archiveBytes, presetKey = "balanced", opts = {}) {
+  const srcBytes = archiveBytes instanceof Uint8Array ? archiveBytes : new Uint8Array(archiveBytes);
+  const zm = opts.zipMod || (await import("./zip-reader.js?v=2"));
+  const cfg = OOXML_LOCAL_PRESETS[presetKey] || OOXML_LOCAL_PRESETS.balanced;
+  const recompressMedia =
+    typeof opts.recompressMedia === "function"
+      ? opts.recompressMedia
+      : (raw, ext) => _recompressOoxmlImageInBrowser(raw, ext, cfg, opts.caps || {});
+
+  const info = zm.inspectZipArchive(srcBytes);
+  if (info.entries.length > 5000 || info.hasSuspicious || info.totalUncompressed > 200 * 1024 * 1024) {
+    throw new Error("此 Office 檔案內部項目過多或解壓體積過大，將交由安全上限規則處理。");
+  }
+
+  const view = new DataView(srcBytes.buffer, srcBytes.byteOffset, srcBytes.byteLength);
+  const outEntries = [];
+  let mediaCompressed = 0;
+
+  for (const entry of info.entries) {
+    const norm = entry.name.replace(/\\/g, "/");
+    if (norm.startsWith("/") || norm.split("/").includes("..")) {
+      throw new Error("偵測到異常封裝路徑，已中止處理。");
+    }
+    if (entry.encrypted) {
+      throw new Error("檔案內部受密碼加密，無法於瀏覽器本地壓縮。");
+    }
+    if (!entry.isDir && entry.method !== 0 && entry.method !== 8) {
+      throw new Error(`封裝採用不支援的壓縮演算法 (method=${entry.method})。`);
+    }
+
+    if (entry.isDir) {
+      outEntries.push({
+        name: entry.name,
+        data: new Uint8Array(0),
+        uncompressedSize: 0,
+        crc32: 0,
+        method: 0,
+      });
+      continue;
+    }
+
+    const lfhOff = entry.localHeaderOff;
+    if (lfhOff + 30 > srcBytes.byteLength || view.getUint32(lfhOff, true) !== 0x04034b50) {
+      throw new Error("ZIP 區域標頭異常，檔案可能已損毀。");
+    }
+    const lfhNameLen = view.getUint16(lfhOff + 26, true);
+    const lfhExtraLen = view.getUint16(lfhOff + 28, true);
+    const dataStart = lfhOff + 30 + lfhNameLen + lfhExtraLen;
+    if (dataStart + entry.compressedSize > srcBytes.byteLength) {
+      throw new Error("ZIP 項目位元組區間超出檔案長度。");
+    }
+    const rawCompressedSlice = srcBytes.subarray(dataStart, dataStart + entry.compressedSize);
+
+    const low = norm.toLowerCase();
+    const isMedia = low.startsWith("word/media/") || low.startsWith("ppt/media/");
+    const ext = low.includes(".") ? low.slice(low.lastIndexOf(".") + 1) : "";
+    let replaced = false;
+
+    if (
+      isMedia &&
+      ["jpg", "jpeg", "png", "webp"].includes(ext) &&
+      entry.uncompressedSize > 16 * 1024 &&
+      entry.uncompressedSize <= 25 * 1024 * 1024
+    ) {
+      try {
+        const origImgBytes = await zm.extractZipEntryBytes(srcBytes, entry);
+        const shrunk = await recompressMedia(origImgBytes, ext, cfg);
+        if (shrunk && shrunk.byteLength > 0 && shrunk.byteLength < entry.compressedSize) {
+          outEntries.push({
+            name: entry.name,
+            data: shrunk,
+            uncompressedSize: shrunk.byteLength,
+            crc32: crc32(shrunk),
+            method: 0,
+          });
+          mediaCompressed += 1;
+          replaced = true;
+        }
+      } catch {
+        // 單張內嵌圖片解碼異常時原樣保留原始串流，確保文件零毀損
+      }
+    }
+
+    if (!replaced) {
+      outEntries.push({
+        name: entry.name,
+        data: rawCompressedSlice,
+        uncompressedSize: entry.uncompressedSize,
+        crc32: entry.crc32,
+        method: entry.method,
+      });
+    }
+  }
+
+  if (mediaCompressed === 0) {
+    return { outBytes: srcBytes, mediaCompressed: 0, keptOriginal: true };
+  }
+
+  const repacked = buildZipMixedBytes(outEntries);
+  if (repacked.byteLength >= srcBytes.byteLength) {
+    return { outBytes: srcBytes, mediaCompressed: 0, keptOriginal: true };
+  }
+  return { outBytes: repacked, mediaCompressed, keptOriginal: false };
+}
+
+export async function processTextDocumentLocally(item, caps = {}) {
   const targetExt = item.action === "compress" ? item.normExt : item.target;
   const rawBytes = new Uint8Array(await item.file.arrayBuffer());
+
+  // 優先處理純瀏覽器 DOCX / PPTX 內嵌媒體智慧壓縮（0% VPS 算力，失敗自動退回伺服器）
+  if (item.action === "compress" && (item.normExt === "docx" || item.normExt === "pptx") && targetExt === item.normExt) {
+    try {
+      const res = await compressOoxmlArchiveBytes(rawBytes, item.preset || "balanced", { caps });
+      const mime =
+        item.normExt === "pptx"
+          ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      const outBlob = res.keptOriginal ? item.file : new Blob([res.outBytes], { type: mime });
+      const stem = item.name.replace(/\.[^.]+$/, "");
+      const outName = `${stem}_compressed.${item.normExt}`;
+      const blobUrl = URL.createObjectURL(outBlob);
+      const deltaPct =
+        item.file.size > 0 ? Number((((outBlob.size - item.file.size) / item.file.size) * 100).toFixed(1)) : 0;
+      recordLocalSavings(item.file.size);
+      const note = res.keptOriginal
+        ? "檔案內圖片不多或已相當精簡，自動保留最小原始版本 · 零上傳不扣額度"
+        : `已於瀏覽器瘦身 ${res.mediaCompressed} 張內嵌圖片並完整保留原始排版 XML · 零上傳不扣額度`;
+      return {
+        id: `local_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`,
+        isLocal: true,
+        status: "done",
+        category: "document",
+        action: item.action,
+        original_filename: item.name,
+        source_ext: item.normExt,
+        target_ext: item.normExt,
+        original_size: item.file.size,
+        output_filename: outName,
+        output_size: outBlob.size,
+        delta_pct: deltaPct,
+        engine_used: `瀏覽器純 JS ${item.normExt.toUpperCase()} 媒體瘦身引擎（本地零上傳）`,
+        note,
+        created_at: Date.now() / 1000,
+        blobUrl,
+        blob: outBlob,
+        previewType: null,
+      };
+    } catch {
+      return null;
+    }
+  }
 
   // 優先處理純瀏覽器 DOCX / PPTX → TXT 提取（0% VPS 算力，失敗自動退回伺服器）
   if (item.action === "convert" && (item.normExt === "docx" || item.normExt === "pptx") && targetExt === "txt") {

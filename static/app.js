@@ -16,7 +16,7 @@ import {
   processTextDocumentLocally,
   recordLocalSavings,
   resetLocalSavings,
-} from "./local-engines.js?v=27";
+} from "./local-engines.js?v=28";
 import {
   applyQuickScenarioPreset,
   buildToolDeepLinkUrl,
@@ -331,8 +331,17 @@ function canRunInBrowser(item) {
 
   if (item.category === "document") {
     if (!isCategoryAllowed("document")) return false;
-    if (item.file.size > 15 * 1024 * 1024) return false;
     const tgt = item.action === "compress" ? item.normExt : item.target;
+    if (
+      item.action === "compress" &&
+      (item.normExt === "docx" || item.normExt === "pptx") &&
+      tgt === item.normExt &&
+      Boolean(state.clientCaps.decompressionStream) &&
+      item.file.size <= 35 * 1024 * 1024
+    ) {
+      return true;
+    }
+    if (item.file.size > 15 * 1024 * 1024) return false;
     if (item.normExt === "html" && tgt === "txt") return true;
     if (item.normExt === "csv" && tgt === "txt") return true;
     if (
@@ -1166,7 +1175,7 @@ async function syncActivePanelVisibility() {
     const root = $("#toolbox-root");
     if (root && root.dataset.mounted !== "1") {
       try {
-        const mod = await import("./toolbox.js?v=48");
+        const mod = await import("./toolbox.js?v=49");
         mod.mountLocalToolbox(root, {
           showToast,
           onSavingsUpdate: updateLocalSavingsBadge,
@@ -1874,7 +1883,7 @@ async function processItemLocally(item) {
     return res;
   }
   if (item.category === "document") {
-    const res = await processTextDocumentLocally(item);
+    const res = await processTextDocumentLocally(item, state.clientCaps);
     if (res) updateLocalSavingsBadge();
     return res;
   }

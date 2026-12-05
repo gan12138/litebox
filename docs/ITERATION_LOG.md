@@ -1815,3 +1815,17 @@
      - 連續 10 輪混合轉檔（TXT→PDF、HTML→DOCX、PNG→WebP 與 7 項 PDF 瑞士刀）＋ `delete_after=true` ＋ `trim_process_memory()`，驗證暫存目錄 0 孤兒殘留且 `ocr_isolated == True`。
      - 驗證 5 項核心維運 CLI（`check`、`doctor`、`stats`、`db-optimize`、`purge`）JSON 閉環全通過。
 - **驗證結果**：**全站 303/303 測試通過（45.56s）**，冷啟動 RSS **44.9–47.1 MB**，`heavy_loaded: []`，`litebox doctor` **8 項正常 / 0 建議 / 0 異常**。
+
+## Stage 111 — 客戶端零算力重大突破：純瀏覽器 `.DOCX`／`.PPTX` 內嵌媒體智慧瘦身引擎（XML 原壓縮串流位元級直拷、≤ 35 MB 零上傳）
+- **備份分支**：`backup/stage-111-client-ooxml-compressor`
+- **目標**：將佔用大量上傳頻寬與 VPS 記憶體的 Word（`.docx`）與 PowerPoint（`.pptx`）壓縮瘦身徹底下放瀏覽器本機，不解壓重壓任何 XML 排版檔，100% 保真且消耗 0% VPS 算力。
+- **核心改動**：
+  1. **混合壓縮串流直拷封裝器與 OOXML 媒體瘦身引擎（`static/local-engines.js`）**：
+     - 新增 `buildZipMixedBytes()`（標準 PKZIP APPNOTE 6.3，支援同時封裝 `STORE=0` 與原樣 `DEFLATE=8` 串流，保留完整 OOXML 目錄路徑）。
+     - 新增 `compressOoxmlArchiveBytes()` 與 `_recompressOoxmlImageInBrowser()`：所有 `.xml`／`.rels`／主題／字型與非圖片元件直接原壓縮串流位元級直拷（零解壓重壓、零膨脹、零排版變動）；僅對 `> 16 KB` 之 `word/media/*` 與 `ppt/media/*` 圖片（JPG/PNG/WebP）依檔位（1920/1440/1080px + JPEG/PNG8/WebP）縮圖重編碼，僅在實際體積小於原檔時替換，否則保留最小原檔。
+     - 順帶修正 Stage 109 `extractTextFromOfficeArchiveBytes()` 與 `extractOfficeMediaToZipLocally()` 中誤將 `zip-reader.js` 欄位寫成 `uncompSize` 的缺陷，統一修正為正確屬性 `uncompressedSize`。
+  2. **主工作臺自動分流與平滑退回（`static/app.js`）**：`canRunInBrowser()` 開放 `DOCX`/`PPTX` 壓縮（≤ 35 MB、瀏覽器支援 `DecompressionStream`）直接於本機執行，加密或特殊封裝時自動退回伺服器。
+  3. **快取同步與雙重交叉驗證（`static/toolbox.js`, `static/index.html`, `static/sw.js`, `tests/test_stage111_client_ooxml_compressor.py`）**：
+     - 升級至 `litebox-shell-v80`（`app.js?v=76`, `local-engines.js?v=28`, `toolbox.js?v=49`）。
+     - 以 `python-docx` 建立含真實 `ZIP_DEFLATED` XML、繁中表格與大張 JPEG 的 `.docx`，經 JSC 執行壓縮後由 Python `zipfile.ZipFile.testzip()` 與 `python-docx.Document()` 雙重驗證通過，同步通過 Stage 43/47/65/78/109 守衛。
+- **驗證結果**：19/19 測試通過（0.99s）。
